@@ -40,10 +40,8 @@ constexpr int kImGuiColBorder                = 5;
 constexpr int kImGuiColButton                = 21;
 constexpr int kImGuiColButtonHovered         = 22;
 constexpr int kImGuiColButtonActive          = 23;
-constexpr int kImGuiStyleVarWindowPadding    = 1;
 constexpr int kImGuiStyleVarWindowRounding   = 2;
 constexpr int kImGuiStyleVarWindowBorderSize = 3;
-constexpr int kImDrawCornerFlagsAll          = 0xF;
 
 enum class MultiplayerTab : uint8_t { Host, Join };
 
@@ -53,15 +51,14 @@ struct KeyEdit {
 	char ch   = '\0';
 };
 
-struct ScreenRect {
-	float left   = 0.0f;
-	float top    = 0.0f;
-	float right  = 0.0f;
-	float bottom = 0.0f;
-
-	[[nodiscard]] float Width() const noexcept { return right - left; }
-	[[nodiscard]] float Height() const noexcept { return bottom - top; }
-};
+constexpr size_t  kMaxVtableOffset = 0x1000;
+constexpr int32_t kOnlinePlayPosX  = -624;
+constexpr int32_t kOfflinePlayPosX = -305;
+constexpr int32_t kPlayPosY        = 1865;
+constexpr int32_t kDividerPosX     = -17;
+constexpr int32_t kDividerPosY     = 1827;
+constexpr int32_t kSecondaryPosX   = 17;
+constexpr int32_t kSecondaryPosY   = 1865;
 
 struct NativeWidgetRect {
 	int32_t x      = 0;
@@ -70,80 +67,263 @@ struct NativeWidgetRect {
 	int32_t height = 0;
 };
 
-using FindPanelFn = void* (*)(void* root, const char* name);
-using FindChildFn = void* (*)(void* widget, const char* name);
+struct UiStringView {
+	const char* data = nullptr;
+	size_t      size = 0;
+};
+
+using FindPanelFn      = void* (*)(void* root, const char* name);
+using FindChildFn      = void* (*)(void* widget, const char* name);
+using SetFlagFn        = void (*)(void* widget, bool value);
+using TextBoxSetTextFn = void (*)(void* textBox, const UiStringView* text);
+using ButtonStateFn    = void (*)(void* button);
+
+struct NativeMultiplayerBinding {
+	void**           rootUi          = nullptr;
+	FindPanelFn      findPanel       = nullptr;
+	FindChildFn      findChild       = nullptr;
+	TextBoxSetTextFn setText         = nullptr;
+	ButtonStateFn    enableButton    = nullptr;
+	ButtonStateFn    disableButton   = nullptr;
+	size_t           rectOffset      = 0;
+	size_t           visibleOffset   = 0;
+	size_t           activeOffset    = 0;
+	size_t           textBoxOffset   = 0;
+	size_t           disabledOffset  = 0;
+	size_t           setVisibleSlot  = 0;
+	size_t           setEnabledSlot  = 0;
+	size_t           msgTargetOffset = 0;
+	size_t           msgCommandOffset = 0;
+	size_t           msgNameSize     = 0;
+	bool             widgetsBound    = false;
+	bool             messageBound    = false;
+};
+
+struct NativeButtonSyncState {
+	void* lastLabeledButton = nullptr;
+	bool  wasShown          = false;
+};
 
 template <class T>
-[[nodiscard]] T ReadWidgetField(const void* object, uintptr_t offset) noexcept {
+[[nodiscard]] T ReadWidgetField(const void* object, size_t offset) noexcept {
 	T value {};
 	std::memcpy(&value, static_cast<const uint8_t*>(object) + offset, sizeof(value));
 	return value;
 }
 
-[[nodiscard]] bool ResolveQuickPlayRect(const GameSymbols& symbols, settings_ui::UiVec2 display,
-                                        ScreenRect& outRect) noexcept {
-	outRect       = {};
-	auto** rootUi = static_cast<void**>(symbols.Var("game.var.root_ui"));
-	if (rootUi == nullptr || *rootUi == nullptr) {
-		return false;
+template <class T>
+void WriteWidgetField(void* object, size_t offset, const T& value) noexcept {
+	std::memcpy(static_cast<uint8_t*>(object) + offset, &value, sizeof(value));
+}
+
+void CallVirtualSetter(void* widget, size_t slotOffset, bool value) noexcept {
+	if (widget == nullptr) {
+		return;
 	}
-	const auto findPanel    = symbols.Fn<FindPanelFn>("game.fn.ui_find_panel");
-	const auto findChild    = symbols.Fn<FindChildFn>("game.fn.widget_find_child");
-	const auto rectOffset   = symbols.Field("game.field.widget.rect");
-	const auto parentOffset = symbols.Field("game.field.widget.parent");
-	const auto visibleOff   = symbols.Field("game.field.widget.visible");
-	const auto activeOff    = symbols.Field("game.field.widget.active");
-	if (findPanel == nullptr || findChild == nullptr || !rectOffset || !parentOffset) {
-		return false;
+	const auto vtable = ReadWidgetField<const uint8_t*>(widget, 0);
+	if (vtable == nullptr) {
+		return;
+	}
+	const auto setter = reinterpret_cast<SetFlagFn>(ReadWidgetField<void*>(vtable, slotOffset));
+	if (setter != nullptr) {
+		setter(widget, value);
+	}
+}
+
+NativeMultiplayerBinding ResolveNativeMultiplayerBinding(const GameSymbols& symbols) noexcept {
+	NativeMultiplayerBinding b {};
+	b.rootUi        = static_cast<void**>(symbols.Var("game.var.root_ui"));
+	b.findPanel     = symbols.Fn<FindPanelFn>("game.fn.ui_find_panel");
+	b.findChild     = symbols.Fn<FindChildFn>("game.fn.widget_find_child");
+	b.setText       = symbols.Fn<TextBoxSetTextFn>("game.fn.textbox_set_text");
+	b.enableButton  = symbols.Fn<ButtonStateFn>("game.fn.button_widget_enable");
+	b.disableButton = symbols.Fn<ButtonStateFn>("game.fn.button_widget_disable");
+
+	const auto rectOffset      = symbols.Field("game.field.widget.rect");
+	const auto visibleOffset   = symbols.Field("game.field.widget.visible");
+	const auto activeOffset    = symbols.Field("game.field.widget.active");
+	const auto textBoxOffset   = symbols.Field("game.field.button_widget.text_box");
+	const auto disabledOffset  = symbols.Field("game.field.button_widget.disabled");
+	const auto setVisibleSlot  = symbols.Const("game.const.widget_vtable_set_visible");
+	const auto setEnabledSlot  = symbols.Const("game.const.widget_vtable_set_enabled");
+	const auto msgTargetOffset = symbols.Field("game.field.ui_message.target");
+	const auto msgCommandOffset = symbols.Field("game.field.ui_message.command");
+	const auto msgNameSize     = symbols.Const("game.const.ui_message_name_size");
+
+	if (b.rootUi != nullptr && b.findPanel != nullptr && b.findChild != nullptr && b.setText != nullptr
+	    && b.enableButton != nullptr && b.disableButton != nullptr && rectOffset && visibleOffset && activeOffset
+	    && textBoxOffset && disabledOffset && setVisibleSlot && setEnabledSlot && *setVisibleSlot > 0
+	    && *setVisibleSlot <= kMaxVtableOffset && *setEnabledSlot > 0 && *setEnabledSlot <= kMaxVtableOffset) {
+		b.rectOffset     = static_cast<size_t>(*rectOffset);
+		b.visibleOffset  = static_cast<size_t>(*visibleOffset);
+		b.activeOffset   = static_cast<size_t>(*activeOffset);
+		b.textBoxOffset  = static_cast<size_t>(*textBoxOffset);
+		b.disabledOffset = static_cast<size_t>(*disabledOffset);
+		b.setVisibleSlot = static_cast<size_t>(*setVisibleSlot);
+		b.setEnabledSlot = static_cast<size_t>(*setEnabledSlot);
+		b.widgetsBound   = true;
+	}
+	if (msgTargetOffset && msgCommandOffset && msgNameSize && *msgNameSize >= 32) {
+		b.msgTargetOffset  = static_cast<size_t>(*msgTargetOffset);
+		b.msgCommandOffset = static_cast<size_t>(*msgCommandOffset);
+		b.msgNameSize      = static_cast<size_t>(*msgNameSize);
+		b.messageBound     = true;
+	}
+	return b;
+}
+
+void SyncNativeMultiplayerButtonUnchecked(const NativeMultiplayerBinding& b, NativeButtonSyncState& state,
+                                          bool showButton, bool hasChar) noexcept {
+	if (!b.widgetsBound) {
+		return;
+	}
+	void* root = b.rootUi != nullptr ? *b.rootUi : nullptr;
+	if (root == nullptr) {
+		return;
+	}
+	void* panel = b.findPanel(root, "MainMenuPanel");
+	if (panel == nullptr || ReadWidgetField<uint8_t>(panel, b.visibleOffset) == 0) {
+		return;
 	}
 
-	constexpr const char* kHostPanels[] = {"MainMenuPanel", "MainMenuButtonRibbon"};
-	for (const char* panelName : kHostPanels) {
-		void* panel = findPanel(*rootUi, panelName);
-		if (panel == nullptr) {
-			continue;
+	void* playButton = b.findChild(panel, "QuickPlayButton");
+	void* divider    = b.findChild(panel, "Divider");
+	void* secondary  = b.findChild(panel, "SecondaryContextButton");
+
+	if (!showButton) {
+		if (!state.wasShown) {
+			return;
 		}
-		if (visibleOff && ReadWidgetField<uint8_t>(panel, *visibleOff) == 0) {
-			continue;
-		}
-		if (activeOff && ReadWidgetField<uint8_t>(panel, *activeOff) == 0) {
-			continue;
-		}
-		void* playButton = findChild(panel, "QuickPlayButton");
-		if (playButton == nullptr) {
-			continue;
-		}
-		if (visibleOff && ReadWidgetField<uint8_t>(playButton, *visibleOff) == 0) {
-			continue;
-		}
-		const NativeWidgetRect rect = ReadWidgetField<NativeWidgetRect>(playButton, *rectOffset);
-		if (rect.width <= 0 || rect.height <= 0) {
-			continue;
-		}
-		float screenX = static_cast<float>(rect.x);
-		float screenY = static_cast<float>(rect.y);
-		void* parent  = ReadWidgetField<void*>(playButton, *parentOffset);
-		for (int depth = 0; parent != nullptr && depth < 32; ++depth) {
-			const NativeWidgetRect pr = ReadWidgetField<NativeWidgetRect>(parent, *rectOffset);
-			screenX += static_cast<float>(pr.x);
-			screenY += static_cast<float>(pr.y);
-			void* nextParent = ReadWidgetField<void*>(parent, *parentOffset);
-			if (nextParent == parent) {
-				break;
+		if (playButton != nullptr) {
+			NativeWidgetRect rect = ReadWidgetField<NativeWidgetRect>(playButton, b.rectOffset);
+			if (rect.x != kOfflinePlayPosX || rect.y != kPlayPosY) {
+				rect.x = kOfflinePlayPosX;
+				rect.y = kPlayPosY;
+				WriteWidgetField(playButton, b.rectOffset, rect);
 			}
-			parent = nextParent;
 		}
-		const float playCenterX = screenX + static_cast<float>(rect.width) * 0.5f;
-		const float playBottom  = screenY + static_cast<float>(rect.height);
-		if (playCenterX >= 0.0f && playCenterX <= display.x && playBottom >= 0.0f && playBottom <= display.y) {
-			outRect.left   = screenX;
-			outRect.top    = screenY;
-			outRect.right  = screenX + static_cast<float>(rect.width);
-			outRect.bottom = playBottom;
-			return true;
+		if (divider != nullptr) {
+			if (ReadWidgetField<uint8_t>(divider, b.visibleOffset) != 0) {
+				CallVirtualSetter(divider, b.setVisibleSlot, false);
+			}
+			if (ReadWidgetField<uint8_t>(divider, b.activeOffset) != 0) {
+				CallVirtualSetter(divider, b.setEnabledSlot, false);
+			}
+		}
+		if (secondary != nullptr) {
+			if (ReadWidgetField<uint8_t>(secondary, b.visibleOffset) != 0) {
+				CallVirtualSetter(secondary, b.setVisibleSlot, false);
+			}
+			if (ReadWidgetField<uint8_t>(secondary, b.activeOffset) != 0) {
+				CallVirtualSetter(secondary, b.setEnabledSlot, false);
+			}
+		}
+		state.wasShown          = false;
+		state.lastLabeledButton = nullptr;
+		return;
+	}
+
+	if (playButton != nullptr) {
+		NativeWidgetRect rect = ReadWidgetField<NativeWidgetRect>(playButton, b.rectOffset);
+		if (rect.x != kOnlinePlayPosX || rect.y != kPlayPosY) {
+			rect.x = kOnlinePlayPosX;
+			rect.y = kPlayPosY;
+			WriteWidgetField(playButton, b.rectOffset, rect);
 		}
 	}
-	return false;
+
+	if (divider != nullptr) {
+		NativeWidgetRect rect = ReadWidgetField<NativeWidgetRect>(divider, b.rectOffset);
+		if (rect.x != kDividerPosX || rect.y != kDividerPosY) {
+			rect.x = kDividerPosX;
+			rect.y = kDividerPosY;
+			WriteWidgetField(divider, b.rectOffset, rect);
+		}
+		if (ReadWidgetField<uint8_t>(divider, b.visibleOffset) == 0) {
+			CallVirtualSetter(divider, b.setVisibleSlot, true);
+		}
+		if (ReadWidgetField<uint8_t>(divider, b.activeOffset) == 0) {
+			CallVirtualSetter(divider, b.setEnabledSlot, true);
+		}
+	}
+
+	if (secondary != nullptr) {
+		NativeWidgetRect rect = ReadWidgetField<NativeWidgetRect>(secondary, b.rectOffset);
+		if (rect.x != kSecondaryPosX || rect.y != kSecondaryPosY) {
+			rect.x = kSecondaryPosX;
+			rect.y = kSecondaryPosY;
+			WriteWidgetField(secondary, b.rectOffset, rect);
+		}
+		const uint8_t wasVisible = ReadWidgetField<uint8_t>(secondary, b.visibleOffset);
+		const uint8_t wasActive  = ReadWidgetField<uint8_t>(secondary, b.activeOffset);
+		if (wasVisible == 0) {
+			CallVirtualSetter(secondary, b.setVisibleSlot, true);
+		}
+		if (wasActive == 0) {
+			CallVirtualSetter(secondary, b.setEnabledSlot, true);
+		}
+		if (secondary != state.lastLabeledButton) {
+			static constexpr char kMultiplayerLabel[] = "MULTIPLAYER";
+			const UiStringView    label {kMultiplayerLabel, sizeof(kMultiplayerLabel) - 1u};
+			b.setText(static_cast<uint8_t*>(secondary) + b.textBoxOffset, &label);
+			state.lastLabeledButton = secondary;
+		}
+		const uint8_t isDisabled = ReadWidgetField<uint8_t>(secondary, b.disabledOffset);
+		if (hasChar && isDisabled != 0) {
+			b.enableButton(secondary);
+		} else if (!hasChar && isDisabled == 0) {
+			b.disableButton(secondary);
+		}
+	}
+
+	state.wasShown = true;
+}
+
+// Structured-exception guard stays in a plain function with no C++ destructors.
+bool TrySyncNativeMultiplayerButton(const NativeMultiplayerBinding& b, NativeButtonSyncState& state,
+                                    bool showButton, bool hasChar) noexcept {
+#ifdef _MSC_VER
+	__try {
+		SyncNativeMultiplayerButtonUnchecked(b, state, showButton, hasChar);
+		return true;
+	} __except (EXCEPTION_EXECUTE_HANDLER) {
+		return false;
+	}
+#else
+	SyncNativeMultiplayerButtonUnchecked(b, state, showButton, hasChar);
+	return true;
+#endif
+}
+
+bool IsToLobbyMessageUnchecked(const NativeMultiplayerBinding& b, const void* nativeMessage) noexcept {
+	if (!b.messageBound || nativeMessage == nullptr) {
+		return false;
+	}
+	const auto* base    = static_cast<const char*>(nativeMessage);
+	const char* target  = base + b.msgTargetOffset;
+	const char* command = base + b.msgCommandOffset;
+	const size_t tLen   = strnlen(target, b.msgNameSize);
+	const size_t cLen   = strnlen(command, b.msgNameSize);
+	if (tLen == b.msgNameSize || cLen == b.msgNameSize) {
+		return false;
+	}
+	return tLen == 18u && cLen == 7u && std::memcmp(target, "FrontEndNavigation", 18u) == 0
+	       && std::memcmp(command, "ToLobby", 7u) == 0;
+}
+
+bool TryIsToLobbyMessage(const NativeMultiplayerBinding& b, const void* nativeMessage, bool& outMatch) noexcept {
+	outMatch = false;
+#ifdef _MSC_VER
+	__try {
+		outMatch = IsToLobbyMessageUnchecked(b, nativeMessage);
+		return true;
+	} __except (EXCEPTION_EXECUTE_HANDLER) {
+		return false;
+	}
+#else
+	outMatch = IsToLobbyMessageUnchecked(b, nativeMessage);
+	return true;
+#endif
 }
 
 void PushColorIfAvailable(const settings_ui::SettingsUiImGui& ui, int& count, int idx,
@@ -317,11 +497,13 @@ class MultiplayerUiFamily;
 
 std::atomic<const MultiplayerUiFamily*> g_activeMultiplayerUi {nullptr};
 
-class MultiplayerUiFamily final : public ServiceFamily, public internal::GameEventSink {
+class MultiplayerUiFamily final : public ServiceFamily, public internal::GameEventSink, public internal::LifecycleSink {
 public:
 	MultiplayerUiFamily(CoreEventHub& events, const GameSymbols& symbols, const HostSettings& initialSettings,
-	                    const internal::AttachSnapshot& attach, LogSink& log, settings_ui::SettingsUiImGui ui)
-		: events_(events), symbols_(symbols), initialSettings_(initialSettings), log_(log), ui_(ui) {
+	                    const internal::AttachSnapshot& attach, internal::LifecycleHub& lifecycleHub, LogSink& log,
+	                    settings_ui::SettingsUiImGui ui)
+		: events_(events), symbols_(symbols), initialSettings_(initialSettings), lifecycleHub_(&lifecycleHub),
+		  log_(log), ui_(ui) {
 		const LaunchScope launch = ResolveLaunchScope(ProcessEnvironment());
 		const std::filesystem::path gameRoot = launch.gameDirectory;
 		if (!attach.configPath.empty()) {
@@ -342,6 +524,7 @@ public:
 		} else {
 			CopyStringToBuf(joinBuf_, "127.0.0.1:4000");
 		}
+		nativeBinding_ = ResolveNativeMultiplayerBinding(symbols_);
 		g_activeMultiplayerUi.store(this, std::memory_order_release);
 	}
 
@@ -358,22 +541,71 @@ public:
 			return false;
 		}
 		eventsSubscribed_ = true;
+		if (lifecycleHub_ != nullptr && !lifecycleSubscribed_) {
+			if (!lifecycleHub_->addSink(*this)) {
+				Stop();
+				return false;
+			}
+			lifecycleSubscribed_ = true;
+		}
 		return true;
 	}
 
+	void RestoreNativeMultiplayerButton() noexcept {
+		if (nativeWidgetFaulted_.load(std::memory_order_acquire) || !nativeBinding_.widgetsBound ||
+		    !nativeSync_.wasShown) {
+			return;
+		}
+		if (!TrySyncNativeMultiplayerButton(nativeBinding_, nativeSync_, false, false)) {
+			if (!nativeWidgetFaulted_.exchange(true, std::memory_order_acq_rel)) {
+				log_.Write(LogLevel::Warn,
+				           "Character Select native Multiplayer button restore faulted; disabling for the rest "
+				           "of this session.");
+			}
+		}
+	}
+
 	void Stop() noexcept {
+		RestoreNativeMultiplayerButton();
+		if (lifecycleHub_ != nullptr && lifecycleSubscribed_) {
+			lifecycleHub_->removeSink(*this);
+			lifecycleSubscribed_ = false;
+		}
 		if (eventsSubscribed_) {
 			events_.Unsubscribe(*this);
 			eventsSubscribed_ = false;
 		}
 	}
 
-	void onOverlayFrame() noexcept override {
-		if (!ui_.IsContextValid()) {
+	void onShutdown() noexcept override { RestoreNativeMultiplayerButton(); }
+
+	void onUiFrame(uint64_t) noexcept override {
+		if (!settings_ui::IsCharacterSelectVisible()) {
+			nativeSync_.lastLabeledButton = nullptr;
+			nativeSync_.wasShown          = false;
 			return;
 		}
+		if (nativeWidgetFaulted_.load(std::memory_order_acquire) || !nativeBinding_.widgetsBound) {
+			return;
+		}
+		tcpip::SelectedOfflineCharacter selectedChar {};
+		const bool                      hasChar = tcpip::QuerySelectedOfflineCharacter(symbols_, selectedChar);
+		if (!TrySyncNativeMultiplayerButton(nativeBinding_, nativeSync_, settings_ui::ShowMultiplayerButton(),
+		                                    hasChar)) {
+			if (!nativeWidgetFaulted_.exchange(true, std::memory_order_acq_rel)) {
+				log_.Write(LogLevel::Warn,
+				           "Character Select native Multiplayer button sync faulted; disabling for the rest of "
+				           "this session.");
+			}
+		}
+	}
+
+	void onOverlayFrame() noexcept override {
 		if (!settings_ui::IsCharacterSelectVisible()) {
-			wasOnCharSelect_ = false;
+			wasOnCharSelect_              = false;
+			nativeSync_.lastLabeledButton = nullptr;
+			nativeSync_.wasShown          = false;
+			pendingOpenModal_.store(false, std::memory_order_relaxed);
 			modalOpen_.store(false, std::memory_order_relaxed);
 			connecting_.store(false, std::memory_order_relaxed);
 			pendingCancelConnect_.store(false, std::memory_order_relaxed);
@@ -389,17 +621,54 @@ public:
 		}
 		wasOnCharSelect_ = true;
 
-		if (modalOpen_.load(std::memory_order_acquire)) {
+		tcpip::SelectedOfflineCharacter selectedChar {};
+		const bool                      hasChar = tcpip::QuerySelectedOfflineCharacter(symbols_, selectedChar);
+
+		if (!nativeWidgetFaulted_.load(std::memory_order_acquire) && nativeBinding_.widgetsBound) {
+			if (!TrySyncNativeMultiplayerButton(nativeBinding_, nativeSync_, settings_ui::ShowMultiplayerButton(),
+			                                    hasChar)) {
+				if (!nativeWidgetFaulted_.exchange(true, std::memory_order_acq_rel)) {
+					log_.Write(LogLevel::Warn,
+					           "Character Select native Multiplayer button sync faulted; disabling for the rest of "
+					           "this session.");
+				}
+			}
+		}
+
+		if (pendingOpenModal_.exchange(false, std::memory_order_acq_rel) && settings_ui::ShowMultiplayerButton()
+		    && !settings_ui::IsSettingsUiOpen() && hasChar) {
+			OpenModal(selectedChar);
+		}
+
+		if (modalOpen_.load(std::memory_order_acquire) && ui_.IsContextValid()) {
 			PollConnectingState();
 			if (modalOpen_.load(std::memory_order_acquire)) {
 				RenderModal();
 			}
-			return;
 		}
+	}
 
-		if (settings_ui::ShowMultiplayerButton() && !settings_ui::IsSettingsUiOpen()) {
-			RenderCharSelectMultiplayerButton();
+	bool onUiMessage(void* nativeMessage) noexcept override {
+		if (nativeWidgetFaulted_.load(std::memory_order_acquire) || !nativeBinding_.messageBound
+		    || !settings_ui::IsCharacterSelectVisible() || !settings_ui::ShowMultiplayerButton()) {
+			return false;
 		}
+		bool isToLobby = false;
+		if (!TryIsToLobbyMessage(nativeBinding_, nativeMessage, isToLobby)) {
+			if (!nativeWidgetFaulted_.exchange(true, std::memory_order_acq_rel)) {
+				log_.Write(LogLevel::Warn,
+				           "Character Select native Multiplayer message filter faulted; disabling for the rest of "
+				           "this session.");
+			}
+			return false;
+		}
+		if (!isToLobby) {
+			return false;
+		}
+		if (!modalOpen_.load(std::memory_order_acquire) && !settings_ui::IsSettingsUiOpen()) {
+			pendingOpenModal_.store(true, std::memory_order_release);
+		}
+		return true;
 	}
 
 	bool onKeyEvent(uint32_t virtualKey, bool down) noexcept override {
@@ -574,102 +843,6 @@ private:
 				log_.Write(LogLevel::Warn, "Failed to persist multiplayer setting " + std::string(key) + ": " + error);
 			}
 		} catch (...) {
-		}
-	}
-
-	void RenderCharSelectMultiplayerButton() noexcept {
-		const settings_ui::UiVec2 display = ui_.GetDisplaySize();
-		if (display.x <= 1.0f || display.y <= 1.0f) {
-			return;
-		}
-
-		float                   btnX = display.x * 0.56f;
-		float                   btnY = display.y * 0.84f;
-		float                   btnW = 180.0f;
-		float                   btnH = 44.0f;
-		ScreenRect playRect {};
-		if (ResolveQuickPlayRect(symbols_, display, playRect)) {
-			btnX = playRect.right + 12.0f;
-			btnY = playRect.top;
-			btnW = (std::max)(playRect.Width(), 180.0f);
-			btnH = (std::max)(playRect.Height(), 36.0f);
-		}
-		btnX = std::clamp(btnX, 8.0f, (std::max)(8.0f, display.x - btnW - 8.0f));
-		btnY = std::clamp(btnY, 8.0f, (std::max)(8.0f, display.y - btnH - 8.0f));
-
-		tcpip::SelectedOfflineCharacter selectedChar {};
-		const bool hasChar = tcpip::QuerySelectedOfflineCharacter(symbols_, selectedChar);
-
-		int pushedVars = 0;
-		if (ui_.popStyleVar != nullptr) {
-			if (ui_.pushStyleVarVec2 != nullptr) {
-				const settings_ui::UiVec2 zeroPad {0.0f, 0.0f};
-				ui_.pushStyleVarVec2(kImGuiStyleVarWindowPadding, &zeroPad);
-				++pushedVars;
-			}
-			if (ui_.pushStyleVarFloat != nullptr) {
-				ui_.pushStyleVarFloat(kImGuiStyleVarWindowBorderSize, 0.0f);
-				++pushedVars;
-			}
-		}
-
-		const settings_ui::UiVec2 pos {btnX, btnY};
-		const settings_ui::UiVec2 size {btnW, btnH};
-		const settings_ui::UiVec2 pivot {0.0f, 0.0f};
-		ui_.setNextWindowPos(&pos, settings_ui::kImGuiCondAlways, &pivot);
-		ui_.setNextWindowSize(&size, settings_ui::kImGuiCondAlways);
-
-		constexpr int kBtnWindowFlags =
-			settings_ui::kImGuiWindowFlagsNoTitleBar | settings_ui::kImGuiWindowFlagsNoResize
-			| settings_ui::kImGuiWindowFlagsNoMove | settings_ui::kImGuiWindowFlagsNoScrollbar
-			| settings_ui::kImGuiWindowFlagsNoScrollWithMouse | settings_ui::kImGuiWindowFlagsNoCollapse
-			| settings_ui::kImGuiWindowFlagsNoBackground | settings_ui::kImGuiWindowFlagsNoSavedSettings;
-
-		bool clicked = false;
-		if (ui_.begin("##ol_multiplayer_btn_win", nullptr, kBtnWindowFlags)) {
-			clicked            = ui_.InvisibleButton("##ol_multiplayer_btn", size);
-			const bool hovered = ui_.IsItemHovered(0);
-			if (void* drawList = ui_.getWindowDrawList != nullptr ? ui_.getWindowDrawList() : nullptr) {
-				const settings_ui::UiVec2    rectMax {btnX + btnW, btnY + btnH};
-				const settings_ui::UiColor32 bgCol = !hasChar
-				                                         ? settings_ui::kColBgSurface
-				                                         : (hovered ? settings_ui::kColBgControlHover
-				                                                    : settings_ui::kColBgControl);
-				const settings_ui::UiColor32 borderCol = !hasChar
-				                                             ? settings_ui::kColBorderSubtle
-				                                             : (hovered ? settings_ui::kColAccentGold
-				                                                        : settings_ui::kColBorderAccent);
-				const settings_ui::UiColor32 textCol = !hasChar
-				                                           ? settings_ui::kColTextDisabled
-				                                           : (hovered ? settings_ui::kColAccentGold
-				                                                      : settings_ui::kColTextPrimary);
-
-				ui_.addRectFilled(drawList, &pos, &rectMax, bgCol, 4.0f, kImDrawCornerFlagsAll);
-				ui_.addRect(drawList, &pos, &rectMax, borderCol, 4.0f, kImDrawCornerFlagsAll, 1.5f);
-
-				constexpr const char* kLabel = "MULTIPLAYER";
-				if (ui_.addText != nullptr) {
-					const settings_ui::UiVec2 textSz = ui_.CalcTextSize(kLabel);
-					const float               tx     = btnX + (btnW - textSz.x) * 0.5f;
-					const float               ty     = btnY + (btnH - textSz.y) * 0.5f;
-					const settings_ui::UiVec2 textPos {tx, ty};
-					ui_.addText(drawList, nullptr, 0.0f, &textPos, textCol, kLabel, nullptr, 0.0f, nullptr);
-				}
-			}
-			if (!hasChar && hovered && ui_.beginTooltip != nullptr && ui_.endTooltip != nullptr) {
-				ui_.beginTooltip();
-				ui_.TextUnformatted("Select an offline character first");
-				ui_.endTooltip();
-			}
-		}
-		ui_.end();
-
-		if (pushedVars > 0 && ui_.popStyleVar != nullptr) {
-			ui_.popStyleVar(pushedVars);
-		}
-
-		if (clicked && hasChar) {
-			OpenModal(selectedChar);
 		}
 	}
 
@@ -1060,9 +1233,11 @@ private:
 	CoreEventHub&                events_;
 	const GameSymbols&           symbols_;
 	HostSettings                 initialSettings_;
+	internal::LifecycleHub*      lifecycleHub_        = nullptr;
 	LogSink&                     log_;
 	settings_ui::SettingsUiImGui ui_;
-	bool                         eventsSubscribed_ = false;
+	bool                         eventsSubscribed_    = false;
+	bool                         lifecycleSubscribed_ = false;
 
 	std::filesystem::path openLoaderTomlPath_;
 	std::filesystem::path loaderRoot_;
@@ -1082,6 +1257,10 @@ private:
 	std::atomic<bool>                     modalOpen_ {false};
 	std::atomic<bool>                     connecting_ {false};
 	std::atomic<bool>                     pendingCancelConnect_ {false};
+	std::atomic<bool>                     pendingOpenModal_ {false};
+	std::atomic<bool>                     nativeWidgetFaulted_ {false};
+	NativeMultiplayerBinding              nativeBinding_ {};
+	NativeButtonSyncState                 nativeSync_ {};
 	bool                                  sawPendingStatus_ = false;
 	bool                                  wasOnCharSelect_  = false;
 	bool                                  tcpipLaunchDirty_ = false;
@@ -1115,7 +1294,7 @@ std::unique_ptr<ServiceFamily> CreateMultiplayerUiFamily(ServiceFamilyContext& c
 	const HostSettings defaults;
 	const HostSettings& settings = context.settings != nullptr ? *context.settings : defaults;
 	auto family = std::make_unique<MultiplayerUiFamily>(*context.events, *context.symbols, settings,
-	                                                    context.host.attach(), context.log, ui);
+	                                                    context.host.attach(), context.lifecycleHub, context.log, ui);
 	if (!family->Start()) {
 		context.log.Write(LogLevel::Error, "Multiplayer UI could not subscribe to game events.");
 		return nullptr;
