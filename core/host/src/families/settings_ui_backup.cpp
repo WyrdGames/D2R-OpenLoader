@@ -49,6 +49,22 @@ namespace {
 	return normalized;
 }
 
+[[nodiscard]] std::string FormatSnapshotCarouselLabel(std::string_view raw) {
+	std::string out(raw);
+	if (out.size() >= 19u && out[10] == 'T') {
+		out[10] = ' ';
+	}
+	if (!out.empty() && out.back() == 'Z') {
+		out.pop_back();
+	}
+	constexpr size_t kMaxCarouselChars = 21u;
+	if (out.size() > kMaxCarouselChars) {
+		out.resize(kMaxCarouselChars - 3u);
+		out += "...";
+	}
+	return out;
+}
+
 [[nodiscard]] const char* FormatTriggerBadge(backup::BackupTrigger trigger) noexcept {
 	switch (trigger) {
 	case backup::BackupTrigger::Auto:       return "[AUTO]";
@@ -260,14 +276,14 @@ void SyncBackupTabWidgets(const NativeUiWidgetBindings& b, void* tabContainer, c
 		}
 
 		if (selectedSnap != nullptr) {
-			const std::string& ts = selectedSnap->createdUtc.empty() ? selectedSnap->id : selectedSnap->createdUtc;
-			std::string        snapLabel = ts + " " + FormatTriggerBadge(selectedSnap->trigger);
+			const std::string& ts        = selectedSnap->createdUtc.empty() ? selectedSnap->id : selectedSnap->createdUtc;
+			const std::string  snapLabel = FormatSnapshotCarouselLabel(ts);
 			SetCarouselState(b, tabContainer, "BkSnap", snapLabel, browser.snapshots.size() > 1);
 
-			const size_t fc = selectedSnap->files.size();
+			const size_t fc   = selectedSnap->files.size();
 			std::string  meta = "(" + std::to_string(selectedSnapIdx + 1) + "/" + std::to_string(browser.snapshots.size())
-			                   + ")  " + std::to_string(fc) + (fc == 1 ? " file (" : " files (")
-			                   + FormatByteSize(selectedSnap->totalBytes) + ")";
+			                   + ")  " + FormatTriggerBadge(selectedSnap->trigger) + "  " + std::to_string(fc)
+			                   + (fc == 1 ? " file (" : " files (") + FormatByteSize(selectedSnap->totalBytes) + ")";
 			if (void* metaRow = FindChild(b, tabContainer, "BkSnapMetaRow"); metaRow != nullptr) {
 				SetWidgetVisible(b, metaRow, true);
 			}

@@ -9,7 +9,7 @@ namespace {
 std::string BuildRecentRowsJson() {
 	std::string out;
 	for (int i = 0; i < 5; ++i) {
-		const int         y   = 440 + i * 86;
+		const int         y   = 515 + i * 96;
 		const std::string idx = std::to_string(i);
 		out += R"(,
 						{
@@ -18,7 +18,7 @@ std::string BuildRecentRowsJson() {
 		       + idx + R"(",
 							"fields": {
 								"rect": { "x": 0, "y": )"
-		       + std::to_string(y) + R"(, "width": 980, "height": 80 }
+		       + std::to_string(y) + R"(, "width": 1730, "height": 84 }
 							},
 							"children": [
 								{
@@ -26,7 +26,7 @@ std::string BuildRecentRowsJson() {
 									"name": "MpRecentBtn)"
 		       + idx + R"(",
 									"fields": {
-										"rect": { "x": 180, "y": 0, "width": 540, "height": 76 },
+										"rect": { "x": 560, "y": 0, "width": 540, "height": 76 },
 										"filename": "FrontEnd\\HD\\Final\\FrontEnd_ButtonMed",
 										"hoveredFrame": 3,
 										"disabledFrame": 2,
@@ -43,7 +43,7 @@ std::string BuildRecentRowsJson() {
 									"name": "MpRecentDel)"
 		       + idx + R"(",
 									"fields": {
-										"rect": { "x": 740, "y": 4 },
+										"rect": { "x": 1120, "y": 4 },
 										"filename": "PANEL\\closebtn_4x",
 										"hoveredFrame": 3,
 										"sound": "select",
@@ -84,19 +84,25 @@ std::string BuildOpenLoaderMultiplayerPanelJson() {
 			}
 		},
 		{
-			"type": "GridImageWidget",
+			"type": "Widget",
 			"name": "Frame",
 			"fields": {
 				"anchor": { "x": 0.5, "y": 0.5 },
-				"rect": { "x": -581, "y": -753, "width": 1162, "height": 1507 },
-				"filename": "PANEL\\TCP_IP\\TCP_IP_PanelBG"
+				"rect": "$SettingsPanelAnchorRect"
 			},
 			"children": [
+				{
+					"type": "ImageWidget",
+					"name": "Background",
+					"fields": {
+						"filename": "\\PANEL\\Options\\FrontEndOptionsBG"
+					}
+				},
 				{
 					"type": "TextBoxWidget",
 					"name": "Title",
 					"fields": {
-						"rect": { "x": 91, "y": 64, "width": 972, "height": 71 },
+						"rect": { "x": 0, "y": 45, "width": 1950, "height": 103 },
 						"style": "$StyleTitleBlock",
 						"text": "TCP/IP MULTIPLAYER"
 					}
@@ -105,7 +111,7 @@ std::string BuildOpenLoaderMultiplayerPanelJson() {
 					"type": "ButtonWidget",
 					"name": "CloseButton",
 					"fields": {
-						"rect": { "x": 1075, "y": 9 },
+						"rect": { "x": 1868, "y": 8 },
 						"filename": "PANEL\\closebtn_4x",
 						"hoveredFrame": 3,
 						"sound": "cursor_close_window_hd",
@@ -114,120 +120,146 @@ std::string BuildOpenLoaderMultiplayerPanelJson() {
 					}
 				},
 				{
-					"type": "TextBoxWidget",
-					"name": "CharSummary",
-					"fields": {
-						"rect": { "x": 91, "y": 155, "width": 980, "height": 52 },
-						"style": "$StyleSettingsCarousel",
-						"text": ""
-					}
-				},
-				{
 					"type": "Widget",
 					"name": "ModeTabs",
 					"fields": {
-						"rect": { "x": 131, "y": 225, "width": 900, "height": 121 }
+						"rect": { "x": 110, "y": 155, "width": 1730, "height": 121 }
 					},
 					"children": [
 						{
 							"type": "ButtonWidget",
 							"name": "MpTabHostActive",
 							"fields": {
-								"rect": { "x": 174, "y": 0, "width": 266, "height": 121 },
+								"rect": { "x": 2, "y": 0, "width": 286, "height": 121 },
 								"filename": "Controller/Panel/Stash/V2/StashTabs",
 								"normalFrame": 0,
 								"hoveredFrame": 0,
 								"pressedFrame": 0,
 								"disabledFrame": 1,
 								"textString": "HOST GAME",
-								"text/style": "$StyleFEButtonText",
 								"textColor": "$TabsActiveTextColor",
-								"sound": "select",
-								"onClickMessage": "PanelManager:OpenPanel:OLMultiplayer:TabHost"
+								"sound": "cursor_menu_select_hd",
+								"onClickMessage": "PanelManager:OpenPanel:OLMultiplayer:TabHost",
+								"text/style": {
+									"options": { "lineWrap": true },
+									"pointSize": "$SmallFontSize",
+									"alignment": { "h": "center", "v": "center" },
+									"spacing": { "leading": 0.9, "kerning": 0.90 }
+								}
 							}
 						},
 						{
 							"type": "ButtonWidget",
 							"name": "MpTabHostInactive",
 							"fields": {
-								"rect": { "x": 174, "y": 0, "width": 266, "height": 121 },
+								"rect": { "x": 2, "y": 0, "width": 286, "height": 121 },
 								"filename": "Controller/Panel/Stash/V2/StashTabs",
 								"normalFrame": 1,
-								"hoveredFrame": 0,
+								"hoveredFrame": 1,
 								"pressedFrame": 0,
 								"disabledFrame": 1,
 								"textString": "HOST GAME",
-								"text/style": "$StyleFEButtonText",
 								"textColor": "$TabsInactiveTextColor",
-								"sound": "select",
-								"onClickMessage": "PanelManager:OpenPanel:OLMultiplayer:TabHost"
+								"sound": "cursor_menu_select_hd",
+								"onClickMessage": "PanelManager:OpenPanel:OLMultiplayer:TabHost",
+								"text/style": {
+									"options": { "lineWrap": true },
+									"pointSize": "$SmallFontSize",
+									"alignment": { "h": "center", "v": "center" },
+									"spacing": { "leading": 0.9, "kerning": 0.90 }
+								}
 							}
 						},
 						{
 							"type": "ButtonWidget",
 							"name": "MpTabJoinActive",
 							"fields": {
-								"rect": { "x": 460, "y": 0, "width": 266, "height": 121 },
+								"rect": { "x": 290, "y": 0, "width": 286, "height": 121 },
 								"filename": "Controller/Panel/Stash/V2/StashTabs",
 								"normalFrame": 0,
 								"hoveredFrame": 0,
 								"pressedFrame": 0,
 								"disabledFrame": 1,
 								"textString": "JOIN GAME",
-								"text/style": "$StyleFEButtonText",
 								"textColor": "$TabsActiveTextColor",
-								"sound": "select",
-								"onClickMessage": "PanelManager:OpenPanel:OLMultiplayer:TabJoin"
+								"sound": "cursor_menu_select_hd",
+								"onClickMessage": "PanelManager:OpenPanel:OLMultiplayer:TabJoin",
+								"text/style": {
+									"options": { "lineWrap": true },
+									"pointSize": "$SmallFontSize",
+									"alignment": { "h": "center", "v": "center" },
+									"spacing": { "leading": 0.9, "kerning": 0.90 }
+								}
 							}
 						},
 						{
 							"type": "ButtonWidget",
 							"name": "MpTabJoinInactive",
 							"fields": {
-								"rect": { "x": 460, "y": 0, "width": 266, "height": 121 },
+								"rect": { "x": 290, "y": 0, "width": 286, "height": 121 },
 								"filename": "Controller/Panel/Stash/V2/StashTabs",
 								"normalFrame": 1,
-								"hoveredFrame": 0,
+								"hoveredFrame": 1,
 								"pressedFrame": 0,
 								"disabledFrame": 1,
 								"textString": "JOIN GAME",
-								"text/style": "$StyleFEButtonText",
 								"textColor": "$TabsInactiveTextColor",
-								"sound": "select",
-								"onClickMessage": "PanelManager:OpenPanel:OLMultiplayer:TabJoin"
+								"sound": "cursor_menu_select_hd",
+								"onClickMessage": "PanelManager:OpenPanel:OLMultiplayer:TabJoin",
+								"text/style": {
+									"options": { "lineWrap": true },
+									"pointSize": "$SmallFontSize",
+									"alignment": { "h": "center", "v": "center" },
+									"spacing": { "leading": 0.9, "kerning": 0.90 }
+								}
 							}
 						}
 					]
 				},
 				{
+					"type": "TextBoxWidget",
+					"name": "CharSummary",
+					"fields": {
+						"rect": { "x": 740, "y": 185, "width": 1090, "height": 64 },
+						"style": {
+							"fontColor": "$FontColorLightGold",
+							"pointSize": "$MediumFontSize",
+							"alignment": { "h": "right", "v": "center" }
+						},
+						"text": ""
+					}
+				},
+				{
 					"type": "Widget",
 					"name": "HostTabContent",
 					"fields": {
-						"rect": { "x": 91, "y": 365, "width": 980, "height": 960 }
+						"rect": { "x": 110, "y": 310, "width": 1730, "height": 1240 }
 					},
 					"children": [
 						{
 							"type": "TextBoxWidget",
 							"name": "HostSectionTitle",
 							"fields": {
-								"rect": { "x": 0, "y": 0, "width": 980, "height": 56 },
+								"rect": { "x": 0, "y": 0, "width": 1730, "height": 64 },
 								"style": "$StyleSettingsTitle",
 								"text": "HOST GAME"
-							}
-						},
-						{
-							"type": "RectangleWidget",
-							"name": "HostDivider",
-							"fields": {
-								"rect": { "x": 0, "y": 78, "width": 960, "height": 3 },
-								"color": [ 0.58, 0.46, 0.25, 0.85 ]
-							}
+							},
+							"children": [
+								{
+									"type": "ImageWidget",
+									"name": "HostDivider",
+									"fields": {
+										"rect": "$OptionsDividerRect",
+										"filename": "PauseMenu\\Divider"
+									}
+								}
+							]
 						},
 						{
 							"type": "TextBoxWidget",
 							"name": "MpDiffLabel",
 							"fields": {
-								"rect": { "x": 0, "y": 95, "width": 340, "height": 64 },
+								"rect": { "x": 0, "y": 135, "width": 900, "height": 72 },
 								"style": "$StyleSettingsText",
 								"text": "Difficulty"
 							}
@@ -236,7 +268,7 @@ std::string BuildOpenLoaderMultiplayerPanelJson() {
 							"type": "ButtonWidget",
 							"name": "MpDiffLeft",
 							"fields": {
-								"rect": { "x": 360, "y": 103 },
+								"rect": { "x": 1030, "y": 149 },
 								"filename": "PauseMenu\\LeftArrow",
 								"hoveredFrame": 3,
 								"disabledFrame": 2,
@@ -248,7 +280,7 @@ std::string BuildOpenLoaderMultiplayerPanelJson() {
 							"type": "TextBoxWidget",
 							"name": "MpDiffValue",
 							"fields": {
-								"rect": { "x": 430, "y": 95, "width": 420, "height": 64 },
+								"rect": { "x": 1102, "y": 135, "width": 452, "height": 72 },
 								"style": "$StyleSettingsCarousel",
 								"text": "Normal"
 							}
@@ -257,7 +289,7 @@ std::string BuildOpenLoaderMultiplayerPanelJson() {
 							"type": "ButtonWidget",
 							"name": "MpDiffRight",
 							"fields": {
-								"rect": { "x": 870, "y": 103 },
+								"rect": { "x": 1566, "y": 149 },
 								"filename": "PauseMenu\\RightArrow",
 								"hoveredFrame": 3,
 								"disabledFrame": 2,
@@ -269,7 +301,7 @@ std::string BuildOpenLoaderMultiplayerPanelJson() {
 							"type": "TextBoxWidget",
 							"name": "MpDiffHint",
 							"fields": {
-								"rect": { "x": 0, "y": 165, "width": 980, "height": 42 },
+								"rect": { "x": 0, "y": 215, "width": 1730, "height": 48 },
 								"style": "$StyleSettingsText",
 								"text": ""
 							}
@@ -278,7 +310,7 @@ std::string BuildOpenLoaderMultiplayerPanelJson() {
 							"type": "TextBoxWidget",
 							"name": "MpPortLabel",
 							"fields": {
-								"rect": { "x": 0, "y": 245, "width": 340, "height": 64 },
+								"rect": { "x": 0, "y": 310, "width": 900, "height": 72 },
 								"style": "$StyleSettingsText",
 								"text": "Port (1024-65535)"
 							}
@@ -287,7 +319,7 @@ std::string BuildOpenLoaderMultiplayerPanelJson() {
 							"type": "ImageWidget",
 							"name": "MpPortBg",
 							"fields": {
-								"rect": { "x": 360, "y": 225, "width": 610, "height": 110 },
+								"rect": { "x": 1030, "y": 291, "width": 610, "height": 110 },
 								"filename": "PANEL\\TCP_IP\\TCP_IP_TextEntry"
 							}
 						},
@@ -295,7 +327,7 @@ std::string BuildOpenLoaderMultiplayerPanelJson() {
 							"type": "ButtonWidget",
 							"name": "MpPortFocusBtn",
 							"fields": {
-								"rect": { "x": 360, "y": 225, "width": 610, "height": 110 },
+								"rect": { "x": 1030, "y": 291, "width": 610, "height": 110 },
 								"sound": "select",
 								"onClickMessage": "PanelManager:OpenPanel:OLMultiplayer:FocusPort"
 							}
@@ -304,7 +336,7 @@ std::string BuildOpenLoaderMultiplayerPanelJson() {
 							"type": "TextBoxWidget",
 							"name": "MpPortText",
 							"fields": {
-								"rect": { "x": 380, "y": 248, "width": 570, "height": 64 },
+								"rect": { "x": 1050, "y": 314, "width": 570, "height": 64 },
 								"style": "$StyleSettingsNumeric",
 								"text": "4000"
 							}
@@ -313,7 +345,7 @@ std::string BuildOpenLoaderMultiplayerPanelJson() {
 							"type": "TextBoxWidget",
 							"name": "MpLanLabel",
 							"fields": {
-								"rect": { "x": 0, "y": 395, "width": 340, "height": 64 },
+								"rect": { "x": 0, "y": 460, "width": 900, "height": 72 },
 								"style": "$StyleSettingsText",
 								"text": "Your LAN Address"
 							}
@@ -322,7 +354,7 @@ std::string BuildOpenLoaderMultiplayerPanelJson() {
 							"type": "ImageWidget",
 							"name": "MpLanBg",
 							"fields": {
-								"rect": { "x": 360, "y": 375, "width": 610, "height": 100 },
+								"rect": { "x": 1030, "y": 446, "width": 610, "height": 100 },
 								"filename": "PANEL\\TCP_IP\\TCP_IP_AddressBox"
 							}
 						},
@@ -330,7 +362,7 @@ std::string BuildOpenLoaderMultiplayerPanelJson() {
 							"type": "TextBoxWidget",
 							"name": "MpLanAddressText",
 							"fields": {
-								"rect": { "x": 380, "y": 393, "width": 570, "height": 64 },
+								"rect": { "x": 1050, "y": 464, "width": 570, "height": 64 },
 								"style": "$StyleSettingsNumeric",
 								"text": "127.0.0.1:4000"
 							}
@@ -339,7 +371,7 @@ std::string BuildOpenLoaderMultiplayerPanelJson() {
 							"type": "ButtonWidget",
 							"name": "MpCopyLanBtn",
 							"fields": {
-								"rect": { "x": 257, "y": 500 },
+								"rect": { "x": 1101, "y": 580 },
 								"filename": "FrontEnd\\HD\\Final\\FrontEnd_ButtonMed",
 								"hoveredFrame": 3,
 								"disabledFrame": 2,
@@ -354,7 +386,7 @@ std::string BuildOpenLoaderMultiplayerPanelJson() {
 							"type": "TextBoxWidget",
 							"name": "MpHostHint",
 							"fields": {
-								"rect": { "x": 0, "y": 635, "width": 980, "height": 96 },
+								"rect": { "x": 0, "y": 760, "width": 1730, "height": 64 },
 								"style": "$StyleSettingsText",
 								"text": ""
 							}
@@ -363,7 +395,7 @@ std::string BuildOpenLoaderMultiplayerPanelJson() {
 							"type": "ButtonWidget",
 							"name": "MpHostActionBtn",
 							"fields": {
-								"rect": { "x": 257, "y": 770 },
+								"rect": { "x": 631, "y": 900 },
 								"filename": "FrontEnd\\HD\\Final\\FrontEnd_ButtonMed",
 								"hoveredFrame": 3,
 								"disabledFrame": 2,
@@ -380,38 +412,40 @@ std::string BuildOpenLoaderMultiplayerPanelJson() {
 					"type": "Widget",
 					"name": "JoinTabContent",
 					"fields": {
-						"rect": { "x": 91, "y": 365, "width": 980, "height": 960 }
+						"rect": { "x": 110, "y": 310, "width": 1730, "height": 1240 }
 					},
 					"children": [
 						{
 							"type": "TextBoxWidget",
 							"name": "JoinSectionTitle",
 							"fields": {
-								"rect": { "x": 0, "y": 0, "width": 980, "height": 56 },
+								"rect": { "x": 0, "y": 0, "width": 1730, "height": 64 },
 								"style": "$StyleSettingsTitle",
 								"text": "JOIN GAME"
-							}
-						},
-						{
-							"type": "RectangleWidget",
-							"name": "JoinDivider",
-							"fields": {
-								"rect": { "x": 0, "y": 78, "width": 960, "height": 3 },
-								"color": [ 0.58, 0.46, 0.25, 0.85 ]
-							}
+							},
+							"children": [
+								{
+									"type": "ImageWidget",
+									"name": "JoinDivider",
+									"fields": {
+										"rect": "$OptionsDividerRect",
+										"filename": "PauseMenu\\Divider"
+									}
+								}
+							]
 						},
 						{
 							"type": "Widget",
 							"name": "JoinIdleContent",
 							"fields": {
-								"rect": { "x": 0, "y": 80, "width": 980, "height": 880 }
+								"rect": { "x": 0, "y": 110, "width": 1730, "height": 1130 }
 							},
 							"children": [
 								{
 									"type": "TextBoxWidget",
 									"name": "MpJoinIpLabel",
 									"fields": {
-										"rect": { "x": 0, "y": 0, "width": 980, "height": 48 },
+										"rect": { "x": 0, "y": 30, "width": 900, "height": 72 },
 										"style": "$StyleSettingsText",
 										"text": "Server Address (IP or IP:Port)"
 									}
@@ -420,7 +454,7 @@ std::string BuildOpenLoaderMultiplayerPanelJson() {
 									"type": "ImageWidget",
 									"name": "MpJoinIpBg",
 									"fields": {
-										"rect": { "x": 185, "y": 56, "width": 610, "height": 110 },
+										"rect": { "x": 1030, "y": 11, "width": 610, "height": 110 },
 										"filename": "PANEL\\TCP_IP\\TCP_IP_TextEntry"
 									}
 								},
@@ -428,7 +462,7 @@ std::string BuildOpenLoaderMultiplayerPanelJson() {
 									"type": "ButtonWidget",
 									"name": "MpJoinIpFocusBtn",
 									"fields": {
-										"rect": { "x": 185, "y": 56, "width": 610, "height": 110 },
+										"rect": { "x": 1030, "y": 11, "width": 610, "height": 110 },
 										"sound": "select",
 										"onClickMessage": "PanelManager:OpenPanel:OLMultiplayer:FocusJoinIp"
 									}
@@ -437,7 +471,7 @@ std::string BuildOpenLoaderMultiplayerPanelJson() {
 									"type": "TextBoxWidget",
 									"name": "MpJoinIpText",
 									"fields": {
-										"rect": { "x": 205, "y": 79, "width": 570, "height": 64 },
+										"rect": { "x": 1050, "y": 34, "width": 570, "height": 64 },
 										"style": "$StyleSettingsNumeric",
 										"text": "127.0.0.1:4000"
 									}
@@ -446,7 +480,7 @@ std::string BuildOpenLoaderMultiplayerPanelJson() {
 									"type": "TextBoxWidget",
 									"name": "MpJoinHint",
 									"fields": {
-										"rect": { "x": 0, "y": 174, "width": 980, "height": 56 },
+										"rect": { "x": 0, "y": 145, "width": 1730, "height": 56 },
 										"style": "$StyleSettingsText",
 										"text": ""
 									}
@@ -455,7 +489,7 @@ std::string BuildOpenLoaderMultiplayerPanelJson() {
 									"type": "ButtonWidget",
 									"name": "MpJoinActionBtn",
 									"fields": {
-										"rect": { "x": 257, "y": 238 },
+										"rect": { "x": 631, "y": 225 },
 										"filename": "FrontEnd\\HD\\Final\\FrontEnd_ButtonMed",
 										"hoveredFrame": 3,
 										"disabledFrame": 2,
@@ -470,24 +504,26 @@ std::string BuildOpenLoaderMultiplayerPanelJson() {
 									"type": "TextBoxWidget",
 									"name": "RecentSectionTitle",
 									"fields": {
-										"rect": { "x": 0, "y": 365, "width": 980, "height": 52 },
+										"rect": { "x": 0, "y": 395, "width": 1730, "height": 64 },
 										"style": "$StyleSettingsTitle",
 										"text": "RECENT SERVERS"
-									}
-								},
-								{
-									"type": "RectangleWidget",
-									"name": "RecentDivider",
-									"fields": {
-										"rect": { "x": 0, "y": 426, "width": 960, "height": 3 },
-										"color": [ 0.58, 0.46, 0.25, 0.85 ]
-									}
+									},
+									"children": [
+										{
+											"type": "ImageWidget",
+											"name": "RecentDivider",
+											"fields": {
+												"rect": "$OptionsDividerRect",
+												"filename": "PauseMenu\\Divider"
+											}
+										}
+									]
 								},
 								{
 									"type": "TextBoxWidget",
 									"name": "MpRecentEmpty",
 									"fields": {
-										"rect": { "x": 0, "y": 445, "width": 980, "height": 56 },
+										"rect": { "x": 0, "y": 520, "width": 1730, "height": 56 },
 										"style": "$StyleSettingsText",
 										"text": "No recent servers"
 									}
@@ -500,14 +536,14 @@ std::string BuildOpenLoaderMultiplayerPanelJson() {
 							"type": "Widget",
 							"name": "JoinConnectingContent",
 							"fields": {
-								"rect": { "x": 0, "y": 80, "width": 980, "height": 880 }
+								"rect": { "x": 0, "y": 110, "width": 1730, "height": 1130 }
 							},
 							"children": [
 								{
 									"type": "TextBoxWidget",
 									"name": "MpConnectingText",
 									"fields": {
-										"rect": { "x": 0, "y": 180, "width": 980, "height": 120 },
+										"rect": { "x": 0, "y": 240, "width": 1730, "height": 120 },
 										"style": "$StyleSettingsTitle",
 										"text": "Connecting..."
 									}
@@ -516,7 +552,7 @@ std::string BuildOpenLoaderMultiplayerPanelJson() {
 									"type": "ButtonWidget",
 									"name": "MpCancelConnectBtn",
 									"fields": {
-										"rect": { "x": 257, "y": 360 },
+										"rect": { "x": 631, "y": 440 },
 										"filename": "FrontEnd\\HD\\Final\\FrontEnd_ButtonMed",
 										"hoveredFrame": 3,
 										"disabledFrame": 2,
@@ -535,8 +571,14 @@ std::string BuildOpenLoaderMultiplayerPanelJson() {
 					"type": "TextBoxWidget",
 					"name": "MpStatusBanner",
 					"fields": {
-						"rect": { "x": 91, "y": 1355, "width": 980, "height": 72 },
-						"style": "$StyleSettingsCarousel",
+						"rect": { "x": 110, "y": 1590, "width": 1730, "height": 72 },
+						"style": {
+							"fontColor": "$FontColorLightGold",
+							"pointSize": "$MediumFontSize",
+							"spacing": "$ReducedSpacing",
+							"alignment": { "h": "center", "v": "center" },
+							"options": { "lineWrap": true }
+						},
 						"text": ""
 					}
 				}

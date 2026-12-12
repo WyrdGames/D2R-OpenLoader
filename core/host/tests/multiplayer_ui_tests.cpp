@@ -126,6 +126,78 @@ void TestRecentIps() {
 	CHECK(!RemoveRecentIp(list, "10.0.0.99:4000"));
 }
 
+void TestKeyEditTranslationAndBufferEditing() {
+	using namespace openloader::core::multiplayer_ui;
+
+	KeyEdit edit {};
+	CHECK(TranslateVirtualKeyToEdit(0x08u, false, false, edit) && edit.kind == KeyEdit::Kind::Backspace);
+	CHECK(TranslateVirtualKeyToEdit(0x2Eu, false, false, edit) && edit.kind == KeyEdit::Kind::Backspace);
+	CHECK(TranslateVirtualKeyToEdit('V', false, true, edit) && edit.kind == KeyEdit::Kind::Paste);
+	CHECK(!TranslateVirtualKeyToEdit('C', false, true, edit));
+	CHECK(TranslateVirtualKeyToEdit('4', false, false, edit) && edit.kind == KeyEdit::Kind::Char && edit.ch == '4');
+	CHECK(!TranslateVirtualKeyToEdit('4', true, false, edit));
+	CHECK(TranslateVirtualKeyToEdit(0x60u + 2u, false, false, edit) && edit.kind == KeyEdit::Kind::Char && edit.ch == '2');
+	CHECK(TranslateVirtualKeyToEdit(0xBEu, false, false, edit) && edit.kind == KeyEdit::Kind::Char && edit.ch == '.');
+	CHECK(TranslateVirtualKeyToEdit(0x6Eu, false, false, edit) && edit.kind == KeyEdit::Kind::Char && edit.ch == '.');
+	CHECK(TranslateVirtualKeyToEdit(0xBAu, true, false, edit) && edit.kind == KeyEdit::Kind::Char && edit.ch == ':');
+	CHECK(!TranslateVirtualKeyToEdit(0xBAu, false, false, edit));
+	CHECK(TranslateVirtualKeyToEdit(0xBDu, false, false, edit) && edit.kind == KeyEdit::Kind::Char && edit.ch == '-');
+	CHECK(TranslateVirtualKeyToEdit('A', false, false, edit) && edit.kind == KeyEdit::Kind::Char && edit.ch == 'a');
+	CHECK(TranslateVirtualKeyToEdit('A', true, false, edit) && edit.kind == KeyEdit::Kind::Char && edit.ch == 'A');
+
+	CHECK(TranslateCharToEdit(':', edit) && edit.kind == KeyEdit::Kind::Char && edit.ch == ':');
+	CHECK(TranslateCharToEdit('9', edit) && edit.kind == KeyEdit::Kind::Char && edit.ch == '9');
+	CHECK(!TranslateCharToEdit(0x08u, edit));
+	CHECK(!TranslateCharToEdit(0x0Du, edit));
+	CHECK(!TranslateCharToEdit(0x1Bu, edit));
+	CHECK(!TranslateCharToEdit('/', edit));
+
+	// Simulate rapid BackSpace x4 + "4012" on Port field (digits only, max 5).
+	std::array<char, 16> portBuf {};
+	std::memcpy(portBuf.data(), "4000", 5);
+	std::vector<KeyEdit> portEdits;
+	for (int i = 0; i < 4; ++i) {
+		KeyEdit bs {};
+		CHECK(TranslateVirtualKeyToEdit(0x08u, false, false, bs));
+		portEdits.push_back(bs);
+	}
+	for (char c : std::string_view("4012")) {
+		KeyEdit ch {};
+		CHECK(TranslateVirtualKeyToEdit(static_cast<uint32_t>(c), false, false, ch));
+		portEdits.push_back(ch);
+	}
+	// Non-digits should be ignored in digits-only mode.
+	portEdits.push_back({KeyEdit::Kind::Char, '.'});
+	portEdits.push_back({KeyEdit::Kind::Char, ':'});
+	CHECK(ApplyKeyEditsToBuffer(portBuf, portEdits, true, 5u, [] { return std::string {}; }));
+	CHECK(std::string(portBuf.data()) == "4012");
+	uint16_t parsedPort = 0;
+	CHECK(ParsePort(portBuf.data(), parsedPort) && parsedPort == 4012u);
+
+	// Simulate editing Join IP with Backspace x4 + Shift+; + "4012" and Ctrl+V paste.
+	std::array<char, 64> joinBuf {};
+	std::memcpy(joinBuf.data(), "127.0.0.1:4000", 15);
+	std::vector<KeyEdit> joinEdits;
+	for (int i = 0; i < 5; ++i) {
+		joinEdits.push_back({KeyEdit::Kind::Backspace, '\0'});
+	}
+	KeyEdit colon {};
+	CHECK(TranslateVirtualKeyToEdit(0xBAu, true, false, colon));
+	joinEdits.push_back(colon);
+	for (char c : std::string_view("4012")) {
+		joinEdits.push_back({KeyEdit::Kind::Char, c});
+	}
+	CHECK(ApplyKeyEditsToBuffer(joinBuf, joinEdits, false, kMaxEndpointInputLen, [] { return std::string {}; }));
+	CHECK(std::string(joinBuf.data()) == "127.0.0.1:4012");
+
+	// Paste filters disallowed chars and respects maxLen.
+	joinBuf.fill('\0');
+	const std::array<KeyEdit, 1> pasteEdit {{{KeyEdit::Kind::Paste, '\0'}}};
+	CHECK(ApplyKeyEditsToBuffer(joinBuf, pasteEdit, false, kMaxEndpointInputLen,
+	                            [] { return std::string(" 192.168.1.5:4012/bad "); }));
+	CHECK(std::string(joinBuf.data()) == "192.168.1.5:4012bad");
+}
+
 } // namespace
 
 int main() {
@@ -133,6 +205,7 @@ int main() {
 	TestParseTcpIpEndpoint();
 	TestIsLoopbackOrPrivateIpv4();
 	TestRecentIps();
+	TestKeyEditTranslationAndBufferEditing();
 	if (g_failures != 0) {
 		std::fprintf(stderr, "%d multiplayer_ui test(s) failed\n", g_failures);
 		return EXIT_FAILURE;

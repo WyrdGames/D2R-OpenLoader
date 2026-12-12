@@ -42,11 +42,105 @@ namespace {
 enum class MultiplayerTab : uint8_t { Host, Join };
 enum class FocusField : uint8_t { Port, JoinIp };
 
-struct KeyEdit {
-	enum class Kind : uint8_t { Char, Backspace, Paste };
-	Kind kind = Kind::Char;
-	char ch   = '\0';
+using multiplayer_ui::KeyEdit;
+
+[[nodiscard]] bool IsModifierVirtualKey(uint32_t vk) noexcept {
+	switch (vk) {
+	case VK_SHIFT:
+	case VK_LSHIFT:
+	case VK_RSHIFT:
+	case VK_CONTROL:
+	case VK_LCONTROL:
+	case VK_RCONTROL:
+	case VK_MENU:
+	case VK_LMENU:
+	case VK_RMENU:
+	case VK_CAPITAL:
+	case VK_NUMLOCK:
+		return true;
+	default:
+		return false;
+	}
+}
+
+[[nodiscard]] bool IsShiftHeld() noexcept {
+	return ((GetKeyState(VK_SHIFT) | GetKeyState(VK_LSHIFT) | GetKeyState(VK_RSHIFT)) & 0x8000) != 0;
+}
+
+[[nodiscard]] bool IsControlHeld() noexcept {
+	return ((GetKeyState(VK_CONTROL) | GetKeyState(VK_LCONTROL) | GetKeyState(VK_RCONTROL)) & 0x8000) != 0;
+}
+
+struct ProcessWindowSearch {
+	DWORD processId      = 0;
+	DWORD visibleThread  = 0;
+	DWORD fallbackThread = 0;
 };
+
+BOOL CALLBACK EnumProcessWindowProc(HWND hwnd, LPARAM lParam) noexcept {
+	auto* search = reinterpret_cast<ProcessWindowSearch*>(lParam);
+	if (search == nullptr) {
+		return FALSE;
+	}
+	DWORD pid = 0;
+	const DWORD tid = GetWindowThreadProcessId(hwnd, &pid);
+	if (tid == 0 || pid != search->processId) {
+		return TRUE;
+	}
+	if (search->fallbackThread == 0) {
+		search->fallbackThread = tid;
+	}
+	if (IsWindowVisible(hwnd) && GetWindow(hwnd, GW_OWNER) == nullptr) {
+		search->visibleThread = tid;
+		return FALSE;
+	}
+	return TRUE;
+}
+
+[[nodiscard]] DWORD FindGameWindowThreadId() noexcept {
+	const DWORD pid = GetCurrentProcessId();
+	auto checkHwnd = [pid](HWND hwnd) noexcept -> DWORD {
+		if (hwnd == nullptr) {
+			return 0;
+		}
+		DWORD ownerPid = 0;
+		const DWORD tid = GetWindowThreadProcessId(hwnd, &ownerPid);
+		return ownerPid == pid ? tid : 0;
+	};
+	if (const DWORD tid = checkHwnd(GetForegroundWindow()); tid != 0) {
+		return tid;
+	}
+	if (const DWORD tid = checkHwnd(GetActiveWindow()); tid != 0) {
+		return tid;
+	}
+	ProcessWindowSearch search {pid, 0, 0};
+	(void)EnumWindows(&EnumProcessWindowProc, reinterpret_cast<LPARAM>(&search));
+	return search.visibleThread != 0 ? search.visibleThread : search.fallbackThread;
+}
+
+[[nodiscard]] bool TranslateVirtualKeyWithLayoutFallback(uint32_t virtualKey, LPARAM lParam, bool shiftDown,
+                                                         bool ctrlDown, KeyEdit& out) noexcept {
+	if (multiplayer_ui::TranslateVirtualKeyToEdit(virtualKey, shiftDown, ctrlDown, out)) {
+		return true;
+	}
+	if (ctrlDown) {
+		return false;
+	}
+	BYTE keyState[256] {};
+	if (!GetKeyboardState(keyState)) {
+		return false;
+	}
+	if (shiftDown) {
+		keyState[VK_SHIFT] |= 0x80u;
+	}
+	wchar_t chars[4] {};
+	const UINT scanCode = static_cast<UINT>((lParam >> 16) & 0xFF);
+	const int  count    = ToUnicode(virtualKey, scanCode, keyState, chars, 4, 0);
+	if (count == 1) {
+		return multiplayer_ui::TranslateCharToEdit(static_cast<uint32_t>(chars[0]), out);
+	}
+	return false;
+}
 
 constexpr int32_t kOnlinePlayPosX  = -624;
 constexpr int32_t kOfflinePlayPosX = -305;
@@ -315,56 +409,13 @@ void CopyStringToBuf(std::array<char, N>& buf, std::string_view text) noexcept {
 	}
 }
 
-template <size_t N>
-bool ApplyKeyEditsToBuffer(std::array<char, N>& buf, const std::vector<KeyEdit>& edits, bool digitsOnly,
-                           size_t maxLen) noexcept {
-	size_t       len     = std::strlen(buf.data());
-	const size_t cap     = std::min(maxLen, N - 1u);
-	bool         changed = false;
-	auto         acceptChar = [&](char c) noexcept -> bool {
-		if (c >= '0' && c <= '9') {
-			return true;
-		}
-		if (digitsOnly) {
-			return false;
-		}
-		return c == '.' || c == ':' || c == '-' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
-	};
-	for (const KeyEdit& edit : edits) {
-		if (edit.kind == KeyEdit::Kind::Backspace) {
-			if (len > 0) {
-				buf[--len] = '\0';
-				changed    = true;
-			}
-		} else if (edit.kind == KeyEdit::Kind::Char) {
-			if (len < cap && acceptChar(edit.ch)) {
-				buf[len++] = edit.ch;
-				buf[len]   = '\0';
-				changed    = true;
-			}
-		} else if (edit.kind == KeyEdit::Kind::Paste) {
-			try {
-				const std::string clip = ReadTextFromClipboard();
-				for (const char c : clip) {
-					if (len >= cap) {
-						break;
-					}
-					if (acceptChar(c)) {
-						buf[len++] = c;
-						changed    = true;
-					}
-				}
-				buf[len] = '\0';
-			} catch (...) {
-			}
-		}
-	}
-	return changed;
-}
-
 class MultiplayerUiFamily;
 
 std::atomic<const MultiplayerUiFamily*> g_activeMultiplayerUi {nullptr};
+std::atomic<MultiplayerUiFamily*>       g_keyboardHookOwner {nullptr};
+std::atomic<uint32_t>                   g_keyboardHookInFlight {0};
+
+LRESULT CALLBACK MultiplayerGetMsgProc(int code, WPARAM wParam, LPARAM lParam) noexcept;
 
 class MultiplayerUiFamily final : public ServiceFamily, public internal::GameEventSink, public internal::LifecycleSink {
 public:
@@ -534,9 +585,10 @@ public:
 			if (!edits.empty()) {
 				bool changed = false;
 				if (activeTab_ == MultiplayerTab::Host && focusedField_ == FocusField::Port) {
-					changed = ApplyKeyEditsToBuffer(portBuf_, edits, true, 5u);
+					changed = multiplayer_ui::ApplyKeyEditsToBuffer(portBuf_, edits, true, 5u, &ReadTextFromClipboard);
 				} else if (activeTab_ == MultiplayerTab::Join && focusedField_ == FocusField::JoinIp) {
-					changed = ApplyKeyEditsToBuffer(joinBuf_, edits, false, multiplayer_ui::kMaxEndpointInputLen);
+					changed = multiplayer_ui::ApplyKeyEditsToBuffer(
+						joinBuf_, edits, false, multiplayer_ui::kMaxEndpointInputLen, &ReadTextFromClipboard);
 				}
 				if (changed) {
 					modalUiDirty_ = true;
@@ -613,6 +665,47 @@ public:
 		if (!down) {
 			return true;
 		}
+		HandleModalKeyDown(virtualKey, 0, IsShiftHeld(), IsControlHeld(), false);
+		return true;
+	}
+
+	bool HandleWin32Message(MSG& msg) noexcept {
+		if (!modalOpen_.load(std::memory_order_acquire)) {
+			return false;
+		}
+		if (msg.message == WM_KEYDOWN) {
+			const uint32_t vk = static_cast<uint32_t>(msg.wParam);
+			if (IsModifierVirtualKey(vk)) {
+				return false;
+			}
+			HandleModalKeyDown(vk, msg.lParam, IsShiftHeld(), IsControlHeld(), true);
+			msg.message = WM_NULL;
+			return true;
+		}
+		if (msg.message == WM_KEYUP) {
+			const uint32_t vk = static_cast<uint32_t>(msg.wParam);
+			if (IsModifierVirtualKey(vk)) {
+				return false;
+			}
+			msg.message = WM_NULL;
+			return true;
+		}
+		if (msg.message == WM_CHAR) {
+			if (!connecting_.load(std::memory_order_acquire)) {
+				KeyEdit edit {};
+				if (multiplayer_ui::TranslateCharToEdit(static_cast<uint32_t>(msg.wParam), edit)) {
+					EnqueueKeyEdit(edit);
+				}
+			}
+			msg.message = WM_NULL;
+			return true;
+		}
+		return false;
+	}
+
+private:
+	void HandleModalKeyDown(uint32_t virtualKey, LPARAM lParam, bool shiftDown, bool ctrlDown,
+	                        bool allowLayoutFallback) noexcept {
 		if (virtualKey == VK_ESCAPE) {
 			if (connecting_.load(std::memory_order_acquire)) {
 				pendingCancelConnect_.store(true, std::memory_order_release);
@@ -620,63 +713,66 @@ public:
 				pendingCloseModal_.store(true, std::memory_order_release);
 				ClearPendingKeyEdits();
 			}
-			return true;
+			return;
 		}
 		if (connecting_.load(std::memory_order_acquire)) {
-			return true;
+			return;
 		}
 		if (virtualKey == VK_RETURN) {
 			pendingEnterAction_.store(true, std::memory_order_release);
-			return true;
+			return;
 		}
-
-		const bool shiftDown = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
-		const bool ctrlDown  = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
 
 		KeyEdit edit {};
-		bool    hasEdit = false;
-		if (virtualKey == VK_BACK) {
-			edit.kind = KeyEdit::Kind::Backspace;
-			hasEdit   = true;
-		} else if (ctrlDown && virtualKey == 'V') {
-			edit.kind = KeyEdit::Kind::Paste;
-			hasEdit   = true;
-		} else if (!ctrlDown && !shiftDown && virtualKey >= '0' && virtualKey <= '9') {
-			edit.kind = KeyEdit::Kind::Char;
-			edit.ch   = static_cast<char>(virtualKey);
-			hasEdit   = true;
-		} else if (!ctrlDown && virtualKey >= VK_NUMPAD0 && virtualKey <= VK_NUMPAD9) {
-			edit.kind = KeyEdit::Kind::Char;
-			edit.ch   = static_cast<char>('0' + (virtualKey - VK_NUMPAD0));
-			hasEdit   = true;
-		} else if (!ctrlDown && !shiftDown && (virtualKey == VK_OEM_PERIOD || virtualKey == VK_DECIMAL)) {
-			edit.kind = KeyEdit::Kind::Char;
-			edit.ch   = '.';
-			hasEdit   = true;
-		} else if (!ctrlDown && shiftDown && virtualKey == VK_OEM_1) {
-			edit.kind = KeyEdit::Kind::Char;
-			edit.ch   = ':';
-			hasEdit   = true;
-		} else if (!ctrlDown && !shiftDown && (virtualKey == VK_OEM_MINUS || virtualKey == VK_SUBTRACT)) {
-			edit.kind = KeyEdit::Kind::Char;
-			edit.ch   = '-';
-			hasEdit   = true;
-		} else if (!ctrlDown && virtualKey >= 'A' && virtualKey <= 'Z') {
-			edit.kind = KeyEdit::Kind::Char;
-			edit.ch   = shiftDown ? static_cast<char>(virtualKey) : static_cast<char>(virtualKey - 'A' + 'a');
-			hasEdit   = true;
-		}
-
+		const bool hasEdit = allowLayoutFallback
+		                         ? TranslateVirtualKeyWithLayoutFallback(virtualKey, lParam, shiftDown, ctrlDown, edit)
+		                         : multiplayer_ui::TranslateVirtualKeyToEdit(virtualKey, shiftDown, ctrlDown, edit);
 		if (hasEdit) {
-			std::lock_guard<std::mutex> lock(inputMutex_);
-			if (pendingKeyEdits_.size() < 64u) {
-				pendingKeyEdits_.push_back(edit);
-			}
+			EnqueueKeyEdit(edit);
 		}
-		return true;
 	}
 
-private:
+	void EnqueueKeyEdit(const KeyEdit& edit) noexcept {
+		std::lock_guard<std::mutex> lock(inputMutex_);
+		if (pendingKeyEdits_.size() < 128u) {
+			pendingKeyEdits_.push_back(edit);
+		}
+	}
+
+	void InstallKeyboardHook() noexcept {
+		UninstallKeyboardHook();
+		const DWORD threadId = FindGameWindowThreadId();
+		if (threadId == 0) {
+			return;
+		}
+		HMODULE mod = nullptr;
+		(void)GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+		                         reinterpret_cast<LPCWSTR>(&MultiplayerGetMsgProc), &mod);
+		g_keyboardHookOwner.store(this, std::memory_order_release);
+		keyboardHook_ = SetWindowsHookExW(WH_GETMESSAGE, &MultiplayerGetMsgProc, mod, threadId);
+		if (keyboardHook_ == nullptr) {
+			MultiplayerUiFamily* expected = this;
+			g_keyboardHookOwner.compare_exchange_strong(expected, nullptr, std::memory_order_acq_rel);
+			if (!loggedKeyboardHookFailure_) {
+				loggedKeyboardHookFailure_ = true;
+				log_.Write(LogLevel::Warn,
+				           "Multiplayer UI failed to install Win32 keyboard hook; modal text entry may not work on "
+				           "Character Select.");
+			}
+		}
+	}
+
+	void UninstallKeyboardHook() noexcept {
+		MultiplayerUiFamily* expected = this;
+		g_keyboardHookOwner.compare_exchange_strong(expected, nullptr, std::memory_order_acq_rel);
+		if (keyboardHook_ != nullptr) {
+			(void)UnhookWindowsHookEx(keyboardHook_);
+			keyboardHook_ = nullptr;
+		}
+		for (int i = 0; i < 64 && g_keyboardHookInFlight.load(std::memory_order_acquire) != 0u; ++i) {
+			SwitchToThread();
+		}
+	}
 	void ClearPendingKeyEdits() noexcept {
 		std::lock_guard<std::mutex> lock(inputMutex_);
 		pendingKeyEdits_.clear();
@@ -738,6 +834,7 @@ private:
 			return;
 		}
 		modalOpen_.store(true, std::memory_order_release);
+		InstallKeyboardHook();
 		modalUiDirty_ = true;
 	}
 
@@ -749,7 +846,9 @@ private:
 		pendingCloseModal_.store(false, std::memory_order_release);
 		pendingEnterAction_.store(false, std::memory_order_release);
 		ClearPendingKeyEdits();
-		if (modalOpen_.exchange(false, std::memory_order_acq_rel)) {
+		const bool wasOpen = modalOpen_.exchange(false, std::memory_order_acq_rel);
+		UninstallKeyboardHook();
+		if (wasOpen) {
 			(void)messageSender_.Send("PanelManager", "ClosePanel", kMultiplayerPanelName);
 		}
 		lastSyncedPanel_ = nullptr;
@@ -1159,9 +1258,22 @@ private:
 	std::string                           connectingEndpoint_;
 	std::chrono::steady_clock::time_point connectStartedAt_ {};
 
+	HHOOK                keyboardHook_              = nullptr;
+	bool                 loggedKeyboardHookFailure_ = false;
 	std::mutex           inputMutex_;
 	std::vector<KeyEdit> pendingKeyEdits_;
 };
+
+LRESULT CALLBACK MultiplayerGetMsgProc(int code, WPARAM wParam, LPARAM lParam) noexcept {
+	if (code == HC_ACTION && wParam == PM_REMOVE && lParam != 0) {
+		g_keyboardHookInFlight.fetch_add(1u, std::memory_order_acq_rel);
+		if (MultiplayerUiFamily* owner = g_keyboardHookOwner.load(std::memory_order_acquire); owner != nullptr) {
+			(void)owner->HandleWin32Message(*reinterpret_cast<MSG*>(lParam));
+		}
+		g_keyboardHookInFlight.fetch_sub(1u, std::memory_order_release);
+	}
+	return CallNextHookEx(nullptr, code, wParam, lParam);
+}
 
 } // namespace
 

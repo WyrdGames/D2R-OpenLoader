@@ -4,6 +4,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <span>
 #include <string>
 #include <string_view>
@@ -18,6 +19,12 @@ constexpr uint16_t kMaxHostPort          = 65535u;
 constexpr uint16_t kMinConnectPort       = 1u;
 constexpr uint16_t kMaxConnectPort       = 65535u;
 constexpr size_t   kMaxEndpointInputLen  = 31u;
+
+struct KeyEdit {
+	enum class Kind : uint8_t { Char, Backspace, Paste };
+	Kind kind = Kind::Char;
+	char ch   = '\0';
+};
 
 struct ParsedEndpoint {
 	std::string ipv4;
@@ -254,6 +261,124 @@ inline bool RemoveRecentIp(std::vector<std::string>& entries, std::string_view e
 	case 6: return "Assassin";
 	default: return "Hero";
 	}
+}
+
+[[nodiscard]] inline bool AcceptInputChar(char c, bool digitsOnly) noexcept {
+	if (c >= '0' && c <= '9') {
+		return true;
+	}
+	if (digitsOnly) {
+		return false;
+	}
+	return c == '.' || c == ':' || c == '-' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+}
+
+[[nodiscard]] inline bool TranslateVirtualKeyToEdit(uint32_t virtualKey, bool shiftDown, bool ctrlDown,
+                                                    KeyEdit& out) noexcept {
+	constexpr uint32_t kVkBack      = 0x08u;
+	constexpr uint32_t kVkDelete    = 0x2Eu;
+	constexpr uint32_t kVkNumpad0   = 0x60u;
+	constexpr uint32_t kVkNumpad9   = 0x69u;
+	constexpr uint32_t kVkSubtract  = 0x6Du;
+	constexpr uint32_t kVkDecimal   = 0x6Eu;
+	constexpr uint32_t kVkOem1      = 0xBAu;
+	constexpr uint32_t kVkOemMinus  = 0xBDu;
+	constexpr uint32_t kVkOemPeriod = 0xBEu;
+
+	out = {};
+	if (virtualKey == kVkBack || virtualKey == kVkDelete) {
+		out.kind = KeyEdit::Kind::Backspace;
+		return true;
+	}
+	if (ctrlDown && virtualKey == 'V') {
+		out.kind = KeyEdit::Kind::Paste;
+		return true;
+	}
+	if (ctrlDown) {
+		return false;
+	}
+	if (!shiftDown && virtualKey >= '0' && virtualKey <= '9') {
+		out.kind = KeyEdit::Kind::Char;
+		out.ch   = static_cast<char>(virtualKey);
+		return true;
+	}
+	if (virtualKey >= kVkNumpad0 && virtualKey <= kVkNumpad9) {
+		out.kind = KeyEdit::Kind::Char;
+		out.ch   = static_cast<char>('0' + (virtualKey - kVkNumpad0));
+		return true;
+	}
+	if (!shiftDown && (virtualKey == kVkOemPeriod || virtualKey == kVkDecimal)) {
+		out.kind = KeyEdit::Kind::Char;
+		out.ch   = '.';
+		return true;
+	}
+	if (shiftDown && virtualKey == kVkOem1) {
+		out.kind = KeyEdit::Kind::Char;
+		out.ch   = ':';
+		return true;
+	}
+	if (!shiftDown && (virtualKey == kVkOemMinus || virtualKey == kVkSubtract)) {
+		out.kind = KeyEdit::Kind::Char;
+		out.ch   = '-';
+		return true;
+	}
+	if (virtualKey >= 'A' && virtualKey <= 'Z') {
+		out.kind = KeyEdit::Kind::Char;
+		out.ch   = shiftDown ? static_cast<char>(virtualKey) : static_cast<char>(virtualKey - 'A' + 'a');
+		return true;
+	}
+	return false;
+}
+
+[[nodiscard]] inline bool TranslateCharToEdit(uint32_t codePoint, KeyEdit& out) noexcept {
+	out = {};
+	if (codePoint >= 0x20u && codePoint <= 0x7Eu) {
+		const char ch = static_cast<char>(codePoint);
+		if (AcceptInputChar(ch, false)) {
+			out.kind = KeyEdit::Kind::Char;
+			out.ch   = ch;
+			return true;
+		}
+	}
+	return false;
+}
+
+template <size_t N, class ClipboardReader>
+bool ApplyKeyEditsToBuffer(std::array<char, N>& buf, std::span<const KeyEdit> edits, bool digitsOnly, size_t maxLen,
+                           ClipboardReader&& readClipboard) noexcept {
+	size_t       len     = std::strlen(buf.data());
+	const size_t cap     = std::min(maxLen, N - 1u);
+	bool         changed = false;
+	for (const KeyEdit& edit : edits) {
+		if (edit.kind == KeyEdit::Kind::Backspace) {
+			if (len > 0) {
+				buf[--len] = '\0';
+				changed    = true;
+			}
+		} else if (edit.kind == KeyEdit::Kind::Char) {
+			if (len < cap && AcceptInputChar(edit.ch, digitsOnly)) {
+				buf[len++] = edit.ch;
+				buf[len]   = '\0';
+				changed    = true;
+			}
+		} else if (edit.kind == KeyEdit::Kind::Paste) {
+			try {
+				const std::string clip = readClipboard();
+				for (const char c : clip) {
+					if (len >= cap) {
+						break;
+					}
+					if (AcceptInputChar(c, digitsOnly)) {
+						buf[len++] = c;
+						changed    = true;
+					}
+				}
+				buf[len] = '\0';
+			} catch (...) {
+			}
+		}
+	}
+	return changed;
 }
 
 [[nodiscard]] bool IsMultiplayerUiOpen() noexcept;

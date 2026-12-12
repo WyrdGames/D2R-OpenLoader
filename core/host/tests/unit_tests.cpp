@@ -1497,7 +1497,8 @@ void TestNativeLayoutJson() {
 	CHECK(!multiplayerJson.empty());
 	CHECK(IsValidJson(multiplayerJson));
 	CHECK(multiplayerJson.find("\"OpenLoaderMultiplayerPanel\"") != std::string::npos);
-	CHECK(multiplayerJson.find("TCP_IP_PanelBG") != std::string::npos);
+	CHECK(multiplayerJson.find("FrontEndOptionsBG") != std::string::npos);
+	CHECK(multiplayerJson.find("TCP_IP_PanelBG") == std::string::npos);
 	CHECK(multiplayerJson.find("MpTabHostActive") != std::string::npos);
 	CHECK(multiplayerJson.find("MpTabJoinActive") != std::string::npos);
 	CHECK(multiplayerJson.find("MpHostActionBtn") != std::string::npos);

@@ -193,7 +193,7 @@ namespace {
 	out += "\"hoveredFrame\":3,\"disabledFrame\":2,\"sound\":\"select\",";
 	out += "\"onClickMessage\":" + JsonQuote(leftMsg) + "}},";
 	out += "{\"type\":\"TextBoxWidget\",\"name\":" + JsonQuote(base + "Value") + ",\"fields\":{";
-	out += "\"rect\":{\"x\":64,\"y\":0,\"width\":468,\"height\":72},";
+	out += "\"rect\":{\"x\":72,\"y\":0,\"width\":452,\"height\":72},";
 	out += "\"style\":\"$StyleSettingsCarousel\",\"text\":\"\"}},";
 	out += "{\"type\":\"ButtonWidget\",\"name\":" + JsonQuote(base + "Right") + ",\"fields\":{";
 	out += "\"rect\":{\"x\":536,\"y\":14},\"filename\":\"PauseMenu\\\\RightArrow\",";
