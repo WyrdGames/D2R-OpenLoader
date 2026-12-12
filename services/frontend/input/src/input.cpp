@@ -3,6 +3,7 @@
 #include <windows.h>
 
 #include <openloader/frontend/input.h>
+#include <openloader/host/attach.h>
 
 #include <algorithm>
 #include <atomic>
@@ -154,6 +155,124 @@ std::string SavedName(std::string_view pluginId, std::string_view logicalId) {
 	name.reserve(pluginId.size() + 1 + logicalId.size());
 	name.append(pluginId).append("/").append(logicalId);
 	return name;
+}
+
+std::string_view NormalizeCategory(std::string_view category) noexcept {
+	return category.empty() ? std::string_view("Extensions") : category;
+}
+
+const char* CopyToTlsRing(std::string_view text) noexcept {
+	try {
+		constexpr size_t         SlotCount = 8;
+		thread_local std::string ring[SlotCount];
+		thread_local size_t      nextSlot = 0;
+		std::string&             slot     = ring[nextSlot];
+		nextSlot                          = (nextSlot + 1) % SlotCount;
+		slot.assign(text.data(), text.size());
+		return slot.c_str();
+	} catch (...) {
+		return "";
+	}
+}
+
+bool DecodeControlsKey(uint32_t encodedKey, Binding& out, const char*& errOut) noexcept {
+	if ((encodedKey & ~0xFFFFu) != 0u) {
+		errOut = "invalid key encoding";
+		return false;
+	}
+	const uint32_t vk      = encodedKey & 0x0FFFu;
+	const uint32_t modBits = encodedKey & 0xF000u;
+	Modifier       modifier = Modifier::None;
+	switch (modBits) {
+	case 0x0000u: modifier = Modifier::None; break;
+	case 0x1000u: modifier = Modifier::Shift; break;
+	case 0x2000u: modifier = Modifier::Control; break;
+	case 0x4000u: modifier = Modifier::Alt; break;
+	default:
+		errOut = "unsupported modifier combination";
+		return false;
+	}
+	const Binding candidate {static_cast<Key>(vk), modifier};
+	if (vk == 0u || !IsValidInputBinding(candidate)) {
+		errOut = "invalid key binding";
+		return false;
+	}
+	out = candidate;
+	return true;
+}
+
+std::string FormatVirtualKeyName(uint32_t vk) {
+	if (vk >= 0x41u && vk <= 0x5Au) {
+		return std::string(1, static_cast<char>(vk));
+	}
+	if (vk >= 0x30u && vk <= 0x39u) {
+		return std::string(1, static_cast<char>(vk));
+	}
+	if (vk >= 0x70u && vk <= 0x87u) {
+		return "F" + std::to_string(vk - 0x70u + 1u);
+	}
+	if (vk >= 0x60u && vk <= 0x69u) {
+		return "Numpad " + std::to_string(vk - 0x60u);
+	}
+	switch (vk) {
+	case 0x08u: return "Backspace";
+	case 0x09u: return "Tab";
+	case 0x0Du: return "Enter";
+	case 0x13u: return "Pause";
+	case 0x14u: return "Caps Lock";
+	case 0x20u: return "Space";
+	case 0x21u: return "Page Up";
+	case 0x22u: return "Page Down";
+	case 0x23u: return "End";
+	case 0x24u: return "Home";
+	case 0x25u: return "Left";
+	case 0x26u: return "Up";
+	case 0x27u: return "Right";
+	case 0x28u: return "Down";
+	case 0x2Au: return "Print";
+	case 0x2Cu: return "Print Screen";
+	case 0x2Du: return "Insert";
+	case 0x2Eu: return "Delete";
+	case 0x2Fu: return "Help";
+	case 0x6Au: return "Numpad *";
+	case 0x6Bu: return "Numpad +";
+	case 0x6Du: return "Numpad -";
+	case 0x6Eu: return "Numpad .";
+	case 0x6Fu: return "Numpad /";
+	case 0x91u: return "Scroll Lock";
+	case 0xBAu: return ";";
+	case 0xBBu: return "=";
+	case 0xBCu: return ",";
+	case 0xBDu: return "-";
+	case 0xBEu: return ".";
+	case 0xBFu: return "/";
+	case 0xC0u: return "`";
+	case 0xDBu: return "[";
+	case 0xDCu: return "\\";
+	case 0xDDu: return "]";
+	case 0xDEu: return "'";
+	default: {
+		char buf[16];
+		std::snprintf(buf, sizeof(buf), "VK 0x%02X", vk);
+		return buf;
+	}
+	}
+}
+
+std::string FormatBindingText(const Binding& binding) {
+	if (binding.key == Key::None) {
+		return {};
+	}
+	std::string text;
+	switch (binding.modifier) {
+	case Modifier::Shift:   text = "Shift+"; break;
+	case Modifier::Control: text = "Ctrl+"; break;
+	case Modifier::Alt:     text = "Alt+"; break;
+	case Modifier::None:
+	default:                break;
+	}
+	text += FormatVirtualKeyName(static_cast<uint32_t>(binding.key));
+	return text;
 }
 
 // --- input-bindings.toml -------------------------------------------------
@@ -721,6 +840,9 @@ void InputProvider::FinalizeOwner(const core::OwnerKey& owner) noexcept {
 // --- dispatch ---------------------------------------------------------------
 
 bool InputProvider::DispatchKeyDown(uint32_t key) noexcept {
+	if (keybindCaptureActive_.load(std::memory_order_acquire)) {
+		return false;
+	}
 	try {
 		const uint32_t         mask = ModifierMask(game_);
 		std::vector<RecordPtr> snapshot;
@@ -785,6 +907,10 @@ void InputProvider::DispatchKeyUp(uint32_t key) noexcept {
 	} catch (...) {
 		Log(core::LogLevel::Error, "Plugin input-action release dispatch failed with an unexpected exception.");
 	}
+}
+
+void InputProvider::SetKeybindCaptureActive(bool active) noexcept {
+	keybindCaptureActive_.store(active, std::memory_order_release);
 }
 
 ActionResult InputProvider::Invoke(const RecordPtr& record, bool secondary, ActionEventKind kind) noexcept {
@@ -860,6 +986,21 @@ InputProvider::RecordPtr InputProvider::FindRecordLocked(ActionHandle action) co
 	return nullptr;
 }
 
+InputProvider::RecordPtr InputProvider::FindControlsRecordLocked(int32_t actionId) const {
+	if (actionId >= 0) {
+		return nullptr;
+	}
+	const uint64_t index = static_cast<uint64_t>(-static_cast<int64_t>(actionId) - 1);
+	if (index >= controlsSnapshot_.size()) {
+		return nullptr;
+	}
+	RecordPtr record = FindRecordLocked(controlsSnapshot_[static_cast<size_t>(index)]);
+	if (record == nullptr || record->state != StateActive) {
+		return nullptr;
+	}
+	return record;
+}
+
 // --- host side ----------------------------------------------------------------
 
 bool InputProvider::SetBinding(ActionHandle action, BindingSlot slot, const Binding& binding) noexcept {
@@ -873,6 +1014,266 @@ bool InputProvider::SetBinding(ActionHandle action, BindingSlot slot, const Bind
 	}
 	(slot == BindingSlot::Primary ? record->primary : record->secondary) = binding;
 	return true;
+}
+
+uint32_t InputProvider::EnumControlsActions(
+	void (*visitor)(int32_t actionId, const char* category, const char* displayName, void* userData),
+	void* userData) noexcept {
+	try {
+		struct SnapshotRow {
+			int32_t     actionId = 0;
+			std::string category;
+			std::string displayName;
+		};
+		std::vector<SnapshotRow> rows;
+		{
+			std::lock_guard        lock(mutex_);
+			std::vector<RecordPtr> active;
+			active.reserve(records_.size());
+			for (const RecordPtr& record : records_) {
+				if (record->state == StateActive) {
+					active.push_back(record);
+				}
+			}
+			std::sort(active.begin(), active.end(), [](const RecordPtr& a, const RecordPtr& b) {
+				const std::string_view catA = NormalizeCategory(a->category);
+				const std::string_view catB = NormalizeCategory(b->category);
+				if (catA != catB) {
+					return catA < catB;
+				}
+				return a->order < b->order;
+			});
+			controlsSnapshot_.clear();
+			controlsSnapshot_.reserve(active.size());
+			rows.reserve(active.size());
+			for (size_t i = 0; i < active.size(); ++i) {
+				const RecordPtr& record = active[i];
+				controlsSnapshot_.push_back(record->handle);
+				rows.push_back(SnapshotRow {
+					.actionId    = -static_cast<int32_t>(i + 1),
+					.category    = std::string(NormalizeCategory(record->category)),
+					.displayName = record->displayName,
+				});
+			}
+		}
+		if (visitor != nullptr) {
+			for (const SnapshotRow& row : rows) {
+				visitor(row.actionId, row.category.c_str(), row.displayName.c_str(), userData);
+			}
+		}
+		return static_cast<uint32_t>(rows.size());
+	} catch (...) {
+		return 0u;
+	}
+}
+
+bool InputProvider::AssignControlsBinding(int32_t actionId, int32_t slot, uint32_t encodedKey,
+                                          const char** errOut) noexcept {
+	if (errOut != nullptr) {
+		*errOut = nullptr;
+	}
+	try {
+		{
+			std::lock_guard lock(mutex_);
+			RecordPtr       target = FindControlsRecordLocked(actionId);
+			if (target == nullptr) {
+				return false;
+			}
+			if (slot < 0 || slot > 1) {
+				if (errOut != nullptr) {
+					*errOut = "unsupported binding slot";
+				}
+				return false;
+			}
+			Binding     binding {};
+			const char* err = nullptr;
+			if (!DecodeControlsKey(encodedKey, binding, err)) {
+				if (errOut != nullptr) {
+					*errOut = err;
+				}
+				return false;
+			}
+			// In D2R's KeyBindingPanel, slot == 1 is Key 1 (Primary) and slot == 0 is Key 2 (Secondary).
+			const bool isPrimary = (slot == 1);
+			for (const RecordPtr& record : records_) {
+				if (record->state != StateActive) {
+					continue;
+				}
+				if ((record.get() != target.get() || !isPrimary) && record->primary.key == binding.key &&
+				    record->primary.modifier == binding.modifier) {
+					record->primary        = {};
+					record->primaryPressed = false;
+				}
+				if ((record.get() != target.get() || isPrimary) && record->secondary.key == binding.key &&
+				    record->secondary.modifier == binding.modifier) {
+					record->secondary        = {};
+					record->secondaryPressed = false;
+				}
+			}
+			if (isPrimary) {
+				target->primary        = binding;
+				target->primaryPressed = false;
+			} else {
+				target->secondary        = binding;
+				target->secondaryPressed = false;
+			}
+		}
+		(void)SaveBindings();
+		return true;
+	} catch (...) {
+		return false;
+	}
+}
+
+bool InputProvider::ClearControlsBinding(int32_t actionId, int32_t slot) noexcept {
+	if (slot < 0 || slot > 1) {
+		return false;
+	}
+	try {
+		{
+			std::lock_guard lock(mutex_);
+			RecordPtr       record = FindControlsRecordLocked(actionId);
+			if (record == nullptr) {
+				return false;
+			}
+			const bool isPrimary = (slot == 1);
+			Binding&   binding   = isPrimary ? record->primary : record->secondary;
+			if (binding.key == Key::None) {
+				return false;
+			}
+			binding = {};
+			if (isPrimary) {
+				record->primaryPressed = false;
+			} else {
+				record->secondaryPressed = false;
+			}
+		}
+		(void)SaveBindings();
+		return true;
+	} catch (...) {
+		return false;
+	}
+}
+
+const char* InputProvider::GetControlsActionName(int32_t actionId) noexcept {
+	try {
+		std::string name;
+		{
+			std::lock_guard lock(mutex_);
+			RecordPtr       record = FindControlsRecordLocked(actionId);
+			if (record == nullptr) {
+				return "";
+			}
+			name = record->displayName;
+		}
+		return CopyToTlsRing(name);
+	} catch (...) {
+		return "";
+	}
+}
+
+const char* InputProvider::GetControlsKeyText(int32_t actionId, int32_t slot) noexcept {
+	if (slot < 0 || slot > 1) {
+		return "";
+	}
+	try {
+		Binding binding {};
+		{
+			std::lock_guard lock(mutex_);
+			RecordPtr       record = FindControlsRecordLocked(actionId);
+			if (record == nullptr) {
+				return "";
+			}
+			binding = (slot == 1) ? record->primary : record->secondary;
+		}
+		if (binding.key == Key::None) {
+			return "None";
+		}
+		return CopyToTlsRing(FormatBindingText(binding));
+	} catch (...) {
+		return "";
+	}
+}
+
+bool InputProvider::IsControlsBound(int32_t actionId, int32_t slot) noexcept {
+	if (slot < 0 || slot > 1) {
+		return false;
+	}
+	try {
+		std::lock_guard lock(mutex_);
+		RecordPtr       record = FindControlsRecordLocked(actionId);
+		if (record == nullptr) {
+			return false;
+		}
+		const Binding& binding = (slot == 1) ? record->primary : record->secondary;
+		return binding.key != Key::None;
+	} catch (...) {
+		return false;
+	}
+}
+
+void InputProvider::HandleControlsPanelEvent(uint32_t eventKind, uint32_t arg) noexcept {
+	try {
+		switch (eventKind) {
+		case OL_KEYBIND_PANEL_EVENT_CAPTURE_STATE:
+			SetKeybindCaptureActive(arg != 0u);
+			return;
+		case OL_KEYBIND_PANEL_EVENT_RESET_DEFAULTS: {
+			std::lock_guard lock(mutex_);
+			for (const RecordPtr& record : records_) {
+				if (record->state != StateActive) {
+					continue;
+				}
+				record->primary          = record->defaultPrimary;
+				record->secondary        = record->defaultSecondary;
+				record->primaryPressed   = false;
+				record->secondaryPressed = false;
+			}
+			break;
+		}
+		case OL_KEYBIND_PANEL_EVENT_SAVE_CUSTOM_DEFAULTS: {
+			std::lock_guard lock(mutex_);
+			for (const RecordPtr& record : records_) {
+				if (record->state != StateActive) {
+					continue;
+				}
+				record->customPrimary     = record->primary;
+				record->customSecondary   = record->secondary;
+				record->hasCustomDefaults = true;
+			}
+			break;
+		}
+		case OL_KEYBIND_PANEL_EVENT_RESTORE_CUSTOM_DEFAULTS: {
+			std::lock_guard lock(mutex_);
+			for (const RecordPtr& record : records_) {
+				if (record->state != StateActive || !record->hasCustomDefaults) {
+					continue;
+				}
+				record->primary          = record->customPrimary;
+				record->secondary        = record->customSecondary;
+				record->primaryPressed   = false;
+				record->secondaryPressed = false;
+			}
+			break;
+		}
+		case OL_KEYBIND_PANEL_EVENT_DELETE_CUSTOM_DEFAULTS: {
+			std::lock_guard lock(mutex_);
+			for (const RecordPtr& record : records_) {
+				if (record->state != StateActive) {
+					continue;
+				}
+				record->customPrimary     = {};
+				record->customSecondary   = {};
+				record->hasCustomDefaults = false;
+			}
+			break;
+		}
+		default:
+			return;
+		}
+		(void)SaveBindings();
+	} catch (...) {
+	}
 }
 
 std::optional<InputProvider::ActionInfo> InputProvider::FindAction(ActionHandle action) const {

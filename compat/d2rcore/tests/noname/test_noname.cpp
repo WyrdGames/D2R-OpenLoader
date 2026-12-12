@@ -5113,6 +5113,224 @@ static void test_103_plugin_layout_serving() {
     }
 }
 
+static std::vector<std::string> g_fake_child_layout_names;
+static int g_visit_child_calls = 0;
+static uint32_t g_visit_last_stock_panel = 0xFFFFFFFFu;
+static uint8_t g_visit_last_controller = 0xFFu;
+static std::vector<std::string> g_105_warn_logs;
+
+static uint8_t fake_visit_child_layouts(uint32_t stock_panel, uint8_t controller_layout,
+                                        void (*visitor)(const char*, void*), void* ud) {
+    ++g_visit_child_calls;
+    g_visit_last_stock_panel = stock_panel;
+    g_visit_last_controller = controller_layout;
+    if (visitor) {
+        for (const auto& name : g_fake_child_layout_names) {
+            visitor(name.c_str(), ud);
+        }
+    }
+    return g_fake_child_layout_names.empty() ? 0u : 1u;
+}
+
+static void fake_105_log(const char* level, const char* msg) {
+    if (level && std::strcmp(level, "WARN") == 0 && msg) {
+        g_105_warn_logs.emplace_back(msg);
+    }
+}
+
+static void reset_105_fakes() {
+    reset_panel_resource_fakes();
+    g_fake_child_layout_names.clear();
+    g_visit_child_calls = 0;
+    g_visit_last_stock_panel = 0xFFFFFFFFu;
+    g_visit_last_controller = 0xFFu;
+    g_105_warn_logs.clear();
+}
+
+static void test_105_child_layout_splicing() {
+    using Fn103 = bool(intptr_t, intptr_t, intptr_t, intptr_t);
+    using Fn105 = bool(intptr_t, intptr_t, intptr_t, intptr_t);
+
+    /* Multi-plugin splice onto trailing-comma MXL-style parent layout. */
+    {
+        reset_105_fakes();
+        g_fake_child_layout_names = {"PluginA/PanelA", "PluginB/PanelB"};
+        g_fake_resources.push_back({"data/global/ui/layouts/plugina/panelahd.json",
+                                    "\xEF\xBB\xBF  {\"type\":\"Widget\",\"name\":\"ChildA\"} \n"});
+        g_fake_resources.push_back({"data/global/ui/layouts/pluginb/panelbhd.json",
+                                    "{\"type\":\"Widget\",\"name\":\"ChildB\"}"});
+
+        ol::cr::Bindings b;
+        b.set_fn("core.fn.read_plugin_resource", reinterpret_cast<void(*)(void)>(&fake_read_plugin_resource));
+        b.set_fn("svc.panel.visit_child_layouts", reinterpret_cast<void(*)(void)>(&fake_visit_child_layouts));
+        b.set_fn("game.slot.build_layout", reinterpret_cast<void(*)(void)>(&fake_slot_build_layout));
+        b.set_fn("core.fn.log", reinterpret_cast<void(*)(void)>(&fake_105_log));
+        ol::cr::ExportTable exports;
+        ol_cr_register_noname(exports.get(), b.get());
+        auto fn105 = exports.find_by_ordinal<Fn105>(105);
+        CR_CHECK(fn105 != nullptr);
+        if (!fn105) return;
+
+        const std::string parent =
+            "{\n"
+            "  // trailing comma in parent layout\n"
+            "  \"type\": \"PlayerInventoryPanel\",\n"
+            "  \"fields\": { \"children\": [\"nested_ignored\"] },\n"
+            "  \"children\": [\n"
+            "    { \"type\": \"ButtonWidget\", \"name\": \"ExistingChild\" }, /* keep */\n"
+            "  ]\n"
+            "}";
+        const char* path = "Global\\UI\\Layouts\\PlayerInventoryExpansionLayoutHD.json";
+        CR_CHECK(fn105(0x42, reinterpret_cast<intptr_t>(parent.data()),
+                       static_cast<intptr_t>(parent.size()), reinterpret_cast<intptr_t>(path)));
+        CR_CHECK_EQ(g_visit_child_calls, 1);
+        CR_CHECK_EQ(g_visit_last_stock_panel, 1u);
+        CR_CHECK_EQ(g_visit_last_controller, uint8_t{0});
+        CR_CHECK_EQ(g_build_layout_calls, 1);
+        CR_CHECK(g_build_layout_bytes.find("\"ExistingChild\"") != std::string::npos);
+        CR_CHECK(g_build_layout_bytes.find("\"ChildA\"") != std::string::npos);
+        CR_CHECK(g_build_layout_bytes.find("\"ChildB\"") != std::string::npos);
+        CR_CHECK(g_build_layout_bytes.find(",,") == std::string::npos);
+        CR_CHECK(g_105_warn_logs.empty());
+    }
+
+    /* Parent without trailing comma and parent with no top-level children key. */
+    {
+        reset_105_fakes();
+        g_fake_child_layout_names = {"PluginA/PanelA"};
+        g_fake_resources.push_back({"data/global/ui/layouts/plugina/panelahd.json", "{\"name\":\"ChildA\"}"});
+
+        ol::cr::Bindings b;
+        b.set_fn("core.fn.read_plugin_resource", reinterpret_cast<void(*)(void)>(&fake_read_plugin_resource));
+        b.set_fn("svc.panel.visit_child_layouts", reinterpret_cast<void(*)(void)>(&fake_visit_child_layouts));
+        b.set_fn("game.slot.build_layout", reinterpret_cast<void(*)(void)>(&fake_slot_build_layout));
+        ol::cr::ExportTable exports;
+        ol_cr_register_noname(exports.get(), b.get());
+        auto fn105 = exports.find_by_ordinal<Fn105>(105);
+        CR_CHECK(fn105 != nullptr);
+        if (!fn105) return;
+
+        const std::string parent_no_comma = "{\"children\":[{\"name\":\"Existing\"}]}";
+        const char* path = "data/global/ui/layouts/playerinventoryoriginallayouthd.json";
+        CR_CHECK(fn105(1, reinterpret_cast<intptr_t>(parent_no_comma.data()),
+                       static_cast<intptr_t>(parent_no_comma.size()), reinterpret_cast<intptr_t>(path)));
+        CR_CHECK_EQ(g_build_layout_bytes,
+                    std::string("{\"children\":[{\"name\":\"Existing\"}, {\"name\":\"ChildA\"}]}"));
+
+        const std::string parent_no_children = "{\"type\":\"Panel\",\"nested\":{\"children\":[]}}";
+        CR_CHECK(fn105(1, reinterpret_cast<intptr_t>(parent_no_children.data()),
+                       static_cast<intptr_t>(parent_no_children.size()), reinterpret_cast<intptr_t>(path)));
+        CR_CHECK_EQ(g_build_layout_bytes,
+                    std::string("{\"type\":\"Panel\",\"nested\":{\"children\":[]}, \"children\": [{\"name\":\"ChildA\"}]}"));
+    }
+
+    /* Controller path prefers controller/<child>hd.json and falls back to <child>hd.json. */
+    {
+        reset_105_fakes();
+        g_fake_child_layout_names = {"PluginA/CtrlSpecific", "PluginB/SharedChild"};
+        g_fake_resources.push_back({"data/global/ui/layouts/controller/plugina/ctrlspecifichd.json",
+                                    "{\"name\":\"CtrlOnly\"}"});
+        g_fake_resources.push_back({"data/global/ui/layouts/plugina/ctrlspecifichd.json",
+                                    "{\"name\":\"KbmShadowed\"}"});
+        g_fake_resources.push_back({"data/global/ui/layouts/pluginb/sharedchildhd.json",
+                                    "{\"name\":\"FallbackShared\"}"});
+
+        ol::cr::Bindings b;
+        b.set_fn("core.fn.read_plugin_resource", reinterpret_cast<void(*)(void)>(&fake_read_plugin_resource));
+        b.set_fn("svc.panel.visit_child_layouts", reinterpret_cast<void(*)(void)>(&fake_visit_child_layouts));
+        b.set_fn("game.slot.build_layout", reinterpret_cast<void(*)(void)>(&fake_slot_build_layout));
+        ol::cr::ExportTable exports;
+        ol_cr_register_noname(exports.get(), b.get());
+        auto fn105 = exports.find_by_ordinal<Fn105>(105);
+        CR_CHECK(fn105 != nullptr);
+        if (!fn105) return;
+
+        const std::string parent = "{\"children\":[]}";
+        const char* path = "data/global/ui/layouts/controller/playerinventoryexpansionlayouthd.json";
+        CR_CHECK(fn105(2, reinterpret_cast<intptr_t>(parent.data()),
+                       static_cast<intptr_t>(parent.size()), reinterpret_cast<intptr_t>(path)));
+        CR_CHECK_EQ(g_visit_last_controller, uint8_t{1});
+        CR_CHECK(g_build_layout_bytes.find("\"CtrlOnly\"") != std::string::npos);
+        CR_CHECK(g_build_layout_bytes.find("\"KbmShadowed\"") == std::string::npos);
+        CR_CHECK(g_build_layout_bytes.find("\"FallbackShared\"") != std::string::npos);
+    }
+
+    /* Missing and malformed children are skipped with WARN without breaking valid siblings. */
+    {
+        reset_105_fakes();
+        g_fake_child_layout_names = {"Plugin/Missing", "Plugin/Malformed", "Plugin/Good"};
+        g_fake_resources.push_back({"data/global/ui/layouts/plugin/malformedhd.json", "not-an-object"});
+        g_fake_resources.push_back({"data/global/ui/layouts/plugin/goodhd.json", "{\"name\":\"Good\"}"});
+
+        ol::cr::Bindings b;
+        b.set_fn("core.fn.read_plugin_resource", reinterpret_cast<void(*)(void)>(&fake_read_plugin_resource));
+        b.set_fn("svc.panel.visit_child_layouts", reinterpret_cast<void(*)(void)>(&fake_visit_child_layouts));
+        b.set_fn("game.slot.build_layout", reinterpret_cast<void(*)(void)>(&fake_slot_build_layout));
+        b.set_fn("core.fn.log", reinterpret_cast<void(*)(void)>(&fake_105_log));
+        ol::cr::ExportTable exports;
+        ol_cr_register_noname(exports.get(), b.get());
+        auto fn105 = exports.find_by_ordinal<Fn105>(105);
+        CR_CHECK(fn105 != nullptr);
+        if (!fn105) return;
+
+        const std::string parent = "{\"children\":[]}";
+        const char* path = "data/global/ui/layouts/playerinventoryexpansionlayouthd.json";
+        CR_CHECK(fn105(3, reinterpret_cast<intptr_t>(parent.data()),
+                       static_cast<intptr_t>(parent.size()), reinterpret_cast<intptr_t>(path)));
+        CR_CHECK_EQ(g_build_layout_bytes, std::string("{\"children\":[{\"name\":\"Good\"}]}"));
+        CR_CHECK_EQ(g_105_warn_logs.size(), size_t{2});
+    }
+
+    /* Non-target layout passes through unmodified without visiting child layouts. */
+    {
+        reset_105_fakes();
+        g_fake_child_layout_names = {"Plugin/Good"};
+        g_fake_resources.push_back({"data/global/ui/layouts/plugin/goodhd.json", "{\"name\":\"Good\"}"});
+
+        ol::cr::Bindings b;
+        b.set_fn("core.fn.read_plugin_resource", reinterpret_cast<void(*)(void)>(&fake_read_plugin_resource));
+        b.set_fn("svc.panel.visit_child_layouts", reinterpret_cast<void(*)(void)>(&fake_visit_child_layouts));
+        b.set_fn("game.slot.build_layout", reinterpret_cast<void(*)(void)>(&fake_slot_build_layout));
+        ol::cr::ExportTable exports;
+        ol_cr_register_noname(exports.get(), b.get());
+        auto fn105 = exports.find_by_ordinal<Fn105>(105);
+        CR_CHECK(fn105 != nullptr);
+        if (!fn105) return;
+
+        const std::string parent = "{\"children\":[]}";
+        const char* path = "data/global/ui/layouts/characterselectpanelhd.json";
+        CR_CHECK(fn105(4, reinterpret_cast<intptr_t>(parent.data()),
+                       static_cast<intptr_t>(parent.size()), reinterpret_cast<intptr_t>(path)));
+        CR_CHECK_EQ(g_visit_child_calls, 0);
+        CR_CHECK_EQ(g_build_layout_bytes, parent);
+    }
+
+    /* NONAME_103 plugin-overridden stock layout routes through NONAME_105 and gets child injection. */
+    {
+        reset_105_fakes();
+        g_fake_child_layout_names = {"Plugin/Good"};
+        g_fake_resources.push_back({"data/global/ui/layouts/playerinventoryoriginallayouthd.json",
+                                    "{\"children\":[{\"name\":\"StockOverride\"}]}"});
+        g_fake_resources.push_back({"data/global/ui/layouts/plugin/goodhd.json", "{\"name\":\"Good\"}"});
+
+        ol::cr::Bindings b;
+        b.set_fn("core.fn.read_plugin_resource", reinterpret_cast<void(*)(void)>(&fake_read_plugin_resource));
+        b.set_fn("svc.panel.visit_child_layouts", reinterpret_cast<void(*)(void)>(&fake_visit_child_layouts));
+        b.set_fn("game.slot.build_layout", reinterpret_cast<void(*)(void)>(&fake_slot_build_layout));
+        ol::cr::ExportTable exports;
+        ol_cr_register_noname(exports.get(), b.get());
+        auto fn103 = exports.find_by_ordinal<Fn103>(103);
+        CR_CHECK(fn103 != nullptr);
+        if (!fn103) return;
+
+        const char* raw_path = "Global\\UI\\Layouts\\PlayerInventoryOriginalLayoutHD.json";
+        CR_CHECK(fn103(5, reinterpret_cast<intptr_t>(&raw_path), 0, 0));
+        CR_CHECK_EQ(g_visit_child_calls, 1);
+        CR_CHECK_EQ(g_build_layout_bytes,
+                    std::string("{\"children\":[{\"name\":\"StockOverride\"}, {\"name\":\"Good\"}]}"));
+    }
+}
+
 static bool g_qol_enable_respec = false;
 static bool g_qol_always_new_maps = false;
 static bool g_qol_rotw_legacy_keybind = false;
@@ -5530,6 +5748,7 @@ int main() {
     test_128_returns_success();
     test_102_plugin_panel_resources();
     test_103_plugin_layout_serving();
+    test_105_child_layout_splicing();
     test_111_launch_params_toggles();
     test_111_locale_overrides();
     test_164_rotw_legacy_graphics_keybind();

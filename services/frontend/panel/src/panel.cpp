@@ -639,6 +639,37 @@ bool PanelProvider::PlayerPageOpenWithStockInventory() noexcept {
 	return false;
 }
 
+bool PanelProvider::VisitActiveChildLayouts(uint32_t stockPanel, bool controllerLayout,
+                                            void (*visitor)(const char* fullName, void* userData),
+                                            void* userData) const noexcept {
+	if (visitor == nullptr) {
+		return false;
+	}
+	try {
+		std::vector<std::string> names;
+		{
+			std::lock_guard lock(mutex_);
+			const uint32_t  excludedFlag = FlagsValue(controllerLayout ? ChildLayoutFlags::KeyboardMouseOnly
+			                                                           : ChildLayoutFlags::ControllerOnly);
+			for (const auto& child : children_) {
+				if (child == nullptr || child->state != RegistrationState::Active || child->stockPanel != stockPanel) {
+					continue;
+				}
+				if ((child->flags & excludedFlag) != 0) {
+					continue;
+				}
+				names.push_back(child->fullName);
+			}
+		}
+		for (const auto& name : names) {
+			visitor(name.c_str(), userData);
+		}
+		return true;
+	} catch (...) {
+		return false;
+	}
+}
+
 PanelProvider::Result PanelProvider::NativeOp(PanelOp op, const std::string& name) noexcept {
 	try {
 		if (!game_.HasRootUi()) {
@@ -832,13 +863,15 @@ PanelProvider::Result PanelProvider::RegisterChildLayout(const D2RL::PluginConte
 		if (count > MaxPerOwner - 1) {
 			return Result::Unavailable;
 		}
-		auto record     = std::make_shared<ChildRecord>();
-		record->owner   = owner;
-		record->handle  = childHandles_.Next();
-		record->thread  = thread;
-		record->flags   = FlagsValue(registration->flags);
-		record->state   = RegistrationState::Staged;
-		record->localId = localId;
+		auto record        = std::make_shared<ChildRecord>();
+		record->owner      = owner;
+		record->handle     = childHandles_.Next();
+		record->thread     = thread;
+		record->flags      = FlagsValue(registration->flags);
+		record->stockPanel = static_cast<uint32_t>(registration->stockPanel);
+		record->state      = RegistrationState::Staged;
+		record->localId    = localId;
+		record->fullName   = std::string(context->pluginId) + "/" + localId;
 		children_.push_back(record);
 		*handle = record->handle;
 		return Result::Success;
@@ -1178,7 +1211,8 @@ PanelProvider::Inspection PanelProvider::Inspect() const {
 		out.panels.push_back(std::move(item));
 	}
 	for (const auto& child : children_) {
-		out.children.push_back({child->owner, child->handle, child->thread, child->flags, child->state, child->localId});
+		out.children.push_back({child->owner, child->handle, child->thread, child->flags, child->stockPanel,
+		                        child->state, child->localId, child->fullName});
 	}
 	if (route_ != nullptr) {
 		out.route = InspectedRoute {route_->owner, route_->handle, route_->thread, route_->state,

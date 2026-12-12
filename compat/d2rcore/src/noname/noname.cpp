@@ -32,6 +32,7 @@
 #include <type_traits>
 #include <new>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <thread>
 #include <utility>
@@ -190,6 +191,10 @@ struct NonameBindings {
     const char* (*fn_keybind_action_name)(int32_t action);
     const char* (*fn_keybind_key_text)(int32_t action, int32_t slot, bool flag);
     bool (*fn_keybind_is_bound)(int32_t action, int32_t slot);
+    void* (*fn_keybind_list_add_item)(void* bindings_list);
+    void (*fn_widget_set_y)(void* widget, int32_t y);
+    void (*fn_keybind_row_init)(void* binding_widget, void* panel, int32_t row_index, int32_t action_id);
+    void* (*fn_widget_find_child)(void* widget, const char* name);
 
     /* game.fn and game.const — TCP/IP hosting (205, 206) */
     bool listener_slot_bound;
@@ -242,6 +247,13 @@ struct NonameBindings {
     FieldBinding f_mp_panel_show_game_difficulty;
     FieldBinding f_mp_panel_show_game_ip_address;
     FieldBinding f_mp_panel_show_game_type_expansion;
+    FieldBinding f_widget_rect;
+    FieldBinding f_widget_children;
+    FieldBinding f_widget_children_count;
+    FieldBinding f_keybind_panel_bindings_list;
+    FieldBinding f_keybind_panel_rebind_action;
+    FieldBinding f_ui_message_target;
+    FieldBinding f_ui_message_command;
 
     /* game.const */
     intptr_t c_protocol_marker;
@@ -256,6 +268,8 @@ struct NonameBindings {
     ConstBinding c_uniqueitems_row_size;
     ConstBinding c_inventory_page_stash;
     ConstBinding c_inventory_grid_sentinel;
+    ConstBinding c_keybind_action_none;
+    ConstBinding c_ui_message_name_size;
 
     /* core.fn */
     void (*core_parse_cheatsettings)(void);
@@ -266,6 +280,14 @@ struct NonameBindings {
     int (*core_plugin_channel_server_packet)(void*, void*, const uint8_t*, uint32_t);
     int (*core_plugin_channel_client_packet)(const uint8_t*, uint32_t);
     int32_t (*core_read_plugin_resource)(const char*, void*, size_t, size_t*);
+    uint8_t (*svc_panel_visit_child_layouts)(uint32_t, uint8_t, void (*)(const char*, void*), void*);
+    uint32_t (*core_keybind_enum_actions)(void (*)(int32_t, const char*, const char*, void*), void*);
+    uint8_t (*core_keybind_assign)(int32_t, int32_t, uint32_t, const char**);
+    uint8_t (*core_keybind_clear)(int32_t, int32_t);
+    const char* (*core_keybind_action_name)(int32_t);
+    const char* (*core_keybind_key_text)(int32_t, int32_t);
+    uint8_t (*core_keybind_is_bound)(int32_t, int32_t);
+    void (*core_keybind_panel_event)(uint32_t, uint32_t);
 
     /* core.mutex (simulated as void*) */
     void* core_mutex_hosting;
@@ -1155,19 +1177,67 @@ static intptr_t NONAME_196(void* message) {
 
 static const char* const kEmptyText = "";
 
+static constexpr uint32_t kKeybindPanelEventCaptureState = 0u;
+static constexpr uint32_t kKeybindPanelEventResetDefaults = 1u;
+static constexpr uint32_t kKeybindPanelEventSaveCustomDefaults = 2u;
+static constexpr uint32_t kKeybindPanelEventRestoreCustomDefaults = 3u;
+static constexpr uint32_t kKeybindPanelEventDeleteCustomDefaults = 4u;
+static constexpr int32_t kDefaultKeybindActionNone = 0x45;
+static constexpr size_t kDefaultUiMessageNameSize = 64u;
+
+static bool read_ui_message_name(const void* message, const FieldBinding& field, size_t max_len,
+                                 std::string_view& out) {
+    const char* ptr = static_cast<const char*>(message) + field.offset;
+    const void* nul = std::memchr(ptr, '\0', max_len);
+    if (!nul) return false;
+    out = std::string_view(ptr, static_cast<size_t>(static_cast<const char*>(nul) - ptr));
+    return true;
+}
+
 static void NONAME_198(void* panel, const void* message) {
     try {
         if (!g_nb.fn_keybind_panel_on_message) {
             log_unbound("KeyBindPanelMessage", "game.fn.keybind_panel_on_message");
             return;
         }
+        if (g_nb.core_keybind_panel_event && panel && message &&
+            g_nb.f_ui_message_target.bound && g_nb.f_ui_message_command.bound) {
+            const size_t name_size = (g_nb.c_ui_message_name_size.bound && g_nb.c_ui_message_name_size.value >= 32)
+                ? static_cast<size_t>(g_nb.c_ui_message_name_size.value)
+                : kDefaultUiMessageNameSize;
+            std::string_view target;
+            std::string_view command;
+            if (read_ui_message_name(message, g_nb.f_ui_message_target, name_size, target) &&
+                read_ui_message_name(message, g_nb.f_ui_message_command, name_size, command) &&
+                target == "KeyBindingPanelMessage") {
+                if (command == "ResetToClassicDefaults" || command == "ResetToResurrectedDefaults") {
+                    g_nb.core_keybind_panel_event(kKeybindPanelEventResetDefaults, 0u);
+                } else if (command == "ResetToCustomDefaults") {
+                    g_nb.core_keybind_panel_event(kKeybindPanelEventRestoreCustomDefaults, 0u);
+                } else if (command == "SaveCustomDefaults" || command == "SaveCustomDefaultsConfirm") {
+                    g_nb.core_keybind_panel_event(kKeybindPanelEventSaveCustomDefaults, 0u);
+                } else if (command == "DeleteCustomDefaultsConfirm") {
+                    g_nb.core_keybind_panel_event(kKeybindPanelEventDeleteCustomDefaults, 0u);
+                }
+            }
+        }
         g_nb.fn_keybind_panel_on_message(panel, message);
+        if (g_nb.core_keybind_panel_event && panel && g_nb.f_keybind_panel_rebind_action.bound) {
+            const int32_t action_none = g_nb.c_keybind_action_none.bound
+                ? static_cast<int32_t>(g_nb.c_keybind_action_none.value)
+                : kDefaultKeybindActionNone;
+            const int32_t active = read_at<int32_t>(panel, g_nb.f_keybind_panel_rebind_action);
+            g_nb.core_keybind_panel_event(kKeybindPanelEventCaptureState, active != action_none ? 1u : 0u);
+        }
     } catch (...) {}
 }
 
-/* err_out stays as the caller set it: only a mod key binding would write an error id there. */
-static bool NONAME_199(int32_t action, int32_t slot, uint32_t key, const char** /*err_out*/) {
+/* Negative action ids belong to plugins when core.keybind.* is bound. */
+static bool NONAME_199(int32_t action, int32_t slot, uint32_t key, const char** err_out) {
     try {
+        if (action < 0 && g_nb.core_keybind_assign) {
+            return g_nb.core_keybind_assign(action, slot, key, err_out) != 0;
+        }
         if (!g_nb.fn_keybind_assign) {
             log_unbound("KeyBindAssign", "game.fn.keybind_assign");
             return false;
@@ -1179,6 +1249,9 @@ static bool NONAME_199(int32_t action, int32_t slot, uint32_t key, const char** 
 
 static bool NONAME_200(int32_t action, int32_t slot) {
     try {
+        if (action < 0 && g_nb.core_keybind_clear) {
+            return g_nb.core_keybind_clear(action, slot) != 0;
+        }
         if (!g_nb.fn_keybind_clear) {
             log_unbound("KeyBindClear", "game.fn.keybind_clear");
             return false;
@@ -1191,6 +1264,10 @@ static bool NONAME_200(int32_t action, int32_t slot) {
 /* The game reads the string, so a failure still returns a valid empty one. */
 static const char* NONAME_201(int32_t action) {
     try {
+        if (action < 0 && g_nb.core_keybind_action_name) {
+            const char* name = g_nb.core_keybind_action_name(action);
+            return name ? name : kEmptyText;
+        }
         if (!g_nb.fn_keybind_action_name) {
             log_unbound("KeyBindActionName", "game.fn.keybind_action_name");
             return kEmptyText;
@@ -1202,6 +1279,10 @@ static const char* NONAME_201(int32_t action) {
 
 static const char* NONAME_202(int32_t action, int32_t slot, bool flag) {
     try {
+        if (action < 0 && g_nb.core_keybind_key_text) {
+            const char* text = g_nb.core_keybind_key_text(action, slot);
+            return text ? text : kEmptyText;
+        }
         if (!g_nb.fn_keybind_key_text) {
             log_unbound("KeyBindKeyText", "game.fn.keybind_key_text");
             return kEmptyText;
@@ -1213,6 +1294,9 @@ static const char* NONAME_202(int32_t action, int32_t slot, bool flag) {
 
 static bool NONAME_203(int32_t action, int32_t slot) {
     try {
+        if (action < 0 && g_nb.core_keybind_is_bound) {
+            return g_nb.core_keybind_is_bound(action, slot) != 0;
+        }
         if (!g_nb.fn_keybind_is_bound) {
             log_unbound("KeyBindIsBound", "game.fn.keybind_is_bound");
             return false;
@@ -1277,31 +1361,255 @@ static bool NONAME_102(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
     return false;
 }
 
+static bool NONAME_105(intptr_t a, intptr_t b, intptr_t c, intptr_t d);
+
+static bool read_plugin_resource_string(const std::string& path, std::string& out) {
+    size_t size = 0;
+    if (!probe_plugin_resource(path, &size)) return false;
+    std::string buf(size, '\0');
+    size_t read_size = 0;
+    int32_t status = g_nb.core_read_plugin_resource(
+        path.c_str(), buf.empty() ? nullptr : buf.data(), buf.size(), &read_size);
+    if (status == -8) {
+        buf.resize(read_size);
+        read_size = 0;
+        status = g_nb.core_read_plugin_resource(
+            path.c_str(), buf.empty() ? nullptr : buf.data(), buf.size(), &read_size);
+    }
+    if (status != 0) return false;
+    buf.resize(read_size);
+    out = std::move(buf);
+    return true;
+}
+
+static bool is_ascii_ws(char ch) {
+    return ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n';
+}
+
+static size_t skip_ws_and_comments(std::string_view s, size_t pos) {
+    while (pos < s.size()) {
+        while (pos < s.size() && is_ascii_ws(s[pos])) ++pos;
+        if (pos + 1 < s.size() && s[pos] == '/' && s[pos + 1] == '/') {
+            pos += 2;
+            while (pos < s.size() && s[pos] != '\n') ++pos;
+            if (pos < s.size()) ++pos;
+            continue;
+        }
+        if (pos + 1 < s.size() && s[pos] == '/' && s[pos + 1] == '*') {
+            pos += 2;
+            const size_t end = s.find("*/", pos);
+            pos = (end == std::string_view::npos) ? s.size() : end + 2;
+            continue;
+        }
+        break;
+    }
+    return pos;
+}
+
+static size_t skip_json_string(std::string_view s, size_t pos) {
+    if (pos >= s.size() || s[pos] != '"') return std::string_view::npos;
+    ++pos;
+    while (pos < s.size()) {
+        if (s[pos] == '\\') {
+            pos += (pos + 1 < s.size()) ? 2u : 1u;
+        } else if (s[pos] == '"') {
+            return pos + 1;
+        } else {
+            ++pos;
+        }
+    }
+    return std::string_view::npos;
+}
+
+static size_t find_matching_bracket(std::string_view s, size_t open_pos, char open_ch, char close_ch) {
+    size_t pos = open_pos + 1;
+    int depth = 1;
+    while (pos < s.size()) {
+        pos = skip_ws_and_comments(s, pos);
+        if (pos >= s.size()) break;
+        if (s[pos] == '"') {
+            pos = skip_json_string(s, pos);
+            if (pos == std::string_view::npos) return std::string_view::npos;
+            continue;
+        }
+        if (s[pos] == open_ch) {
+            ++depth;
+            ++pos;
+        } else if (s[pos] == close_ch) {
+            if (--depth == 0) return pos;
+            ++pos;
+        } else {
+            ++pos;
+        }
+    }
+    return std::string_view::npos;
+}
+
+static char last_significant_char_in_range(std::string_view s, size_t open_pos, size_t close_pos, char open_ch) {
+    char last = open_ch;
+    size_t pos = open_pos + 1;
+    while (pos < close_pos) {
+        pos = skip_ws_and_comments(s, pos);
+        if (pos >= close_pos) break;
+        if (s[pos] == '"') {
+            const size_t next = skip_json_string(s, pos);
+            if (next == std::string_view::npos || next > close_pos) break;
+            last = '"';
+            pos = next;
+        } else {
+            last = s[pos];
+            ++pos;
+        }
+    }
+    return last;
+}
+
+/* Relaxed-JSON splice tolerating comments and trailing commas in mod-authored layouts. */
+static bool splice_child_layouts(std::string_view parent, const std::vector<std::string>& children, std::string& out) {
+    if (children.empty()) return false;
+    size_t pos = 0;
+    if (parent.size() >= 3 &&
+        static_cast<unsigned char>(parent[0]) == 0xEF &&
+        static_cast<unsigned char>(parent[1]) == 0xBB &&
+        static_cast<unsigned char>(parent[2]) == 0xBF) {
+        pos = 3;
+    }
+    pos = skip_ws_and_comments(parent, pos);
+    if (pos >= parent.size() || parent[pos] != '{') return false;
+    const size_t root_open = pos;
+    const size_t root_close = find_matching_bracket(parent, root_open, '{', '}');
+    if (root_close == std::string_view::npos) return false;
+
+    auto join_children = [&](std::string& dst) {
+        for (size_t i = 0; i < children.size(); ++i) {
+            if (i > 0) dst.append(", ");
+            dst.append(children[i]);
+        }
+    };
+
+    pos = root_open + 1;
+    while (pos < root_close) {
+        pos = skip_ws_and_comments(parent, pos);
+        if (pos >= root_close) break;
+        if (parent[pos] == ',') {
+            ++pos;
+            continue;
+        }
+        if (parent[pos] == '{') {
+            pos = find_matching_bracket(parent, pos, '{', '}');
+            if (pos == std::string_view::npos) return false;
+            ++pos;
+            continue;
+        }
+        if (parent[pos] == '[') {
+            pos = find_matching_bracket(parent, pos, '[', ']');
+            if (pos == std::string_view::npos) return false;
+            ++pos;
+            continue;
+        }
+        if (parent[pos] != '"') {
+            ++pos;
+            continue;
+        }
+        const size_t str_end = skip_json_string(parent, pos);
+        if (str_end == std::string_view::npos || str_end > root_close) return false;
+        const std::string_view key = parent.substr(pos + 1, str_end - pos - 2);
+        pos = skip_ws_and_comments(parent, str_end);
+        if (pos >= root_close || parent[pos] != ':') continue;
+        pos = skip_ws_and_comments(parent, pos + 1);
+        if (pos >= root_close) break;
+
+        if (key == "children" && parent[pos] == '[') {
+            const size_t arr_open = pos;
+            const size_t arr_close = find_matching_bracket(parent, arr_open, '[', ']');
+            if (arr_close == std::string_view::npos || arr_close > root_close) return false;
+            const char last = last_significant_char_in_range(parent, arr_open, arr_close, '[');
+            std::string insert;
+            if (last != '[' && last != ',') insert.append(", ");
+            join_children(insert);
+            out.reserve(parent.size() + insert.size());
+            out.assign(parent.data(), arr_close);
+            out.append(insert);
+            out.append(parent.data() + arr_close, parent.size() - arr_close);
+            return true;
+        }
+
+        if (parent[pos] == '{') {
+            pos = find_matching_bracket(parent, pos, '{', '}');
+            if (pos == std::string_view::npos) return false;
+            ++pos;
+        } else if (parent[pos] == '[') {
+            pos = find_matching_bracket(parent, pos, '[', ']');
+            if (pos == std::string_view::npos) return false;
+            ++pos;
+        } else if (parent[pos] == '"') {
+            pos = skip_json_string(parent, pos);
+            if (pos == std::string_view::npos) return false;
+        } else {
+            while (pos < root_close && parent[pos] != ',' && !is_ascii_ws(parent[pos]) &&
+                   !(pos + 1 < root_close && parent[pos] == '/' &&
+                     (parent[pos + 1] == '/' || parent[pos + 1] == '*'))) {
+                ++pos;
+            }
+        }
+    }
+
+    const char last = last_significant_char_in_range(parent, root_open, root_close, '{');
+    std::string insert;
+    if (last != '{' && last != ',') insert.append(", ");
+    insert.append("\"children\": [");
+    join_children(insert);
+    insert.push_back(']');
+    out.reserve(parent.size() + insert.size());
+    out.assign(parent.data(), root_close);
+    out.append(insert);
+    out.append(parent.data() + root_close, parent.size() - root_close);
+    return true;
+}
+
+static bool match_child_layout_target(const std::string& norm, uint32_t& out_stock_panel, uint8_t& out_controller) {
+    /* D2RL::Panels::StockPanel::PlayerInventory == 1 (Unknown == 0). */
+    constexpr uint32_t kStockPanelPlayerInventory = 1u;
+    if (norm == "data/global/ui/layouts/playerinventoryoriginallayouthd.json" ||
+        norm == "data/global/ui/layouts/playerinventoryexpansionlayouthd.json") {
+        out_stock_panel = kStockPanelPlayerInventory;
+        out_controller = 0u;
+        return true;
+    }
+    if (norm == "data/global/ui/layouts/controller/playerinventoryoriginallayouthd.json" ||
+        norm == "data/global/ui/layouts/controller/playerinventoryexpansionlayouthd.json") {
+        out_stock_panel = kStockPanelPlayerInventory;
+        out_controller = 1u;
+        return true;
+    }
+    return false;
+}
+
+static std::string_view trim_bom_and_ws(std::string_view s) {
+    if (s.size() >= 3 &&
+        static_cast<unsigned char>(s[0]) == 0xEF &&
+        static_cast<unsigned char>(s[1]) == 0xBB &&
+        static_cast<unsigned char>(s[2]) == 0xBF) {
+        s.remove_prefix(3);
+    }
+    while (!s.empty() && is_ascii_ws(s.front())) s.remove_prefix(1);
+    while (!s.empty() && is_ascii_ws(s.back())) s.remove_suffix(1);
+    return s;
+}
+
 static bool NONAME_103(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
     try {
         if (g_nb.core_read_plugin_resource && g_nb.slot_build_layout && a != 0 && b != 0) {
             const char* raw = *reinterpret_cast<const char* const*>(b);
             if (raw && raw[0] != '\0') {
                 const std::string norm = normalize_resource_path(raw);
-                size_t size = 0;
-                if (!norm.empty() && probe_plugin_resource(norm, &size)) {
-                    std::vector<uint8_t> buf(size);
-                    size_t read_size = 0;
-                    int32_t status = g_nb.core_read_plugin_resource(
-                        norm.c_str(), buf.empty() ? nullptr : buf.data(), buf.size(), &read_size);
-                    if (status == -8) {
-                        buf.resize(read_size);
-                        read_size = 0;
-                        status = g_nb.core_read_plugin_resource(
-                            norm.c_str(), buf.empty() ? nullptr : buf.data(), buf.size(), &read_size);
-                    }
-                    if (status == 0) {
-                        return g_nb.slot_build_layout(
-                            a,
-                            reinterpret_cast<intptr_t>(buf.data()),
-                            static_cast<intptr_t>(read_size),
-                            reinterpret_cast<intptr_t>(norm.c_str()));
-                    }
+                std::string buf;
+                if (!norm.empty() && read_plugin_resource_string(norm, buf)) {
+                    return NONAME_105(
+                        a,
+                        reinterpret_cast<intptr_t>(buf.data()),
+                        static_cast<intptr_t>(buf.size()),
+                        reinterpret_cast<intptr_t>(norm.c_str()));
                 }
             }
         }
@@ -1313,8 +1621,76 @@ static bool NONAME_103(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
 
 static bool NONAME_105(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
     try {
-        if (g_nb.slot_build_layout)
-            return g_nb.slot_build_layout(a, b, c, d);
+        if (!g_nb.slot_build_layout) return false;
+        if (g_nb.svc_panel_visit_child_layouts && g_nb.core_read_plugin_resource &&
+            b != 0 && c > 0 && d != 0) {
+            const char* raw_path = reinterpret_cast<const char*>(d);
+            const std::string norm = normalize_resource_path(raw_path);
+            uint32_t stock_panel = 0u;
+            uint8_t controller_layout = 0u;
+            if (match_child_layout_target(norm, stock_panel, controller_layout)) {
+                std::vector<std::string> child_names;
+                auto visitor = [](const char* full_name, void* ud) {
+                    if (!full_name || full_name[0] == '\0') return;
+                    static_cast<std::vector<std::string>*>(ud)->emplace_back(full_name);
+                };
+                g_nb.svc_panel_visit_child_layouts(stock_panel, controller_layout, visitor, &child_names);
+
+                std::vector<std::string> child_objects;
+                child_objects.reserve(child_names.size());
+                for (const std::string& full_name : child_names) {
+                    std::string lower_name;
+                    lower_name.reserve(full_name.size());
+                    for (char ch : full_name) {
+                        const unsigned char uc = static_cast<unsigned char>(ch);
+                        lower_name.push_back(uc == '\\' ? '/' : static_cast<char>(std::tolower(uc)));
+                    }
+                    const size_t first = lower_name.find_first_not_of('/');
+                    lower_name.erase(0, first == std::string::npos ? lower_name.size() : first);
+                    if (lower_name.empty()) continue;
+
+                    std::string body;
+                    bool loaded = false;
+                    if (controller_layout != 0u) {
+                        loaded = read_plugin_resource_string(
+                            "data/global/ui/layouts/controller/" + lower_name + "hd.json", body);
+                    }
+                    if (!loaded) {
+                        loaded = read_plugin_resource_string(
+                            "data/global/ui/layouts/" + lower_name + "hd.json", body);
+                    }
+                    if (!loaded) {
+                        if (g_nb.core_log) {
+                            const std::string msg = "UILayoutBuilder: missing child layout resource for " + full_name;
+                            g_nb.core_log("WARN", msg.c_str());
+                        }
+                        continue;
+                    }
+                    const std::string_view trimmed = trim_bom_and_ws(body);
+                    if (trimmed.size() < 2 || trimmed.front() != '{' || trimmed.back() != '}') {
+                        if (g_nb.core_log) {
+                            const std::string msg = "UILayoutBuilder: malformed child layout JSON for " + full_name;
+                            g_nb.core_log("WARN", msg.c_str());
+                        }
+                        continue;
+                    }
+                    child_objects.emplace_back(trimmed);
+                }
+
+                if (!child_objects.empty()) {
+                    const std::string_view parent(reinterpret_cast<const char*>(b), static_cast<size_t>(c));
+                    std::string patched;
+                    if (splice_child_layouts(parent, child_objects, patched)) {
+                        return g_nb.slot_build_layout(
+                            a,
+                            reinterpret_cast<intptr_t>(patched.data()),
+                            static_cast<intptr_t>(patched.size()),
+                            d);
+                    }
+                }
+            }
+        }
+        return g_nb.slot_build_layout(a, b, c, d);
     } catch (...) {}
     return false;
 }
@@ -1388,6 +1764,12 @@ static void NONAME_1068(void* panel) {
     g_nb.fn_panel_1068(panel);
 }
 
+struct PluginKeybindAction {
+    int32_t action_id;
+    std::string category;
+    std::string display_name;
+};
+
 static void NONAME_197(void* panel) {
     try {
         if (!g_nb.fn_keybind_panel_build_list) {
@@ -1395,6 +1777,99 @@ static void NONAME_197(void* panel) {
             return;
         }
         g_nb.fn_keybind_panel_build_list(panel);
+
+        if (!panel || !g_nb.core_keybind_enum_actions || !g_nb.fn_keybind_list_add_item ||
+            !g_nb.fn_widget_set_y || !g_nb.fn_keybind_row_init || !g_nb.fn_widget_find_child ||
+            !g_nb.f_widget_rect.bound) {
+            return;
+        }
+
+        std::vector<PluginKeybindAction> actions;
+        auto visitor = [](int32_t action_id, const char* category, const char* display_name, void* ud) {
+            static_cast<std::vector<PluginKeybindAction>*>(ud)->push_back(PluginKeybindAction{
+                action_id,
+                category ? category : "",
+                display_name ? display_name : "",
+            });
+        };
+        g_nb.core_keybind_enum_actions(visitor, &actions);
+        if (actions.empty()) return;
+
+        void* bindings_list = nullptr;
+        if (g_nb.f_keybind_panel_bindings_list.bound) {
+            bindings_list = read_at<void*>(panel, g_nb.f_keybind_panel_bindings_list);
+        }
+        if (!bindings_list) {
+            bindings_list = g_nb.fn_widget_find_child(panel, "BindingsList");
+        }
+        if (!bindings_list) return;
+
+        auto find_row_container = [&](void* root, void* target_row, auto& self, int depth) -> void* {
+            if (!root || depth > 2) return nullptr;
+            void* const* children = read_at<void* const*>(root, g_nb.f_widget_children);
+            const int32_t count = read_at<int32_t>(root, g_nb.f_widget_children_count);
+            if (!children || count <= 0 || count > 4096) return nullptr;
+            for (int32_t i = 0; i < count; ++i) {
+                if (children[i] == target_row) return root;
+            }
+            for (int32_t i = 0; i < count; ++i) {
+                if (!children[i]) continue;
+                if (void* found = self(children[i], target_row, self, depth + 1)) {
+                    return found;
+                }
+            }
+            return nullptr;
+        };
+
+        int32_t existing_count = 0;
+        int32_t max_bottom_y = 0;
+        int32_t row_height = 0;
+        int32_t y = 0;
+        int32_t row_index = 0;
+        bool first_action = true;
+        std::string prev_category;
+        for (const PluginKeybindAction& action : actions) {
+            void* row = g_nb.fn_keybind_list_add_item(bindings_list);
+            if (!row) break;
+            if (first_action) {
+                int32_t row_rect[4] = {};
+                std::memcpy(row_rect, at_offset(row, g_nb.f_widget_rect), sizeof(row_rect));
+                if (row_rect[3] > 0) {
+                    row_height = row_rect[3];
+                }
+                if (g_nb.f_widget_children.bound && g_nb.f_widget_children_count.bound) {
+                    void* container = find_row_container(bindings_list, row, find_row_container, 0);
+                    if (!container) container = bindings_list;
+                    void* const* siblings = read_at<void* const*>(container, g_nb.f_widget_children);
+                    const int32_t sib_count = read_at<int32_t>(container, g_nb.f_widget_children_count);
+                    if (siblings && sib_count > 0 && sib_count <= 4096) {
+                        for (int32_t i = 0; i < sib_count; ++i) {
+                            if (!siblings[i] || siblings[i] == row) continue;
+                            int32_t rect[4] = {};
+                            std::memcpy(rect, at_offset(siblings[i], g_nb.f_widget_rect), sizeof(rect));
+                            const int32_t bottom = rect[1] + rect[3];
+                            if (bottom > max_bottom_y) max_bottom_y = bottom;
+                            if (row_height <= 0 && rect[3] > 0) row_height = rect[3];
+                            ++existing_count;
+                        }
+                    }
+                }
+                y = max_bottom_y + row_height;
+                row_index = existing_count;
+            }
+            if (!first_action && action.category != prev_category) {
+                y += row_height;
+            }
+            g_nb.fn_widget_set_y(row, y);
+            y += row_height;
+            void* binding = g_nb.fn_widget_find_child(row, "Binding");
+            if (binding) {
+                g_nb.fn_keybind_row_init(binding, panel, row_index, action.action_id);
+            }
+            prev_category = action.category;
+            first_action = false;
+            ++row_index;
+        }
     } catch (...) {}
 }
 
@@ -2703,6 +3178,10 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     g_nb.fn_keybind_action_name = get_slot<decltype(g_nb.fn_keybind_action_name)>(bindings, "game.fn.keybind_action_name");
     g_nb.fn_keybind_key_text = get_slot<decltype(g_nb.fn_keybind_key_text)>(bindings, "game.fn.keybind_key_text");
     g_nb.fn_keybind_is_bound = get_slot<decltype(g_nb.fn_keybind_is_bound)>(bindings, "game.fn.keybind_is_bound");
+    g_nb.fn_keybind_list_add_item = get_slot<decltype(g_nb.fn_keybind_list_add_item)>(bindings, "game.fn.keybind_list_add_item");
+    g_nb.fn_widget_set_y = get_slot<decltype(g_nb.fn_widget_set_y)>(bindings, "game.fn.widget_set_y");
+    g_nb.fn_keybind_row_init = get_slot<decltype(g_nb.fn_keybind_row_init)>(bindings, "game.fn.keybind_row_init");
+    g_nb.fn_widget_find_child = get_slot<decltype(g_nb.fn_widget_find_child)>(bindings, "game.fn.widget_find_child");
     g_nb.fn_net_client_session_start = get_slot<decltype(g_nb.fn_net_client_session_start)>(bindings, "game.fn.net_client_session_start");
     g_nb.fn_mp_panel_refresh_password = get_slot<decltype(g_nb.fn_mp_panel_refresh_password)>(bindings, "game.fn.mp_panel_refresh_password");
     g_nb.fn_mp_panel_on_message = get_slot<decltype(g_nb.fn_mp_panel_on_message)>(bindings, "game.fn.mp_panel_on_message");
@@ -2756,8 +3235,17 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     g_nb.f_mp_panel_show_game_difficulty = get_field_binding(bindings, "game.field.mp_panel.show_game_difficulty");
     g_nb.f_mp_panel_show_game_ip_address = get_field_binding(bindings, "game.field.mp_panel.show_game_ip_address");
     g_nb.f_mp_panel_show_game_type_expansion = get_field_binding(bindings, "game.field.mp_panel.show_game_type_expansion");
+    g_nb.f_widget_rect = get_field_binding(bindings, "game.field.widget.rect");
+    g_nb.f_widget_children = get_field_binding(bindings, "game.field.widget.children");
+    g_nb.f_widget_children_count = get_field_binding(bindings, "game.field.widget.children_count");
+    g_nb.f_keybind_panel_bindings_list = get_field_binding(bindings, "game.field.keybind_panel.bindings_list");
+    g_nb.f_keybind_panel_rebind_action = get_field_binding(bindings, "game.field.keybind_panel.rebind_action");
+    g_nb.f_ui_message_target = get_field_binding(bindings, "game.field.ui_message.target");
+    g_nb.f_ui_message_command = get_field_binding(bindings, "game.field.ui_message.command");
     g_nb.c_inventory_page_stash = get_const_binding(bindings, "game.const.inventory_page_stash");
     g_nb.c_inventory_grid_sentinel = get_const_binding(bindings, "game.const.inventory_grid_sentinel");
+    g_nb.c_keybind_action_none = get_const_binding(bindings, "game.const.keybind_action_none");
+    g_nb.c_ui_message_name_size = get_const_binding(bindings, "game.const.ui_message_name_size");
 
     /* Looked up after the session field so a missed binding is reported in the same order as before. */
     g_nb.level_table_bound = ol_cr_bindings_is_bound(bindings, "game.field.level_table", OL_CR_BIND_FIELD);
@@ -2776,6 +3264,14 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     g_nb.core_plugin_channel_server_packet = get_slot<decltype(g_nb.core_plugin_channel_server_packet)>(bindings, "core.fn.plugin_channel_server_packet");
     g_nb.core_plugin_channel_client_packet = get_slot<decltype(g_nb.core_plugin_channel_client_packet)>(bindings, "core.fn.plugin_channel_client_packet");
     g_nb.core_read_plugin_resource = get_slot<decltype(g_nb.core_read_plugin_resource)>(bindings, "core.fn.read_plugin_resource");
+    g_nb.svc_panel_visit_child_layouts = get_slot<decltype(g_nb.svc_panel_visit_child_layouts)>(bindings, "svc.panel.visit_child_layouts");
+    g_nb.core_keybind_enum_actions = get_slot<decltype(g_nb.core_keybind_enum_actions)>(bindings, "core.keybind.enum_actions");
+    g_nb.core_keybind_assign = get_slot<decltype(g_nb.core_keybind_assign)>(bindings, "core.keybind.assign");
+    g_nb.core_keybind_clear = get_slot<decltype(g_nb.core_keybind_clear)>(bindings, "core.keybind.clear");
+    g_nb.core_keybind_action_name = get_slot<decltype(g_nb.core_keybind_action_name)>(bindings, "core.keybind.action_name");
+    g_nb.core_keybind_key_text = get_slot<decltype(g_nb.core_keybind_key_text)>(bindings, "core.keybind.key_text");
+    g_nb.core_keybind_is_bound = get_slot<decltype(g_nb.core_keybind_is_bound)>(bindings, "core.keybind.is_bound");
+    g_nb.core_keybind_panel_event = get_slot<decltype(g_nb.core_keybind_panel_event)>(bindings, "core.keybind.panel_event");
 
     /* core.flag (stored as vars pointing to bool) */
     g_nb.flag_startup_suppress = static_cast<bool*>(get_var(bindings, "core.flag.startup_suppress"));

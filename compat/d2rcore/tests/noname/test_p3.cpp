@@ -26,6 +26,7 @@
 #include <string>
 #include <thread>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports, const ol_cr_bindings_t* bindings);
@@ -347,6 +348,333 @@ void test_keybind_text() {
     CR_CHECK_EQ(g_cap.a[2], uintptr_t{1});
     g_text_result = nullptr;
     CR_CHECK(text(4, 0, true) == nullptr);
+}
+
+/* ── Plugin keybindings (197-203) ────────────────────────────────────── */
+
+struct CoreKeybindState {
+    int assign_calls = 0;
+    int clear_calls = 0;
+    int name_calls = 0;
+    int text_calls = 0;
+    int bound_calls = 0;
+    int32_t last_action = 0;
+    int32_t last_slot = 0;
+    uint32_t last_key = 0;
+    const char* err_to_write = nullptr;
+    uint8_t bool_result = 1u;
+    const char* name_result = "PluginAction";
+    const char* text_result = "Ctrl+P";
+    std::vector<std::pair<uint32_t, uint32_t>> panel_events;
+};
+
+CoreKeybindState g_core_kb;
+
+uint8_t fake_core_kb_assign(int32_t action, int32_t slot, uint32_t key, const char** err_out) {
+    ++g_core_kb.assign_calls;
+    g_core_kb.last_action = action;
+    g_core_kb.last_slot = slot;
+    g_core_kb.last_key = key;
+    if (err_out && g_core_kb.err_to_write) *err_out = g_core_kb.err_to_write;
+    return g_core_kb.bool_result;
+}
+
+uint8_t fake_core_kb_clear(int32_t action, int32_t slot) {
+    ++g_core_kb.clear_calls;
+    g_core_kb.last_action = action;
+    g_core_kb.last_slot = slot;
+    return g_core_kb.bool_result;
+}
+
+const char* fake_core_kb_action_name(int32_t action) {
+    ++g_core_kb.name_calls;
+    g_core_kb.last_action = action;
+    return g_core_kb.name_result;
+}
+
+const char* fake_core_kb_key_text(int32_t action, int32_t slot) {
+    ++g_core_kb.text_calls;
+    g_core_kb.last_action = action;
+    g_core_kb.last_slot = slot;
+    return g_core_kb.text_result;
+}
+
+uint8_t fake_core_kb_is_bound(int32_t action, int32_t slot) {
+    ++g_core_kb.bound_calls;
+    g_core_kb.last_action = action;
+    g_core_kb.last_slot = slot;
+    return g_core_kb.bool_result;
+}
+
+void fake_core_kb_panel_event(uint32_t kind, uint32_t arg) {
+    g_core_kb.panel_events.emplace_back(kind, arg);
+}
+
+void test_keybind_plugin_routing_199_203() {
+    std::fprintf(stderr, "199-203: negative action ids route to core.keybind.*, non-negative to game\n");
+    g_core_kb = CoreKeybindState{};
+    g_log.clear();
+    g_log_throws = false;
+    g_game_throws = false;
+    g_cap = Capture{};
+    ol::cr::Bindings b;
+    for (const auto& entry : kAll) {
+        if (entry.kind == OL_CR_BIND_FN) b.set_fn(entry.name, entry.fn);
+        else b.set_const(entry.name, 16);
+    }
+    b.set_fn("core.fn.log", as_fn(&fake_log));
+    b.set_fn("core.keybind.assign", as_fn(&fake_core_kb_assign));
+    b.set_fn("core.keybind.clear", as_fn(&fake_core_kb_clear));
+    b.set_fn("core.keybind.action_name", as_fn(&fake_core_kb_action_name));
+    b.set_fn("core.keybind.key_text", as_fn(&fake_core_kb_key_text));
+    b.set_fn("core.keybind.is_bound", as_fn(&fake_core_kb_is_bound));
+
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), b.get());
+
+    auto fn199 = exports.find_by_ordinal<bool(int32_t, int32_t, uint32_t, const char**)>(199);
+    auto fn200 = exports.find_by_ordinal<bool(int32_t, int32_t)>(200);
+    auto fn201 = exports.find_by_ordinal<const char*(int32_t)>(201);
+    auto fn202 = exports.find_by_ordinal<const char*(int32_t, int32_t, bool)>(202);
+    auto fn203 = exports.find_by_ordinal<bool(int32_t, int32_t)>(203);
+
+    g_cap = Capture{};
+    const char* err = nullptr;
+    g_core_kb.err_to_write = "KeyConflict";
+    g_core_kb.bool_result = 1u;
+    CR_CHECK(fn199(-10, 0, 0x41u, &err));
+    CR_CHECK_EQ(g_core_kb.assign_calls, 1);
+    CR_CHECK_EQ(g_core_kb.last_action, -10);
+    CR_CHECK_EQ(g_core_kb.last_slot, 0);
+    CR_CHECK_EQ(g_core_kb.last_key, 0x41u);
+    CR_CHECK(err && std::strcmp(err, "KeyConflict") == 0);
+    CR_CHECK_EQ(g_cap.calls, 0);
+
+    CR_CHECK(fn200(-10, 1));
+    CR_CHECK_EQ(g_core_kb.clear_calls, 1);
+    CR_CHECK_EQ(std::string(fn201(-10)), std::string("PluginAction"));
+    CR_CHECK_EQ(g_core_kb.name_calls, 1);
+    CR_CHECK_EQ(std::string(fn202(-10, 0, true)), std::string("Ctrl+P"));
+    CR_CHECK_EQ(g_core_kb.text_calls, 1);
+    CR_CHECK(fn203(-10, 0));
+    CR_CHECK_EQ(g_core_kb.bound_calls, 1);
+    CR_CHECK_EQ(g_cap.calls, 0);
+
+    /* Null strings from core.keybind.* degrade to empty string. */
+    g_core_kb.name_result = nullptr;
+    g_core_kb.text_result = nullptr;
+    CR_CHECK_EQ(std::string(fn201(-11)), std::string(""));
+    CR_CHECK_EQ(std::string(fn202(-11, 0, false)), std::string(""));
+
+    /* Non-negative action ids continue forwarding to game.fn.keybind_*. */
+    g_bool_result = true;
+    g_text_result = "Vanilla";
+    CR_CHECK(fn199(5, 0, 0x42u, nullptr));
+    CR_CHECK(fn200(5, 0));
+    CR_CHECK_EQ(std::string(fn201(5)), std::string("Vanilla"));
+    CR_CHECK_EQ(std::string(fn202(5, 0, false)), std::string("Vanilla"));
+    CR_CHECK(fn203(5, 0));
+    CR_CHECK_EQ(g_cap.calls, 5);
+    CR_CHECK_EQ(g_core_kb.assign_calls, 1);
+}
+
+struct FakeKbWidget {
+    int32_t rect[4] = {0, 0, 200, 40};
+    void** children = nullptr;
+    int32_t children_count = 0;
+    void* binding_child = nullptr;
+    int32_t set_y_value = -1;
+};
+
+struct FakeKbPanel {
+    void* bindings_list = nullptr;
+    int32_t rebind_action = 0x45;
+};
+
+struct FakeRowInitCall {
+    void* binding;
+    void* panel;
+    int32_t row_index;
+    int32_t action_id;
+};
+
+std::vector<FakeKbWidget*> g_kb_added_rows;
+std::vector<int32_t> g_kb_row_ys;
+std::vector<FakeRowInitCall> g_kb_row_inits;
+FakeKbWidget g_kb_row_pool[8];
+FakeKbWidget g_kb_binding_pool[8];
+size_t g_kb_row_pool_next = 0;
+
+uint32_t fake_kb_enum_actions(void (*visitor)(int32_t, const char*, const char*, void*), void* ud) {
+    if (visitor) {
+        visitor(-1, "CatA", "Action 1", ud);
+        visitor(-2, "CatA", "Action 2", ud);
+        visitor(-3, "CatB", "Action 3", ud);
+    }
+    return 3u;
+}
+
+void* fake_kb_list_add_item(void*) {
+    if (g_kb_row_pool_next >= 8) return nullptr;
+    FakeKbWidget* row = &g_kb_row_pool[g_kb_row_pool_next];
+    row->rect[0] = 0;
+    row->rect[1] = 0;
+    row->rect[2] = 200;
+    row->rect[3] = 40;
+    row->binding_child = &g_kb_binding_pool[g_kb_row_pool_next];
+    ++g_kb_row_pool_next;
+    g_kb_added_rows.push_back(row);
+    return row;
+}
+
+void fake_kb_widget_set_y(void* widget, int32_t y) {
+    static_cast<FakeKbWidget*>(widget)->set_y_value = y;
+    g_kb_row_ys.push_back(y);
+}
+
+void* fake_kb_widget_find_child(void* widget, const char* name) {
+    if (!widget || !name) return nullptr;
+    if (std::strcmp(name, "Binding") == 0) {
+        return static_cast<FakeKbWidget*>(widget)->binding_child;
+    }
+    return nullptr;
+}
+
+void fake_kb_row_init(void* binding, void* panel, int32_t row_index, int32_t action_id) {
+    g_kb_row_inits.push_back(FakeRowInitCall{binding, panel, row_index, action_id});
+}
+
+void test_keybind_panel_build_list_197_plugins() {
+    std::fprintf(stderr, "197: appends plugin rows with 1-row category gaps\n");
+    g_cap = Capture{};
+    g_kb_added_rows.clear();
+    g_kb_row_ys.clear();
+    g_kb_row_inits.clear();
+    g_kb_row_pool_next = 0;
+
+    FakeKbWidget existing0;
+    existing0.rect[1] = 0;
+    existing0.rect[3] = 40;
+    FakeKbWidget existing1;
+    existing1.rect[1] = 40;
+    existing1.rect[3] = 40;
+    void* existing_children[2] = {&existing0, &existing1};
+
+    FakeKbWidget bindings_list;
+    bindings_list.children = existing_children;
+    bindings_list.children_count = 2;
+
+    FakeKbPanel panel;
+    panel.bindings_list = &bindings_list;
+
+    ol::cr::Bindings b;
+    for (const auto& entry : kAll) {
+        if (entry.kind == OL_CR_BIND_FN) b.set_fn(entry.name, entry.fn);
+        else b.set_const(entry.name, 16);
+    }
+    b.set_fn("core.fn.log", as_fn(&fake_log));
+    b.set_fn("core.keybind.enum_actions", as_fn(&fake_kb_enum_actions));
+    b.set_fn("game.fn.keybind_list_add_item", as_fn(&fake_kb_list_add_item));
+    b.set_fn("game.fn.widget_set_y", as_fn(&fake_kb_widget_set_y));
+    b.set_fn("game.fn.keybind_row_init", as_fn(&fake_kb_row_init));
+    b.set_fn("game.fn.widget_find_child", as_fn(&fake_kb_widget_find_child));
+    b.set_field("game.field.widget.rect", static_cast<intptr_t>(offsetof(FakeKbWidget, rect)));
+    b.set_field("game.field.widget.children", static_cast<intptr_t>(offsetof(FakeKbWidget, children)));
+    b.set_field("game.field.widget.children_count", static_cast<intptr_t>(offsetof(FakeKbWidget, children_count)));
+    b.set_field("game.field.keybind_panel.bindings_list", static_cast<intptr_t>(offsetof(FakeKbPanel, bindings_list)));
+
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), b.get());
+
+    auto fn197 = exports.find_by_ordinal<void(void*)>(197);
+    CR_CHECK(fn197 != nullptr);
+    fn197(&panel);
+
+    CR_CHECK_EQ(g_cap.calls, 1);
+    CR_CHECK_EQ(g_kb_added_rows.size(), size_t{3});
+    CR_CHECK_EQ(g_kb_row_ys.size(), size_t{3});
+    CR_CHECK_EQ(g_kb_row_ys[0], 120);
+    CR_CHECK_EQ(g_kb_row_ys[1], 160);
+    CR_CHECK_EQ(g_kb_row_ys[2], 240);
+    CR_CHECK_EQ(g_kb_row_inits.size(), size_t{3});
+    CR_CHECK_EQ(g_kb_row_inits[0].row_index, 2);
+    CR_CHECK_EQ(g_kb_row_inits[0].action_id, -1);
+    CR_CHECK(g_kb_row_inits[0].panel == &panel);
+    CR_CHECK_EQ(g_kb_row_inits[1].row_index, 3);
+    CR_CHECK_EQ(g_kb_row_inits[1].action_id, -2);
+    CR_CHECK_EQ(g_kb_row_inits[2].row_index, 4);
+    CR_CHECK_EQ(g_kb_row_inits[2].action_id, -3);
+}
+
+struct FakeUiMsg {
+    char target[64] = {};
+    char command[64] = {};
+};
+
+void test_keybind_panel_message_198_events() {
+    std::fprintf(stderr, "198: forwards capture state and reset/custom defaults to core.keybind.panel_event\n");
+    g_cap = Capture{};
+    g_core_kb = CoreKeybindState{};
+
+    ol::cr::Bindings b;
+    for (const auto& entry : kAll) {
+        if (entry.kind == OL_CR_BIND_FN) b.set_fn(entry.name, entry.fn);
+        else b.set_const(entry.name, 16);
+    }
+    b.set_fn("core.fn.log", as_fn(&fake_log));
+    b.set_fn("core.keybind.panel_event", as_fn(&fake_core_kb_panel_event));
+    b.set_field("game.field.keybind_panel.rebind_action", static_cast<intptr_t>(offsetof(FakeKbPanel, rebind_action)));
+    b.set_const("game.const.keybind_action_none", 0x45);
+    b.set_field("game.field.ui_message.target", static_cast<intptr_t>(offsetof(FakeUiMsg, target)));
+    b.set_field("game.field.ui_message.command", static_cast<intptr_t>(offsetof(FakeUiMsg, command)));
+    b.set_const("game.const.ui_message_name_size", 64);
+
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), b.get());
+
+    auto fn198 = exports.find_by_ordinal<void(void*, const void*)>(198);
+    CR_CHECK(fn198 != nullptr);
+
+    FakeKbPanel panel;
+    panel.rebind_action = -1;
+    FakeUiMsg msg{};
+    std::strcpy(msg.target, "KeyBindingPanelMessage");
+    std::strcpy(msg.command, "ResetToClassicDefaults");
+    fn198(&panel, &msg);
+    CR_CHECK_EQ(g_core_kb.panel_events.size(), size_t{2});
+    CR_CHECK_EQ(g_core_kb.panel_events[0].first, 1u);
+    CR_CHECK_EQ(g_core_kb.panel_events[1].first, 0u);
+    CR_CHECK_EQ(g_core_kb.panel_events[1].second, 1u);
+
+    g_core_kb.panel_events.clear();
+    panel.rebind_action = 0x45;
+    std::strcpy(msg.command, "ResetToCustomDefaults");
+    fn198(&panel, &msg);
+    CR_CHECK_EQ(g_core_kb.panel_events.size(), size_t{2});
+    CR_CHECK_EQ(g_core_kb.panel_events[0].first, 3u);
+    CR_CHECK_EQ(g_core_kb.panel_events[1].first, 0u);
+    CR_CHECK_EQ(g_core_kb.panel_events[1].second, 0u);
+
+    g_core_kb.panel_events.clear();
+    std::strcpy(msg.command, "SaveCustomDefaultsConfirm");
+    fn198(&panel, &msg);
+    CR_CHECK_EQ(g_core_kb.panel_events.size(), size_t{2});
+    CR_CHECK_EQ(g_core_kb.panel_events[0].first, 2u);
+    CR_CHECK_EQ(g_core_kb.panel_events[1].first, 0u);
+
+    g_core_kb.panel_events.clear();
+    std::strcpy(msg.command, "DeleteCustomDefaultsConfirm");
+    fn198(&panel, &msg);
+    CR_CHECK_EQ(g_core_kb.panel_events.size(), size_t{2});
+    CR_CHECK_EQ(g_core_kb.panel_events[0].first, 4u);
+    CR_CHECK_EQ(g_core_kb.panel_events[1].first, 0u);
+
+    g_core_kb.panel_events.clear();
+    std::strcpy(msg.target, "OtherPanelMessage");
+    std::strcpy(msg.command, "ResetToClassicDefaults");
+    fn198(&panel, &msg);
+    CR_CHECK_EQ(g_core_kb.panel_events.size(), size_t{1});
+    CR_CHECK_EQ(g_core_kb.panel_events[0].first, 0u);
 }
 
 /* ── TCP/IP hosting ──────────────────────────────────────────────────── */
@@ -701,6 +1029,9 @@ int main() {
     test_keybind_assign_199();
     test_keybind_clear_and_is_bound();
     test_keybind_text();
+    test_keybind_plugin_routing_199_203();
+    test_keybind_panel_build_list_197_plugins();
+    test_keybind_panel_message_198_events();
     test_listener_205();
     test_listener_null_manager_205();
     test_join_206();

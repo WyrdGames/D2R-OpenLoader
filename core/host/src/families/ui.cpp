@@ -94,6 +94,11 @@ public:
 		return provider_.PlayerPageOpenWithStockInventory();
 	}
 
+	bool onPanelVisitChildLayouts(uint32_t stockPanel, bool controllerLayout, ol_panel_child_layout_visitor_fn visitor,
+	                              void* visitorUserData) noexcept override {
+		return provider_.VisitActiveChildLayouts(stockPanel, controllerLayout, visitor, visitorUserData);
+	}
+
 private:
 	frontend::PanelProvider& provider_;
 	UiMessageReader&         reader_;

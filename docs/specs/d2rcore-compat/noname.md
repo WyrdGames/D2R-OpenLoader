@@ -761,28 +761,29 @@ Calls `game.fn.key_up(message)` and returns its result unchanged.
 
 ### 7.5 Key-binding panel and actions (ordinals 198–201)
 
-Options → Controls reaches these. Every call is forwarded to the game with every argument unchanged, whatever the
-action id: OpenLoader has no mod key bindings, and a no-op would hand the game a bad string pointer.
+Options → Controls reaches these. Non-negative action ids are forwarded to the game with every argument unchanged.
+Negative action ids belong to plugin keybindings when the corresponding optional `core.keybind.*` callback is bound
+(falling back to the game routine when unbound).
 
 | Ordinal | Prototype | Forwards to | Result |
 |-|-|-|-|
-| 198 | `void (Panel* p, const Message* msg)` | `game.fn.keybind_panel_on_message` | none |
-| 199 | `bool (int32_t action, int32_t slot, uint32_t key, const char** err_out)` | `game.fn.keybind_assign(action, slot, key)` | the game's bool; `*err_out` is never written |
-| 200 | `bool (int32_t action, int32_t slot)` | `game.fn.keybind_clear` | the game's bool (whether the slot had a key) |
-| 201 | `const char* (int32_t action)` | `game.fn.keybind_action_name` | the game's string |
+| 198 | `void (Panel* p, const Message* msg)` | `game.fn.keybind_panel_on_message`; then notifies `core.keybind.panel_event` (when bound) of capture state (`rebind_action != keybind_action_none`) and `KeyBindingPanelMessage` reset/custom-defaults commands (`ResetToClassicDefaults`, `ResetToResurrectedDefaults`, `ResetToCustomDefaults`, `SaveCustomDefaults`, `SaveCustomDefaultsConfirm`, `DeleteCustomDefaultsConfirm`) | none |
+| 199 | `bool (int32_t action, int32_t slot, uint32_t key, const char** err_out)` | `core.keybind.assign(action, slot, key, err_out)` when `action < 0` and bound; else `game.fn.keybind_assign(action, slot, key)` | bool; `*err_out` is only written by `core.keybind.assign` |
+| 200 | `bool (int32_t action, int32_t slot)` | `core.keybind.clear(action, slot)` when `action < 0` and bound; else `game.fn.keybind_clear` | bool (whether the slot had a key) |
+| 201 | `const char* (int32_t action)` | `core.keybind.action_name(action)` when `action < 0` and bound (null degrades to `""`); else `game.fn.keybind_action_name` | action display name string |
 
-All four are **required bindings** (§16.1). If one is unbound at call time anyway, the export logs
+All four `game.fn.*` bindings are **required bindings** (§16.1). If one is unbound at call time anyway, the export logs
 `<Export>: <binding> is unbound` at ERROR and returns false, or for 201 an empty string, without calling the game.
 
 ### 7.6 Key text and bound query (ordinals 202, 203)
 
 | Ordinal | Prototype | Forwards to | Result |
 |-|-|-|-|
-| 202 | `const char* (int32_t action, int32_t slot, bool flag)` | `game.fn.keybind_key_text` (all three arguments) | the game's string |
-| 203 | `bool (int32_t action, int32_t slot)` | `game.fn.keybind_is_bound` (slots 0–5; 2–5 are controller slots) | the game's bool |
+| 202 | `const char* (int32_t action, int32_t slot, bool flag)` | `core.keybind.key_text(action, slot)` when `action < 0` and bound (null degrades to `""`); else `game.fn.keybind_key_text` (all three arguments) | key text string |
+| 203 | `bool (int32_t action, int32_t slot)` | `core.keybind.is_bound(action, slot)` when `action < 0` and bound; else `game.fn.keybind_is_bound` (slots 0–5; 2–5 are controller slots) | bool |
 
-Both are required bindings. Unbound at call time, 202 returns a valid empty string and 203 returns false, after the
-same ERROR line.
+Both `game.fn.*` bindings are required bindings. Unbound at call time, 202 returns a valid empty string and 203 returns
+false, after the same ERROR line.
 
 ## 8. UI exports (ordinals 102, 103, 105, 106, 112–115, 186–190, 197, 209, 211–213, 1068)
 
@@ -797,8 +798,8 @@ Each passes its four arguments to its game slot and returns the slot's bool (fal
 | Ordinal | What it loads |
 |-|-|
 | 102 | Game panels; hook that delegates to `game.slot.load_panel` after adding D2RLoader panels. |
-| 103 | Controller layouts; hook that delegates to `game.slot.load_controller_layout`. |
-| 105 | UI layout builder; calls `game.slot.build_layout` then inserts plugin child layouts. |
+| 103 | Controller and plugin layouts; serves plugin-published resources via ordinal 105 (so overridden stock layouts also receive child injection) and otherwise delegates to `game.slot.load_controller_layout`. |
+| 105 | UI layout builder; when `svc.panel.visit_child_layouts` and `core.fn.read_plugin_resource` are bound and the normalized layout path matches one of the four `PlayerInventory` stock layouts (KB/M or controller, original or expansion), reads each registered child layout (controller prefers `controller/<child>hd.json` with fallback to `<child>hd.json`), skips missing/malformed entries with a WARN log, splices valid child objects into the parent JSON using a comment- and trailing-comma-tolerant bracket scanner, and passes the patched buffer to `game.slot.build_layout`. |
 
 ### 8.2 Title-screen labels (ordinals 112–115)
 
@@ -835,7 +836,12 @@ elements are not added. 1068 is reached from inside the original that 189 forwar
 void keybind_panel_build_list(Panel* p)
 ```
 
-Forwards to `game.fn.keybind_panel_build_list(p)`, which builds the panel's binding rows. Required binding (§16.1).
+Forwards to `game.fn.keybind_panel_build_list(p)` (required binding, §16.1) to build the vanilla binding rows. When
+`core.keybind.enum_actions` and the optional UI widget bindings (`game.fn.keybind_list_add_item`,
+`game.fn.widget_set_y`, `game.fn.keybind_row_init`, `game.fn.widget_find_child`, `game.field.widget.rect`, plus
+optional `game.field.keybind_panel.bindings_list`, `game.field.widget.children`, `game.field.widget.children_count`)
+are bound, enumerates plugin actions and appends one row per action to `BindingsList` with a one-row gap after vanilla
+rows and between plugin categories, initializing each row's `"Binding"` child via `keybind_row_init`.
 
 ### 8.5 Show Items pressed (ordinal 209)
 

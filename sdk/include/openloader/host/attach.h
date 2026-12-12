@@ -379,6 +379,67 @@ typedef bool (OL_CALL *ol_shared_event_run_item_tooltip_listeners_cb)(
     ol_item_tooltip_contribution_visitor_fn visitor,
     void* userData) OL_NOEXCEPT_TYPE;
 
+typedef void (OL_CALL *ol_panel_child_layout_visitor_fn)(
+    const char* fullName,
+    void* userData);
+
+typedef uint8_t (OL_CALL *ol_panel_visit_child_layouts_cb)(
+    void* userData,
+    uint32_t stockPanel,
+    uint8_t controllerLayout,
+    ol_panel_child_layout_visitor_fn visitor,
+    void* visitorUserData) OL_NOEXCEPT_TYPE;
+
+typedef void (OL_CALL *ol_keybind_action_visitor_fn)(
+    int32_t actionId,
+    const char* category,
+    const char* displayName,
+    void* userData);
+
+typedef uint32_t (OL_CALL *ol_keybind_enum_actions_cb)(
+    void* userData,
+    ol_keybind_action_visitor_fn visitor,
+    void* visitorUserData) OL_NOEXCEPT_TYPE;
+
+typedef uint8_t (OL_CALL *ol_keybind_assign_cb)(
+    void* userData,
+    int32_t actionId,
+    int32_t slot,
+    uint32_t encodedKey,
+    const char** errOut) OL_NOEXCEPT_TYPE;
+
+typedef uint8_t (OL_CALL *ol_keybind_clear_cb)(
+    void* userData,
+    int32_t actionId,
+    int32_t slot) OL_NOEXCEPT_TYPE;
+
+typedef const char* (OL_CALL *ol_keybind_action_name_cb)(
+    void* userData,
+    int32_t actionId) OL_NOEXCEPT_TYPE;
+
+typedef const char* (OL_CALL *ol_keybind_key_text_cb)(
+    void* userData,
+    int32_t actionId,
+    int32_t slot) OL_NOEXCEPT_TYPE;
+
+typedef uint8_t (OL_CALL *ol_keybind_is_bound_cb)(
+    void* userData,
+    int32_t actionId,
+    int32_t slot) OL_NOEXCEPT_TYPE;
+
+typedef enum ol_keybind_panel_event_kind {
+    OL_KEYBIND_PANEL_EVENT_CAPTURE_STATE = 0,
+    OL_KEYBIND_PANEL_EVENT_RESET_DEFAULTS = 1,
+    OL_KEYBIND_PANEL_EVENT_SAVE_CUSTOM_DEFAULTS = 2,
+    OL_KEYBIND_PANEL_EVENT_RESTORE_CUSTOM_DEFAULTS = 3,
+    OL_KEYBIND_PANEL_EVENT_DELETE_CUSTOM_DEFAULTS = 4,
+} ol_keybind_panel_event_kind;
+
+typedef void (OL_CALL *ol_keybind_panel_event_cb)(
+    void* userData,
+    uint32_t eventKind,
+    uint32_t arg) OL_NOEXCEPT_TYPE;
+
 /* The host sets structSize to the size of its buffer (>= V1 size) before the
  * call. On OL_OK the core zero-fills and fills the fields it knows that fit,
  * and sets structSize to the number of bytes it wrote; on any error every
@@ -421,6 +482,14 @@ typedef struct ol_core_callbacks {
     ol_panel_grid_accepts_page_cb onPanelGridAcceptsPage;
     ol_panel_player_page_open_with_stock_inventory_cb onPanelPlayerPageOpenWithStockInventory;
     ol_shared_event_run_item_tooltip_listeners_cb onSharedEventRunItemTooltipListeners;
+    ol_panel_visit_child_layouts_cb onPanelVisitChildLayouts;
+    ol_keybind_enum_actions_cb onKeybindEnumActions;
+    ol_keybind_assign_cb onKeybindAssign;
+    ol_keybind_clear_cb onKeybindClear;
+    ol_keybind_action_name_cb onKeybindActionName;
+    ol_keybind_key_text_cb onKeybindKeyText;
+    ol_keybind_is_bound_cb onKeybindIsBound;
+    ol_keybind_panel_event_cb onKeybindPanelEvent;
 } ol_core_callbacks;
 
 /* ---- v1 sizes and the growth rule ---------------------------------------- */

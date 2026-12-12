@@ -153,6 +153,14 @@ void structSizeGrowth() {
     core.onSavedPageLoadEnd = [](void*, int32_t) noexcept -> int32_t { return 0; };
     core.onNativePageGridDimensions = [](uint32_t*, uint32_t*) noexcept -> int32_t { return 0; };
     core.readPluginResource = [](const char*, void*, size_t, size_t*) noexcept -> int32_t { return OL_OK; };
+    core.onPanelVisitChildLayouts = [](void*, uint32_t, uint8_t, ol_panel_child_layout_visitor_fn, void*) noexcept -> uint8_t { return 0u; };
+    core.onKeybindEnumActions = [](void*, ol_keybind_action_visitor_fn, void*) noexcept -> uint32_t { return 0u; };
+    core.onKeybindAssign = [](void*, int32_t, int32_t, uint32_t, const char**) noexcept -> uint8_t { return 0u; };
+    core.onKeybindClear = [](void*, int32_t, int32_t) noexcept -> uint8_t { return 0u; };
+    core.onKeybindActionName = [](void*, int32_t) noexcept -> const char* { return nullptr; };
+    core.onKeybindKeyText = [](void*, int32_t, int32_t) noexcept -> const char* { return nullptr; };
+    core.onKeybindIsBound = [](void*, int32_t, int32_t) noexcept -> uint8_t { return 0u; };
+    core.onKeybindPanelEvent = [](void*, uint32_t, uint32_t) noexcept {};
     writeCallbacks(grownCallbacks.v1, core);
     CHECK(grownCallbacks.v1.structSize == sizeof(ol_core_callbacks));
     CHECK(grownCallbacks.v1.onShutdown == core.onShutdown);
@@ -161,6 +169,14 @@ void structSizeGrowth() {
     CHECK(grownCallbacks.v1.onSavedPageLoadEnd == core.onSavedPageLoadEnd);
     CHECK(grownCallbacks.v1.onNativePageGridDimensions == core.onNativePageGridDimensions);
     CHECK(grownCallbacks.v1.readPluginResource == core.readPluginResource);
+    CHECK(grownCallbacks.v1.onPanelVisitChildLayouts == core.onPanelVisitChildLayouts);
+    CHECK(grownCallbacks.v1.onKeybindEnumActions == core.onKeybindEnumActions);
+    CHECK(grownCallbacks.v1.onKeybindAssign == core.onKeybindAssign);
+    CHECK(grownCallbacks.v1.onKeybindClear == core.onKeybindClear);
+    CHECK(grownCallbacks.v1.onKeybindActionName == core.onKeybindActionName);
+    CHECK(grownCallbacks.v1.onKeybindKeyText == core.onKeybindKeyText);
+    CHECK(grownCallbacks.v1.onKeybindIsBound == core.onKeybindIsBound);
+    CHECK(grownCallbacks.v1.onKeybindPanelEvent == core.onKeybindPanelEvent);
     CHECK(grownCallbacks.futureCallback == &grownCallbacks);
 
     // readPluginResource is omitted cleanly when structSize stops before it.
@@ -183,10 +199,13 @@ void structSizeGrowth() {
     dirty.onSavedPageLoadEnd = core.onSavedPageLoadEnd;
     dirty.onNativePageGridDimensions = core.onNativePageGridDimensions;
     dirty.readPluginResource = core.readPluginResource;
+    dirty.onPanelVisitChildLayouts = core.onPanelVisitChildLayouts;
+    dirty.onKeybindPanelEvent = core.onKeybindPanelEvent;
     clearCallbacks(&dirty);
     CHECK(dirty.onFrame == nullptr && dirty.onSavedPageLoadBegin == nullptr && dirty.onSavedPagePlace == nullptr &&
           dirty.onSavedPageLoadEnd == nullptr && dirty.onNativePageGridDimensions == nullptr &&
-          dirty.readPluginResource == nullptr && dirty.structSize == sizeof(ol_core_callbacks));
+          dirty.readPluginResource == nullptr && dirty.onPanelVisitChildLayouts == nullptr &&
+          dirty.onKeybindPanelEvent == nullptr && dirty.structSize == sizeof(ol_core_callbacks));
     ol_core_callbacks dirtyV1{};
     dirtyV1.structSize = OL_CORE_CALLBACKS_V1_SIZE;
     dirtyV1.onFrame = [](uint64_t) noexcept {};
@@ -213,6 +232,14 @@ void noExceptionsAcrossAbi() {
     static_assert(std::is_nothrow_invocable_v<ol_saved_page_load_end_cb, void*, int32_t>);
     static_assert(std::is_nothrow_invocable_v<ol_native_page_grid_dimensions_cb, uint32_t*, uint32_t*>);
     static_assert(std::is_nothrow_invocable_v<ol_read_plugin_resource_cb, const char*, void*, size_t, size_t*>);
+    static_assert(std::is_nothrow_invocable_v<ol_panel_visit_child_layouts_cb, void*, uint32_t, uint8_t, ol_panel_child_layout_visitor_fn, void*>);
+    static_assert(std::is_nothrow_invocable_v<ol_keybind_enum_actions_cb, void*, ol_keybind_action_visitor_fn, void*>);
+    static_assert(std::is_nothrow_invocable_v<ol_keybind_assign_cb, void*, int32_t, int32_t, uint32_t, const char**>);
+    static_assert(std::is_nothrow_invocable_v<ol_keybind_clear_cb, void*, int32_t, int32_t>);
+    static_assert(std::is_nothrow_invocable_v<ol_keybind_action_name_cb, void*, int32_t>);
+    static_assert(std::is_nothrow_invocable_v<ol_keybind_key_text_cb, void*, int32_t, int32_t>);
+    static_assert(std::is_nothrow_invocable_v<ol_keybind_is_bound_cb, void*, int32_t, int32_t>);
+    static_assert(std::is_nothrow_invocable_v<ol_keybind_panel_event_cb, void*, uint32_t, uint32_t>);
     static_assert(std::is_nothrow_invocable_v<ol_task_fn, void*>);
     static_assert(std::is_nothrow_invocable_v<ol_host_attach_fn, const ol_host_attach_info*,
                                               const ol_host_services*, ol_core_callbacks*>);
