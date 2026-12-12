@@ -10,6 +10,7 @@
 #include <ctime>
 #include <fstream>
 #include <limits>
+#include <mutex>
 #include <set>
 #include <sstream>
 #include <string>
@@ -49,8 +50,8 @@ constexpr size_t   kStashKindOffset  = 0x14;
 constexpr size_t   kMaxTargetNameLen = 128;
 constexpr int64_t  kManifestSchema   = 1;
 
-constexpr std::array<std::string_view, 7> kCharacterCompanionExts = {
-	".key", ".map", ".ma0", ".ma1", ".ma2", ".ma3", ".ctl",
+constexpr std::array<std::string_view, 8> kCharacterCompanionExts = {
+	".key", ".map", ".ma0", ".ma1", ".ma2", ".ma3", ".ctl", ".d2rl",
 };
 
 uint16_t ReadLe16(const uint8_t* p) noexcept {
@@ -275,6 +276,22 @@ bool WriteFileAtomic(const std::filesystem::path& path, const uint8_t* data, siz
 	}
 #endif
 	return true;
+}
+
+std::mutex               gRestoreWriteHookMutex;
+detail::RestoreWriteHook gRestoreWriteHook;
+
+bool WriteRestoreFile(const std::filesystem::path& path, const uint8_t* data, size_t size, bool isRollback,
+                      std::string& error) {
+	detail::RestoreWriteHook hook;
+	{
+		std::lock_guard<std::mutex> lock(gRestoreWriteHookMutex);
+		hook = gRestoreWriteHook;
+	}
+	if (hook) {
+		return hook(path, data, size, isRollback, error);
+	}
+	return WriteFileAtomic(path, data, size, error);
 }
 
 std::string EscapeTomlString(std::string_view input) {
@@ -1095,10 +1112,64 @@ BackupStatus BackupManager::RestoreSnapshot(BackupTargetKind kind, std::string_v
 	if (IsSymlink(primaryPath)) {
 		return {BackupError::IntegrityFailed, "Live save file must not be a symlink: " + primaryName};
 	}
+
+	struct PriorFileState {
+		std::filesystem::path path;
+		std::string           filename;
+		bool                  existed = false;
+		std::vector<uint8_t>  bytes;
+	};
+
+	const std::string           staleD2rlName      = std::string(targetName) + ".d2rl";
+	const std::string           staleD2rlNameLower = AsciiLower(staleD2rlName);
+	bool                        snapshotHasD2rl    = false;
+	std::vector<PriorFileState> priorStates;
+	priorStates.reserve(restorePayloads.size());
 	for (const auto& [filename, bytes] : restorePayloads) {
 		(void)bytes;
-		if (IsSymlink(saveDir_ / PathFromUtf8(filename))) {
+		if (AsciiLower(filename) == staleD2rlNameLower) {
+			snapshotHasD2rl = true;
+		}
+		const std::filesystem::path        destPath = saveDir_ / PathFromUtf8(filename);
+		std::error_code                    stEc;
+		const std::filesystem::file_status st = std::filesystem::symlink_status(destPath, stEc);
+		if (stEc && st.type() != std::filesystem::file_type::not_found) {
+			return {BackupError::IoError, "Failed to inspect live save destination " + filename + ": " + stEc.message()};
+		}
+		if (std::filesystem::is_symlink(st)) {
 			return {BackupError::IntegrityFailed, "Live save destination must not be a symlink: " + filename};
+		}
+
+		PriorFileState prior;
+		prior.path     = destPath;
+		prior.filename = filename;
+		if (std::filesystem::is_regular_file(st)) {
+			prior.existed = true;
+			std::string readErr;
+			if (!ReadFileBytes(destPath, prior.bytes, readErr)) {
+				return {BackupError::IoError, "Failed to capture prior state for " + filename + ": " + readErr};
+			}
+		} else if (std::filesystem::exists(st)) {
+			return {BackupError::IoError, "Live save destination is not a regular file: " + filename};
+		}
+		priorStates.push_back(std::move(prior));
+	}
+
+	const std::filesystem::path staleD2rlPath = saveDir_ / PathFromUtf8(staleD2rlName);
+	bool                        hasStaleD2rl  = false;
+	if (kind == BackupTargetKind::Character && !snapshotHasD2rl) {
+		std::error_code                    stEc;
+		const std::filesystem::file_status st = std::filesystem::symlink_status(staleD2rlPath, stEc);
+		if (stEc && st.type() != std::filesystem::file_type::not_found) {
+			return {BackupError::IoError, "Failed to inspect live save destination " + staleD2rlName + ": " + stEc.message()};
+		}
+		if (std::filesystem::is_symlink(st)) {
+			return {BackupError::IntegrityFailed, "Live save destination must not be a symlink: " + staleD2rlName};
+		}
+		if (std::filesystem::is_regular_file(st)) {
+			hasStaleD2rl = true;
+		} else if (std::filesystem::exists(st)) {
+			return {BackupError::IoError, "Live save destination is not a regular file: " + staleD2rlName};
 		}
 	}
 
@@ -1114,10 +1185,57 @@ BackupStatus BackupManager::RestoreSnapshot(BackupTargetKind kind, std::string_v
 		return {BackupError::IoError, "Failed to ensure save directory exists: " + ec.message()};
 	}
 
-	for (const auto& [filename, bytes] : restorePayloads) {
+	auto rollbackApplied = [&](size_t appliedCount, std::string_view failureDetail) -> BackupStatus {
+		std::vector<std::string> rollbackErrors;
+		for (size_t r = appliedCount; r > 0; --r) {
+			const PriorFileState& prior = priorStates[r - 1];
+			if (prior.existed) {
+				std::string rbErr;
+				if (!WriteRestoreFile(prior.path, prior.bytes.data(), prior.bytes.size(), true, rbErr)) {
+					rollbackErrors.push_back(prior.filename + ": " + rbErr);
+				}
+			} else {
+				std::error_code rmEc;
+				std::filesystem::remove(prior.path, rmEc);
+				if (rmEc) {
+					rollbackErrors.push_back(prior.filename + ": " + rmEc.message());
+				}
+			}
+		}
+
+		std::ostringstream msg;
+		msg << failureDetail;
+		if (rollbackErrors.empty()) {
+			msg << " (rolled back " << appliedCount << " written file(s))";
+		} else {
+			msg << " (rollback failed for " << rollbackErrors.size() << " of " << appliedCount << " file(s): ";
+			for (size_t e = 0; e < rollbackErrors.size(); ++e) {
+				if (e > 0) {
+					msg << "; ";
+				}
+				msg << rollbackErrors[e];
+			}
+			msg << ")";
+		}
+		return {BackupError::IoError, msg.str()};
+	};
+
+	size_t appliedCount = 0;
+	for (size_t i = 0; i < restorePayloads.size(); ++i) {
+		const auto& [filename, bytes] = restorePayloads[i];
 		std::string writeErr;
-		if (!WriteFileAtomic(saveDir_ / PathFromUtf8(filename), bytes.data(), bytes.size(), writeErr)) {
-			return {BackupError::IoError, writeErr};
+		if (WriteRestoreFile(priorStates[i].path, bytes.data(), bytes.size(), false, writeErr)) {
+			++appliedCount;
+			continue;
+		}
+		return rollbackApplied(appliedCount, "Failed to restore " + filename + ": " + writeErr);
+	}
+
+	if (hasStaleD2rl) {
+		std::error_code rmEc;
+		std::filesystem::remove(staleD2rlPath, rmEc);
+		if (rmEc) {
+			return rollbackApplied(appliedCount, "Failed to remove stale " + staleD2rlName + ": " + rmEc.message());
 		}
 	}
 
@@ -1209,6 +1327,15 @@ std::vector<BackupProfile> BackupManager::DiscoverProfiles(const std::filesystem
 	}
 
 	return profiles;
+}
+
+namespace detail {
+
+void SetRestoreWriteHookForTesting(RestoreWriteHook hook) {
+	std::lock_guard<std::mutex> lock(gRestoreWriteHookMutex);
+	gRestoreWriteHook = std::move(hook);
+}
+
 }
 
 }

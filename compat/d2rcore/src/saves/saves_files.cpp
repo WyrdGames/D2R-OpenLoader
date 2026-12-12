@@ -7,6 +7,7 @@
 
 #include "saves_internal.hpp"
 
+#include <filesystem>
 #include <initializer_list>
 #include <iterator>
 #include <mutex>
@@ -130,12 +131,69 @@ std::string character_key(const char* path) {
     return s;
 }
 
-std::string handle_path(void* holder) {
+std::filesystem::path u8_path(const std::string& s) {
+    return std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(s.data()), s.size()));
+}
+
+std::string resolve_handle_path(void* holder) {
     char buf[1024] = {};
     if (!holder || !g().handle_path || !g().handle_path(holder, buf, sizeof(buf)) || !buf[0])
-        return "<unavailable>";
+        return {};
     buf[sizeof(buf) - 1] = '\0';
     return buf;
+}
+
+std::string handle_path(void* holder) {
+    std::string p = resolve_handle_path(holder);
+    return p.empty() ? "<unavailable>" : p;
+}
+
+bool is_plain_character_name(const std::string& name) {
+    if (name.empty() || name == "." || name == "..") return false;
+    return name.find("..") == std::string::npos && name.find_first_of("/\\:") == std::string::npos;
+}
+
+std::string resolve_d2s_write_path(void* holder, const uint8_t* data, uint32_t requested,
+                                   const std::string& character) {
+    if (std::string p = resolve_handle_path(holder); !p.empty()) return p;
+    if (!g().active_save_directory || !data || requested < 8 || rd32(data) != kSaveSignature ||
+        !is_plain_character_name(character))
+        return {};
+    const char* dir = g().active_save_directory();
+    if (!dir || !dir[0]) return {};
+    try {
+        std::u8string u8 = (u8_path(dir) / u8_path(character + ".d2s")).u8string();
+        return std::string(reinterpret_cast<const char*>(u8.data()), u8.size());
+    } catch (...) {
+        return {};
+    }
+}
+
+void remove_stale_d2rl(const std::string& d2sPath, bool onDelete) {
+    if (!ends_with_d2s(d2sPath.c_str())) return;
+    std::string sidecar = d2sPath.substr(0, d2sPath.size() - 4) + ".d2rl";
+    try {
+        std::filesystem::path p = u8_path(sidecar);
+        std::error_code ec;
+        std::filesystem::file_status st = std::filesystem::symlink_status(p, ec);
+        if (ec || !std::filesystem::is_regular_file(st)) return;
+        std::error_code rmEc;
+        bool removed = std::filesystem::remove(p, rmEc);
+        if (rmEc) {
+            log_line(kWarn, "Failed to remove stale .d2rl sidecar \"%s\": %s",
+                     sidecar.c_str(), rmEc.message().c_str());
+        } else if (removed) {
+            if (onDelete) {
+                log_line(kInfo, "Removed .d2rl sidecar \"%s\" after character save delete.",
+                         sidecar.c_str());
+            } else {
+                log_line(kInfo, "Removed stale .d2rl sidecar \"%s\" after .d2s rewrite so plugins do not see a mismatched pair.",
+                         sidecar.c_str());
+            }
+        }
+    } catch (...) {
+        log_line(kWarn, "Failed to remove stale .d2rl sidecar \"%s\".", sidecar.c_str());
+    }
 }
 
 /* The last 1061 call on this thread, so a failed 1062 can log the same fields. */
@@ -269,6 +327,7 @@ static int32_t DeleteCharacterSaveFile(const char* path) {
                                                  "game.fn.DeleteCharacterSaveFile.original");
     if (!orig) return static_cast<int32_t>(kNoOriginalError);
     orig(path);
+    if (path && path[0]) remove_stale_d2rl(path, true);
     return 0;
 }
 
@@ -497,7 +556,13 @@ static int32_t WriteD2sFileWithEnvironment(void* holder, const uint8_t* data, ui
     last.character = data ? d2s_name(data, requested) : std::string();
     last.requested = requested;
     last.written = written ? *written : 0;
-    if (r == 0 && written && *written == requested) return r;
+    bool ok = r == 0 && written && *written == requested;
+    if (holder) {
+        std::string path = ok ? resolve_d2s_write_path(holder, data, requested, last.character)
+                              : std::string();
+        note_d2s_write(holder, path, ok);
+    }
+    if (ok) return r;
 
     unsigned long err = static_cast<unsigned long>(static_cast<uint32_t>(r));
     std::string reason = r != 0   ? "Windows error " + std::to_string(err) + "."
@@ -514,8 +579,14 @@ static int32_t CloseD2sFileWithEnvironment(void* holder) {
     LastWrite last;
     if (last_write().holder == holder) last = std::move(last_write());
     last_write() = LastWrite{};
+    PendingD2sWrite pending;
+    bool tracked = holder && take_d2s_write(holder, &pending);
+    if (tracked && pending.succeeded && !pending.failed && pending.path.empty())
+        pending.path = resolve_handle_path(holder);
     if (orig) {
         orig(holder);
+        if (tracked && pending.succeeded && !pending.failed && !pending.path.empty())
+            remove_stale_d2rl(pending.path, false);
         return 0;
     }
     std::string reason = "Windows error " + std::to_string(kNoOriginalError) + ".";

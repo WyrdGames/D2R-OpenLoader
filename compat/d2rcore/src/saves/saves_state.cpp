@@ -28,6 +28,16 @@ TabPages& tab_pages() {
     return p;
 }
 
+struct PendingD2sWrites {
+    std::mutex lock;
+    std::map<const void*, PendingD2sWrite> byHolder;
+};
+
+PendingD2sWrites& pending_d2s_writes() {
+    static PendingD2sWrites w;
+    return w;
+}
+
 } // namespace
 
 ThreadState& tls() {
@@ -47,6 +57,27 @@ uint32_t known_tab_pages(const void* client) {
     std::lock_guard<std::mutex> guard(p.lock);
     auto it = p.byClient.find(client);
     return it == p.byClient.end() ? 0 : it->second;
+}
+
+void note_d2s_write(const void* holder, const std::string& path, bool ok) {
+    if (!holder) return;
+    PendingD2sWrites& w = pending_d2s_writes();
+    std::lock_guard<std::mutex> guard(w.lock);
+    PendingD2sWrite& entry = w.byHolder[holder];
+    if (!path.empty()) entry.path = path;
+    if (ok) entry.succeeded = true;
+    else entry.failed = true;
+}
+
+bool take_d2s_write(const void* holder, PendingD2sWrite* out) {
+    if (!holder) return false;
+    PendingD2sWrites& w = pending_d2s_writes();
+    std::lock_guard<std::mutex> guard(w.lock);
+    auto it = w.byHolder.find(holder);
+    if (it == w.byHolder.end()) return false;
+    if (out) *out = std::move(it->second);
+    w.byHolder.erase(it);
+    return true;
 }
 
 bool write_wide() {
@@ -265,12 +296,18 @@ void resolve_bindings(const ol_cr_bindings_t* b, const ol_cr_export_table_t* exp
     fn(r.mod_name, b, "core.mod.name");
     fn(r.china_region, b, "core.settings.china_region");
     fn(r.handle_path, b, "core.fs.handle_path");
+    fn(r.active_save_directory, b, "core.fn.active_save_directory");
     fn(r.add_shared_tabs, b, "core.settings.add_shared_tabs");
 
     {
         TabPages& p = tab_pages();
         std::lock_guard<std::mutex> guard(p.lock);
         p.byClient.clear();
+    }
+    {
+        PendingD2sWrites& w = pending_d2s_writes();
+        std::lock_guard<std::mutex> guard(w.lock);
+        w.byHolder.clear();
     }
 
     Settings& s = settings();

@@ -4444,6 +4444,222 @@ void test_V292_set_unique_r14_contract() {
     }
 }
 
+std::string g_fake_handle_path;
+void* g_fake_handle_holder = nullptr;
+bool fake_handle_path(void* holder, char* buf, size_t cap) {
+    if (!holder || holder != g_fake_handle_holder || g_fake_handle_path.empty() || !buf || cap == 0)
+        return false;
+    if (g_fake_handle_path.size() + 1 > cap) return false;
+    std::memcpy(buf, g_fake_handle_path.c_str(), g_fake_handle_path.size() + 1);
+    return true;
+}
+
+std::string g_fake_save_dir;
+const char* fake_active_save_dir() {
+    return g_fake_save_dir.empty() ? nullptr : g_fake_save_dir.c_str();
+}
+
+void write_bytes_file(const std::filesystem::path& p, const std::string& content) {
+    std::ofstream out(p, std::ios::binary | std::ios::trunc);
+    out.write(content.data(), static_cast<std::streamsize>(content.size()));
+}
+
+std::string read_bytes_file(const std::filesystem::path& p) {
+    std::ifstream in(p, std::ios::binary);
+    return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+}
+
+// V293: stale .d2rl sidecar cleanup on 1061+1062 rewrite and 1360 delete.
+void test_V293_sidecar_cleanup() {
+    REQUIRE_EXPORT(wr, WriteD2sFn, 1061);
+    REQUIRE_EXPORT(cl, int32_t(void*), 1062);
+    REQUIRE_EXPORT(del, int32_t(const char*), 1360);
+
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "ol_saves_sidecar_cleanup_test";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+    CR_CHECK(!ec);
+
+    struct DirGuard {
+        fs::path p;
+        ~DirGuard() {
+            std::error_code e;
+            fs::remove_all(p, e);
+            g_fake_handle_path.clear();
+            g_fake_handle_holder = nullptr;
+            g_fake_save_dir.clear();
+            resolve_bindings(g_bindings->get(), g_exports);
+        }
+    } guard{dir};
+
+    ol::cr::Bindings b;
+    setup_bindings(b);
+    Binder binder{b};
+    bind_fn(binder, "core.fs.handle_path", &fake_handle_path);
+    resolve_bindings(b.get(), g_exports);
+
+    auto path_utf8 = [](const fs::path& p) -> std::string {
+        const auto u = p.u8string();
+        return std::string(reinterpret_cast<const char*>(u.data()), u.size());
+    };
+
+    auto img = d2s_header(0x69, "Hero", 1);
+    uint32_t written = 0;
+    int holder = 0;
+
+    // 1. Known-good (.d2s, .d2rl) pair rewritten via 1061+1062 removes sibling .d2rl.
+    {
+        reset_file_fakes();
+        const fs::path d2s = dir / "Hero.d2s";
+        const fs::path d2rl = dir / "Hero.d2rl";
+        write_bytes_file(d2s, "d2s-bytes");
+        write_bytes_file(d2rl, "valid-d2rl-sidecar");
+        g_fake_handle_holder = &holder;
+        g_fake_handle_path = path_utf8(d2s);
+        g_orig_ret = 0;
+        g_written = static_cast<uint32_t>(img.size());
+        CR_CHECK_EQ(wr(&holder, img.data(), static_cast<uint32_t>(img.size()), &written), 0);
+        CR_CHECK(fs::exists(d2rl));
+        CR_CHECK_EQ(cl(&holder), 0);
+        CR_CHECK(!fs::exists(d2rl));
+        CR_CHECK(fs::exists(d2s));
+        CR_CHECK(log_has('I', "Removed stale .d2rl sidecar"));
+    }
+
+    // 2. Failed write in 1061 (Windows error or short write) followed by 1062 preserves .d2rl.
+    {
+        reset_file_fakes();
+        const fs::path d2s = dir / "Hero.d2s";
+        const fs::path d2rl = dir / "Hero.d2rl";
+        write_bytes_file(d2s, "d2s-bytes");
+        write_bytes_file(d2rl, "keep-me");
+        g_fake_handle_holder = &holder;
+        g_fake_handle_path = path_utf8(d2s);
+        g_orig_ret = 112;
+        g_written = 0;
+        CR_CHECK_EQ(wr(&holder, img.data(), static_cast<uint32_t>(img.size()), &written), 112);
+        CR_CHECK_EQ(cl(&holder), 0);
+        CR_CHECK(fs::exists(d2rl));
+        CR_CHECK_EQ(read_bytes_file(d2rl), std::string("keep-me"));
+
+        g_log.clear();
+        g_orig_ret = 0;
+        g_written = 100;
+        CR_CHECK_EQ(wr(&holder, img.data(), static_cast<uint32_t>(img.size()), &written), 0);
+        CR_CHECK_EQ(cl(&holder), 0);
+        CR_CHECK(fs::exists(d2rl));
+        CR_CHECK_EQ(read_bytes_file(d2rl), std::string("keep-me"));
+
+        // Handle reuse after a failed 1061+1062 removes .d2rl once a new write succeeds.
+        g_log.clear();
+        g_orig_ret = 0;
+        g_written = static_cast<uint32_t>(img.size());
+        CR_CHECK_EQ(wr(&holder, img.data(), static_cast<uint32_t>(img.size()), &written), 0);
+        CR_CHECK_EQ(cl(&holder), 0);
+        CR_CHECK(!fs::exists(d2rl));
+    }
+
+    // 3. Missing .d2rl (fresh create) rewritten via 1061+1062 succeeds cleanly with no sidecar log.
+    {
+        reset_file_fakes();
+        const fs::path d2s = dir / "Fresh.d2s";
+        const fs::path d2rl = dir / "Fresh.d2rl";
+        write_bytes_file(d2s, "fresh-d2s");
+        fs::remove(d2rl, ec);
+        g_fake_handle_holder = &holder;
+        g_fake_handle_path = path_utf8(d2s);
+        g_orig_ret = 0;
+        g_written = static_cast<uint32_t>(img.size());
+        CR_CHECK_EQ(wr(&holder, img.data(), static_cast<uint32_t>(img.size()), &written), 0);
+        CR_CHECK_EQ(cl(&holder), 0);
+        CR_CHECK(!fs::exists(d2rl));
+        CR_CHECK(g_log.empty());
+    }
+
+    // 4. Mismatched / junk .d2rl (including uppercase .D2S path) rewritten via 1061+1062 is removed.
+    {
+        reset_file_fakes();
+        const fs::path d2s = dir / "Junk.D2S";
+        const fs::path d2rl = dir / "Junk.d2rl";
+        write_bytes_file(d2s, "new-d2s");
+        write_bytes_file(d2rl, "\xDE\xAD\xBE\xEFjunk");
+        g_fake_handle_holder = &holder;
+        g_fake_handle_path = path_utf8(d2s);
+        g_orig_ret = 0;
+        g_written = static_cast<uint32_t>(img.size());
+        CR_CHECK_EQ(wr(&holder, img.data(), static_cast<uint32_t>(img.size()), &written), 0);
+        CR_CHECK_EQ(cl(&holder), 0);
+        CR_CHECK(!fs::exists(d2rl));
+        CR_CHECK(log_has('I', "Removed stale .d2rl sidecar"));
+    }
+
+    // 5. Fallback via core.fn.active_save_directory when core.fs.handle_path is unbound.
+    {
+        ol::cr::Bindings fallbackBindings;
+        setup_bindings(fallbackBindings);
+        Binder fb{fallbackBindings};
+        bind_fn(fb, "core.fn.active_save_directory", &fake_active_save_dir);
+        resolve_bindings(fallbackBindings.get(), g_exports);
+
+        reset_file_fakes();
+        g_fake_save_dir = path_utf8(dir);
+        const fs::path d2rl = dir / "Hero.d2rl";
+        write_bytes_file(d2rl, "stale-via-savedir");
+        g_orig_ret = 0;
+        g_written = static_cast<uint32_t>(img.size());
+        CR_CHECK_EQ(wr(&holder, img.data(), static_cast<uint32_t>(img.size()), &written), 0);
+        CR_CHECK_EQ(cl(&holder), 0);
+        CR_CHECK(!fs::exists(d2rl));
+        CR_CHECK(log_has('I', "Removed stale .d2rl sidecar"));
+
+        resolve_bindings(b.get(), g_exports);
+    }
+
+    // 6. Symlink .d2rl is never followed or removed.
+    {
+        reset_file_fakes();
+        const fs::path target = dir / "symlink_target.txt";
+        const fs::path d2s = dir / "LinkChar.d2s";
+        const fs::path d2rl = dir / "LinkChar.d2rl";
+        write_bytes_file(target, "do-not-delete");
+        write_bytes_file(d2s, "d2s");
+        fs::create_symlink(target, d2rl, ec);
+        if (!ec) {
+            g_fake_handle_holder = &holder;
+            g_fake_handle_path = path_utf8(d2s);
+            g_orig_ret = 0;
+            g_written = static_cast<uint32_t>(img.size());
+            CR_CHECK_EQ(wr(&holder, img.data(), static_cast<uint32_t>(img.size()), &written), 0);
+            CR_CHECK_EQ(cl(&holder), 0);
+            CR_CHECK(fs::is_symlink(fs::symlink_status(d2rl, ec)));
+            CR_CHECK(fs::exists(target));
+            CR_CHECK_EQ(del(path_utf8(d2s).c_str()), 0);
+            CR_CHECK(fs::is_symlink(fs::symlink_status(d2rl, ec)));
+            CR_CHECK(fs::exists(target));
+        }
+    }
+
+    // 7. 1360 DeleteCharacterSaveFile removes sibling .d2rl when present and succeeds when absent.
+    {
+        reset_file_fakes();
+        const fs::path d2s = dir / "Gone.d2s";
+        const fs::path d2rl = dir / "Gone.d2rl";
+        write_bytes_file(d2s, "d2s");
+        write_bytes_file(d2rl, "sidecar");
+        CR_CHECK_EQ(del(path_utf8(d2s).c_str()), 0);
+        CR_CHECK_EQ(g_orig_calls, 1);
+        CR_CHECK(!fs::exists(d2rl));
+        CR_CHECK(log_has('I', "Removed .d2rl sidecar"));
+
+        g_log.clear();
+        CR_CHECK_EQ(del(path_utf8(d2s).c_str()), 0);
+        CR_CHECK_EQ(g_orig_calls, 2);
+        CR_CHECK(g_log.empty());
+    }
+}
+
 } // namespace
 
 int main() {
@@ -4539,6 +4755,7 @@ int main() {
         test_V290_truncated_stash_refused();
         test_V291_charselect_extended_gf_alignment();
         test_V292_set_unique_r14_contract();
+        test_V293_sidecar_cleanup();
 
         test_V199_unbound_bindings();
         reset_fakes();
