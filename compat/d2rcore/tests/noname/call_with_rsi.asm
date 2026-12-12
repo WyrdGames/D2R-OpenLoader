@@ -134,4 +134,22 @@ ol_cr_noname_1073_call_with_frame PROC FRAME
     ret
 ol_cr_noname_1073_call_with_frame ENDP
 
+; Test helper: enters an ordinal 1342 entry with sentinel garbage in r13, writes r13 to out_r13 and returns eax.
+ALIGN 16
+ol_cr_noname_1342_call_capture_r13 PROC FRAME
+    push r13
+    .pushreg r13
+    sub rsp, 20h
+    .allocstack 20h
+    .endprolog
+    mov [rsp + 38h], rdx
+    mov r13, 0DEADBEEFCAFEBABEh
+    call rcx
+    mov rdx, [rsp + 38h]
+    mov [rdx], r13
+    add rsp, 20h
+    pop r13
+    ret
+ol_cr_noname_1342_call_capture_r13 ENDP
+
 END

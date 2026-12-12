@@ -860,6 +860,11 @@ static void test_V15_08c() {
 
 /* ── V15-09: Extended limit (ordinal 1342) ───────────────────────────── */
 
+extern "C" uint32_t ol_cr_noname_1342_limit(void);
+#if defined(_MSC_VER)
+extern "C" uint32_t ol_cr_noname_1342_call_capture_r13(void* entry, uint64_t* out_r13);
+#endif
+
 static void test_V15_09() {
     std::fprintf(stderr, "V15-09: Extended limit\n");
     reset_state();
@@ -869,13 +874,29 @@ static void test_V15_09() {
     ol_cr_register_noname(exports.get(), bind.get());
 
     auto fn_1342 = exports.find_by_ordinal<uint32_t(void)>(1342);
+    auto fn_1342_by_name = exports.find_by_name<uint32_t(void)>("GetExtendedLimit");
     CR_CHECK(fn_1342 != nullptr);
+    CR_CHECK(fn_1342 == fn_1342_by_name);
 
     g_extended_limits = true;
+    CR_CHECK_EQ(ol_cr_noname_1342_limit(), 0xffffu);
+#if defined(_MSC_VER)
+    uint64_t r13 = 0;
+    CR_CHECK_EQ(ol_cr_noname_1342_call_capture_r13(reinterpret_cast<void*>(fn_1342), &r13), 0xffffu);
+    CR_CHECK_EQ(r13, uint64_t{0xffffu});
+#else
     CR_CHECK_EQ(fn_1342(), 0xffffu);
+#endif
 
     g_extended_limits = false;
+    CR_CHECK_EQ(ol_cr_noname_1342_limit(), 0x100000u);
+#if defined(_MSC_VER)
+    r13 = 0;
+    CR_CHECK_EQ(ol_cr_noname_1342_call_capture_r13(reinterpret_cast<void*>(fn_1342), &r13), 0x100000u);
+    CR_CHECK_EQ(r13, uint64_t{0x100000u});
+#else
     CR_CHECK_EQ(fn_1342(), 0x100000u);
+#endif
 }
 
 
