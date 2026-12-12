@@ -77,7 +77,6 @@ struct FakeISCRow {
     int32_t  priceMultiply;
     int32_t  priceAdd;
     uint8_t  priceMode;
-    const char* name;
     int16_t  itemEvent;
     uint8_t  saveBits;
     int32_t  saveAdd;
@@ -175,6 +174,8 @@ struct TimeStubs {
     int32_t timeOfDay;   // TimeOfDay's return
     int32_t timeOut;     // TimeOfDay's *outTime
     int32_t statValue;   // TimeBasedStatValue's return
+    int32_t minOut;      // TimeBasedStatValue's *outMin
+    int32_t maxOut;      // TimeBasedStatValue's *outMax
     int32_t todCalls;
     int32_t valueCalls;
     void*   lastAct;

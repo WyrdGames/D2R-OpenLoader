@@ -383,7 +383,7 @@ int fake_unit_has_state(void* unit, int32_t state) {
 
 void* fake_get_state_stat_list(void*, int32_t) { return g_state_stat_list_ret; }
 int32_t g_stat_in_list_version = -1;
-int32_t fake_get_stat_in_list(int32_t version, void*, int32_t, int32_t) {
+int32_t fake_get_stat_in_list(uint8_t version, void*, uint32_t, uint32_t) {
     g_stat_in_list_version = version;
     return g_stat_in_list_ret;
 }
@@ -1720,6 +1720,91 @@ void test_V_1160_5() {
     CR_CHECK_EQ(g_sent_message[65], 0);
 }
 
+int g_wide_list_stat_calls = 0;
+uint8_t g_wide_list_stat_ctx = 0;
+void* g_wide_list_stat_list = nullptr;
+uint32_t g_wide_list_stat_id = 0;
+uint32_t g_wide_list_stat_layer = 99;
+int32_t g_wide_list_stat_ret = 0;
+
+int32_t fake_wide_list_stat_1241(uint8_t dataCtx, void* list, uint32_t statId, uint32_t layer) {
+    ++g_wide_list_stat_calls;
+    g_wide_list_stat_ctx = dataCtx;
+    g_wide_list_stat_list = list;
+    g_wide_list_stat_id = statId;
+    g_wide_list_stat_layer = layer;
+    return g_wide_list_stat_ret;
+}
+
+void test_V_1160_fallback_1241_and_null_guard() {
+    std::fprintf(stderr, "V-1160-fallback-1241-and-null-guard\n");
+    reset_state();
+
+    uint8_t game[GAME_SIZE] = {};
+    const uint8_t versionBytes[4] = {3, 0xAA, 0xBB, 0xCC};
+    std::memcpy(game + OFF_GAME_VERSION, versionBytes, 4);
+
+    uint8_t portal_unit[UNIT_SIZE] = {};
+    uint32_t pid = 41;
+    std::memcpy(portal_unit + OFF_UNIT_ID, &pid, 4);
+    g_server_units.push_back({static_cast<int32_t>(CONST_UNIT_KIND_OBJECT), 41, portal_unit});
+
+    uint8_t owner_unit[UNIT_SIZE] = {};
+    uint32_t oid = 9;
+    std::memcpy(owner_unit + OFF_UNIT_ID, &oid, 4);
+    g_server_units.push_back({static_cast<int32_t>(CONST_UNIT_KIND_PLAYER), 9, owner_unit});
+    g_portal_owner_id = 9;
+    g_has_state.push_back({owner_unit, static_cast<int32_t>(CONST_STATE_PORTAL_FLAG), 1});
+
+    int dummy_list = 1;
+    g_state_stat_list_ret = &dummy_list;
+
+    uint8_t pdata[128] = {};
+    std::memcpy(pdata + OFF_PDATA_NAME, "A", 2);
+    g_player_data_ret = pdata;
+
+    ol::cr::Bindings b = make_bindings();
+    b.set_fn("game.fn.get_stat_in_list", nullptr);
+
+    ol::cr::ExportTable fallback_exports;
+    CR_CHECK(ol_cr_export_table_register(
+        fallback_exports.get(), 1241, "ReadWideListStat",
+        reinterpret_cast<void(*)(void)>(&fake_wide_list_stat_1241)));
+    ol_cr_register_world(fallback_exports.get(), b.get());
+
+    g_wide_list_stat_calls = 0;
+    g_wide_list_stat_ctx = 0;
+    g_wide_list_stat_list = nullptr;
+    g_wide_list_stat_id = 0;
+    g_wide_list_stat_layer = 99;
+    g_wide_list_stat_ret = 0x12A;
+
+    int client = 1;
+    auto fn_fallback = fallback_exports.find_by_ordinal<SendLinkFn>(1160);
+    fn_fallback(game, &client, 41, 42, 300, 10, 20);
+
+    CR_CHECK(g_send_called);
+    CR_CHECK_EQ(g_wide_list_stat_calls, 1);
+    CR_CHECK_EQ(g_wide_list_stat_ctx, 3);
+    CR_CHECK(g_wide_list_stat_list == &dummy_list);
+    CR_CHECK_EQ(g_wide_list_stat_id, static_cast<uint32_t>(CONST_STAT_PORTAL_FLAG));
+    CR_CHECK_EQ(g_wide_list_stat_layer, 0u);
+    CR_CHECK_EQ(g_sent_message[80], 0x2A);
+
+    g_send_called = false;
+    g_sent_message.clear();
+    ol::cr::ExportTable no_stat_exports;
+    ol_cr_register_world(no_stat_exports.get(), b.get());
+    auto fn_null = no_stat_exports.find_by_ordinal<SendLinkFn>(1160);
+    fn_null(game, &client, 41, 42, 300, 10, 20);
+
+    CR_CHECK(g_send_called);
+    CR_CHECK_EQ(g_sent_message[80], 0);
+
+    ol::cr::Bindings restore = make_bindings();
+    ol_cr_register_world(g_exports.get(), restore.get());
+}
+
 void test_V_1161_1() {
     std::fprintf(stderr, "V-1161-1\n");
     reset_state();
@@ -2239,6 +2324,7 @@ int main() {
     test_V_1160_3();
     test_V_1160_4();
     test_V_1160_5();
+    test_V_1160_fallback_1241_and_null_guard();
     test_V_1161_1();
     test_V_1161_2();
     test_V_1161_3();

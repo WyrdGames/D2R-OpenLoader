@@ -151,9 +151,6 @@ static void resolve_bindings(const ol_cr_bindings_t* b) {
     RESOLVE_FN(fn_SkillReqLevel, "game.fn.SkillReqLevel");
     RESOLVE_FN(fn_SkillMaxLevel, "game.fn.SkillMaxLevel");
     RESOLVE_FN(fn_SkillManaCost, "game.fn.SkillManaCost");
-    RESOLVE_FN(fn_UnitSkillLevel, "game.fn.UnitSkillLevel");
-    RESOLVE_FN(fn_ChargeLayerShift, "game.fn.ChargeLayerShift");
-    RESOLVE_FN(fn_ChargeLayerMask, "game.fn.ChargeLayerMask");
     RESOLVE_FN(fn_BlockStatDecrease, "game.fn.BlockStatDecrease");
     RESOLVE_FN(fn_EventHub, "game.fn.EventHub");
     RESOLVE_FN(fn_StatGainPush, "game.fn.StatGainQueue.push");
@@ -218,17 +215,14 @@ static void resolve_bindings(const ol_cr_bindings_t* b) {
     RESOLVE_FN(fn_UiTextOut, "game.fn.UiText");
     RESOLVE_FN(fn_UiTextFilter, "game.fn.UiTextFilter");
     RESOLVE_FN(fn_Log, "game.fn.Log");
-    RESOLVE_FN(fn_VisitorVisit, "game.fn.VisitorVisit");
-    RESOLVE_FN(fn_ReleaseVisitor, "game.fn.ReleaseVisitor");
     RESOLVE_FN(fn_SkillFlags, "game.fn.SkillFlags");
     RESOLVE_FN(fn_StatListSkill, "game.fn.StatListSkill");
     RESOLVE_FN(fn_RecalcUnitSkills, "game.fn.RecalcUnitSkills");
     RESOLVE_FN(fn_RecalcSkillBonuses, "game.fn.RecalcSkillBonuses");
     RESOLVE_FN(fn_NotifyTimedStatExpiry, "game.fn.NotifyTimedStatExpiry");
+    RESOLVE_FN(fn_DefaultTimedStatExpire, "game.fn.DefaultTimedStatExpire");
     RESOLVE_FN(fn_SendSkillSync, "game.fn.SendSkillSync");
-    RESOLVE_FN(fn_PushCooldownReport, "game.fn.PushCooldownReport");
-    RESOLVE_FN(fn_DecodePackedStatCoord, "game.fn.DecodePackedStatCoord");
-    RESOLVE_FN(fn_ReadLegacyItemStatGroup, "game.fn.ReadLegacyItemStatGroup");
+    RESOLVE_FN(fn_ItemStatCostNameLookup, "game.fn.ItemStatCostNameLookup");
     RESOLVE_FN(fn_StatesRowCount, "game.fn.StatesRowCount");
     RESOLVE_FN(fn_UnitHandItem, "game.fn.UnitHandItem");
     RESOLVE_FN(fn_SetSkillFlags, "game.fn.SetSkillFlags");
@@ -261,7 +255,6 @@ static void resolve_bindings(const ol_cr_bindings_t* b) {
     RESOLVE_FIELD(f_isc_priceMultiply, "game.field.ItemStatCost.priceMultiply");
     RESOLVE_FIELD(f_isc_priceAdd, "game.field.ItemStatCost.priceAdd");
     RESOLVE_FIELD(f_isc_priceMode, "game.field.ItemStatCost.priceMode");
-    RESOLVE_FIELD(f_isc_name, "game.field.ItemStatCost.name");
     RESOLVE_FIELD(f_isc_itemEvent, "game.field.ItemStatCost.itemEvent");
     RESOLVE_FIELD(f_isc_saveBits, "game.field.ItemStatCost.saveBits");
     RESOLVE_FIELD(f_isc_saveAdd, "game.field.ItemStatCost.saveAdd");
@@ -324,8 +317,6 @@ static void resolve_bindings(const ol_cr_bindings_t* b) {
     RESOLVE_FIELD(f_skillrow_lifeFloor, "game.field.SkillRow.lifeFloor");
 
     RESOLVE_FIELD(f_dmg_flags, "game.field.DamageBlock.flags");
-    RESOLVE_FIELD(f_dmg_physResist, "game.field.DamageBlock.physResist");
-    RESOLVE_FIELD(f_dmg_floorFlag, "game.field.DamageBlock.floorFlag");
     RESOLVE_FIELD(f_dmg_stat_base, "game.field.DamageBlock.statBase");
 
     RESOLVE_FIELD(f_prop_param, "game.field.Property.param");
@@ -338,8 +329,9 @@ static void resolve_bindings(const ol_cr_bindings_t* b) {
     RESOLVE_FIELD(f_tse_skillId, "game.field.TimedStatEffect.skillId");
     RESOLVE_FIELD(f_tse_level, "game.field.TimedStatEffect.level");
     RESOLVE_FIELD(f_tse_duration, "game.field.TimedStatEffect.duration");
-    RESOLVE_FIELD(f_tse_statCount, "game.field.TimedStatEffect.statCount");
-    RESOLVE_FIELD(f_tse_stats, "game.field.TimedStatEffect.stats");
+    RESOLVE_FIELD(f_tse_statId, "game.field.TimedStatEffect.statId");
+    RESOLVE_FIELD(f_tse_statValue, "game.field.TimedStatEffect.statValue");
+    RESOLVE_FIELD(f_tse_expireCb, "game.field.TimedStatEffect.expireCallback");
 
     RESOLVE_FIELD(f_game_dataCtx, "game.field.Game.dataCtx");
     RESOLVE_FIELD(f_game_frame, "game.field.Game.frame");
@@ -380,8 +372,6 @@ static void resolve_bindings(const ol_cr_bindings_t* b) {
     RESOLVE_FIELD(f_bs_error, "game.field.BitStream.error");
 
     RESOLVE_FIELD(f_statesrow_flags, "game.field.StatesRow.flags");
-    RESOLVE_FIELD(f_statesrow_onStartCb, "game.field.StatesRow.onStartCallback");
-    RESOLVE_FIELD(f_statesrow_onEndCb, "game.field.StatesRow.onEndCallback");
     RESOLVE_FIELD(f_statrenderout_done, "game.field.StatRenderOut.done");
     RESOLVE_FIELD(f_statrenderout_count, "game.field.StatRenderOut.count");
     RESOLVE_FIELD(f_dt_statOrder, "game.field.data_tables.stat_order");
@@ -397,8 +387,10 @@ static void resolve_bindings(const ol_cr_bindings_t* b) {
     RESOLVE_FIELD(f_skillrow_flags, "game.field.SkillRow.flags");
     RESOLVE_FIELD(f_dmg_eventFlags, "game.field.DamageBlock.eventFlags");
     RESOLVE_FIELD(f_dt_itemStatCostCount, "game.field.data_tables.itemstatcost_count");
+    RESOLVE_FIELD(f_dt_itemStatCostNames, "game.field.data_tables.itemstatcost_names");
     RESOLVE_FIELD(f_dt_monStatsCount, "game.field.data_tables.monstats_count");
     RESOLVE_FIELD(f_dt_layerShiftWord, "game.field.data_tables.layer_shift_word");
+    RESOLVE_FIELD(f_dt_chargeLayerMask, "game.field.data_tables.charge_layer_mask");
     RESOLVE_FIELD(f_propertyrec_id, "game.field.StatPropertyRecord.id");
     RESOLVE_FIELD(f_propertyrec_match, "game.field.StatPropertyRecord.match");
     RESOLVE_FIELD(f_propertyrec_min, "game.field.StatPropertyRecord.min");
@@ -511,8 +503,9 @@ static void resolve_bindings(const ol_cr_bindings_t* b) {
 
     RESOLVE_VAR(var_FreeSkillCost, "game.var.FreeSkillCost");
     RESOLVE_VAR(var_CurrentGame, "game.var.CurrentGame");
-    RESOLVE_VAR(var_CurrentClient, "game.var.CurrentClient");
     RESOLVE_VAR(var_GameEffectTable, "game.var.EffectCallbackTable");
+    RESOLVE_VAR(var_UiTextFilterObj, "game.var.UiTextFilterObj");
+    RESOLVE_VAR(var_CooldownReportVec, "game.var.CooldownReportVec");
 
     ws::g_ws.has_monster_hp_regen =
         ol_cr_bindings_is_bound(b, "game.const.UnitTypeMonster", OL_CR_BIND_CONST) &&

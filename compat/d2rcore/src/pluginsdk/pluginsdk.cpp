@@ -33,6 +33,7 @@ namespace ol::cr::pluginsdk {
 /* ================================================================== */
 
 static State g_state;
+static const ol_cr_export_table_t* g_exports = nullptr;
 
 State& get_state() { return g_state; }
 
@@ -1713,12 +1714,14 @@ void __fastcall sdk_CastAmplifyDamage(void* game,
         r %= 100;
         if (static_cast<int32_t>(r) >= chance) return;
 
-        auto get_stat = reinterpret_cast<int32_t(*)(void*, intptr_t, int32_t)>(
-            ol_cr_bindings_get_fn(b, "game.fn.get_unit_stat"));
+        void* raw_get_stat = ol_cr_bindings_get_fn(b, "game.fn.get_unit_stat");
+        if (!raw_get_stat && g_exports)
+            raw_get_stat = ol_cr_export_table_find_by_ordinal(g_exports, 1243);
+        auto get_stat = reinterpret_cast<int32_t(*)(void*, uint32_t, uint32_t)>(raw_get_stat);
         if (!get_stat) return;
-        auto stat_level = ol_cr_bindings_get_const(b,
-            "game.const.stat_level");
-        int32_t unit_level = get_stat(unit, stat_level, 0);
+        auto stat_level = static_cast<uint32_t>(ol_cr_bindings_get_const(b,
+            "game.const.stat_level"));
+        int32_t unit_level = get_stat(unit, stat_level, 0u);
         int32_t L = std::max(1, unit_level / 5 + 1);
 
         auto get_skill_rec = reinterpret_cast<
@@ -1743,15 +1746,14 @@ void __fastcall sdk_CastAmplifyDamage(void* game,
         int32_t R = std::clamp(raw_R, 1, 40);
 
         auto apply_curse = reinterpret_cast<
-            void(*)(void*, intptr_t, void*, int32_t, int32_t, intptr_t)>(
+            void(*)(void*, intptr_t, void*, int32_t, int32_t, void*)>(
             ol_cr_bindings_get_fn(b, "game.fn.apply_curse_in_radius"));
         if (!apply_curse) return;
+        void* curse_cb = ol_cr_bindings_get_fn(b, "game.fn.curse_apply_callback");
+        if (!curse_cb) return;
         auto curse_mode = ol_cr_bindings_get_const(b,
             "game.const.curse_apply_mode");
-        auto* curse_ctx_ptr = reinterpret_cast<intptr_t*>(
-            ol_cr_bindings_get_var(b, "game.var.curse_apply_context"));
-        intptr_t curse_ctx = curse_ctx_ptr ? *curse_ctx_ptr : 0;
-        apply_curse(game, curse_mode, unit, L, R, curse_ctx);
+        apply_curse(game, curse_mode, unit, L, R, curse_cb);
     } catch (...) {}
 }
 
@@ -1768,6 +1770,7 @@ void ol_cr_register_pluginsdk(ol_cr_export_table_t* exports,
 
     ps::reset_state();
     ps::g_state.bindings = bindings;
+    ps::g_exports = exports;
 
     auto reg = [&](uint32_t ord, const char* name, void(*fn)(void)) {
         ol_cr_export_table_register(exports, ord, name, fn);
