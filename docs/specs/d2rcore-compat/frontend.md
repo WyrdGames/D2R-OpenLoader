@@ -191,3 +191,4 @@ No export drives the tick in D2RCore; it runs from a replaced main-menu panel. T
 | V38 | an existing `ConfirmationModal` is moved to the front during the root walk, with and without another child removed | each remaining child is updated once; a removed one is skipped |
 | V39 | the log callback throws, with a binding missing and with the save deleted | the original is called; the cancel still arms and shows the dialog |
 | V40 | `game.const.widget_vtable_update` bound with `game.fn.widget_update` unbound | pre-launch re-read is enabled (reloads when valid, cancels when deleted); an unaligned vtable offset fails open |
+| V41 | multi-byte UTF-8 cached filenames; null/zero/overlong/embedded-NUL cached filenames; throwing logger during `ol_cr_frontend_tick` | UTF-8 names reload from disk; invalid/NUL-containing names fail closed (`cache-file-not-found`); tick catches exceptions without unwinding |

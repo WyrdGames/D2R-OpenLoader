@@ -1908,6 +1908,46 @@ static void test_V70() {
     fn(&root);
     CR_CHECK_EQ(g_vslot_updated.size(), size_t{0});
 
+    // Fallback to game.fn.widget_update when widget_vtable_update is negative or unaligned.
+    static std::vector<void *> g_fn_fallback_updated;
+    const auto fn_fallback = [](void *w) { g_fn_fallback_updated.push_back(w); };
+    for (intptr_t bad_offset : {intptr_t{-8}, intptr_t{5}}) {
+        g_vslot_updated.clear();
+        g_fn_fallback_updated.clear();
+        ol::cr::Bindings bf;
+        ol::cr::ExportTable tf;
+        bf.set_field("game.field.widget.active", offsetof(VtableWidget, active));
+        bf.set_field("game.field.widget.children", offsetof(VtableWidget, children));
+        bf.set_field("game.field.widget.children_count", offsetof(VtableWidget, children_count));
+        bf.set_const("game.const.widget_vtable_update", bad_offset);
+        bf.set_fn("game.fn.widget_update", reinterpret_cast<void (*)()>(static_cast<void (*)(void *)>(fn_fallback)));
+        ol_cr_register_ui(tf.get(), bf.get());
+        root.active = 1;
+        auto fn_bad = tf.find_by_ordinal<void(void *)>(1002);
+        fn_bad(&root);
+        CR_CHECK_EQ(g_vslot_updated.size(), size_t{0});
+        CR_CHECK_EQ(g_fn_fallback_updated.size(), size_t{3});
+    }
+
+    // Precedence: valid widget_vtable_update wins when both vslot and game.fn.widget_update are bound.
+    {
+        g_vslot_updated.clear();
+        g_fn_fallback_updated.clear();
+        ol::cr::Bindings bp;
+        ol::cr::ExportTable tp;
+        bp.set_field("game.field.widget.active", offsetof(VtableWidget, active));
+        bp.set_field("game.field.widget.children", offsetof(VtableWidget, children));
+        bp.set_field("game.field.widget.children_count", offsetof(VtableWidget, children_count));
+        bp.set_const("game.const.widget_vtable_update", static_cast<intptr_t>(2 * sizeof(void *)));
+        bp.set_fn("game.fn.widget_update", reinterpret_cast<void (*)()>(static_cast<void (*)(void *)>(fn_fallback)));
+        ol_cr_register_ui(tp.get(), bp.get());
+        root.active = 1;
+        auto fn_both = tp.find_by_ordinal<void(void *)>(1002);
+        fn_both(&root);
+        CR_CHECK_EQ(g_vslot_updated.size(), size_t{1});
+        CR_CHECK_EQ(g_fn_fallback_updated.size(), size_t{0});
+    }
+
     ol_cr_register_ui(g_exports.get(), g_bindings.get());
 }
 

@@ -450,6 +450,7 @@ std::string cached_file_name(const void* file) {
     const auto* name = fld_rd<const char*>(file, b_fld("game.field.savefile.name"));
     const auto len = fld_rd<uint64_t>(file, b_fld("game.field.savefile.name_len"));
     if (!name || len == 0 || len > kMaxCachedNameLen) return {};
+    if (std::memchr(name, '\0', static_cast<size_t>(len)) != nullptr) return {};
     return std::string(name, static_cast<size_t>(len));
 }
 
@@ -884,13 +885,17 @@ extern "C" bool ol_compat_get_selected_offline_character(ol_compat_selected_char
 }
 
 extern "C" void ol_cr_frontend_tick(void* main_menu) {
-    if (!g_bind || !main_menu || !launch_bindings_bound()) return;
-    if (g_load_failed) {
-        g_load_failed = false;
-        show_load_failed();
+    try {
+        if (!g_bind || !main_menu || !launch_bindings_bound()) return;
+        if (g_load_failed) {
+            g_load_failed = false;
+            show_load_failed();
+        }
+        if (g_pending.valid && g_modal_open && !difficulty_modal_active()) cancel_closed_difficulty_modal();
+        update_launch_buttons(main_menu);
+    } catch (...) {
+        log_line("ERROR", kExceptionLine);
     }
-    if (g_pending.valid && g_modal_open && !difficulty_modal_active()) cancel_closed_difficulty_modal();
-    update_launch_buttons(main_menu);
 }
 
 extern "C" bool ol_cr_frontend_has_pending(void) { return g_pending.valid; }

@@ -1310,6 +1310,44 @@ void test_V41_utf8_cached_filename() {
         CR_CHECK_EQ(c->bytes.size(), 0x400u);
         CR_CHECK_EQ(g_entries[0].level, 42);
     }
+    // Boundary rejections: null pointer, zero length, overlong length (>256), and embedded NUL byte.
+    const std::string long_d2s(260, 'a');
+    const std::string long_name = long_d2s + ".d2s";
+    const char nul_name[] = {'A', 'n', 'n', '\0', '.', 'd', '2', 's'};
+    struct BadCase {
+        const char* ptr;
+        uint64_t len;
+    };
+    const BadCase bad_cases[] = {
+        {nullptr, 7},
+        {"Ann.d2s", 0},
+        {long_name.c_str(), static_cast<uint64_t>(long_name.size())},
+        {nul_name, sizeof(nul_name)},
+    };
+    for (const auto& bc : bad_cases) {
+        Fixture f(true);
+        set_entry(0, "Ann", 0, 2, 0x333);
+        g_list.count = 1;
+        write_d2s("Ann", make_d2s("Ann"));
+        CachedFile* c = add_cached("Ann", "Ann.d2s", 0x333);
+        c->f.name = bc.ptr;
+        c->f.name_len = bc.len;
+        f.prepare(&ref);
+        CR_CHECK_EQ(g_prepare_calls, 0);
+        CR_CHECK(ol_cr_frontend_load_failed());
+    }
+    // Direct ol_cr_frontend_tick exception barrier: throwing logger never unwinds out of tick.
+    {
+        Fixture f(true);
+        set_entry(0, "Ann", 0, 2, 0x333);
+        g_list.count = 1;
+        f.prepare(&ref);
+        CR_CHECK(ol_cr_frontend_load_failed());
+        g_log_throws = true;
+        ol_cr_frontend_tick(&g_main_menu);
+        g_log_throws = false;
+        CR_CHECK(!ol_cr_frontend_load_failed());
+    }
 }
 
 int main() {
