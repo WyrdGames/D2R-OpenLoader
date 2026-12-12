@@ -178,12 +178,31 @@ Core::Core(CoreOptions options)
 		openApi_->onGetPath = [this](ol_plugin self, uint32_t kind, char* buffer, size_t capacity, size_t* outLength) {
 			return OpenPath(self, kind, buffer, capacity, outLength);
 		};
+		openApi_->onConfigGetBool = [this](ol_plugin self, uint32_t scope, const char* key, int32_t* outValue) {
+			return OpenConfigGetBool(self, scope, key, outValue);
+		};
+		openApi_->onConfigGetInt = [this](ol_plugin self, uint32_t scope, const char* key, int64_t* outValue) {
+			return OpenConfigGetInt(self, scope, key, outValue);
+		};
+		openApi_->onConfigGetFloat = [this](ol_plugin self, uint32_t scope, const char* key, double* outValue) {
+			return OpenConfigGetFloat(self, scope, key, outValue);
+		};
+		openApi_->onConfigGetString = [this](ol_plugin self, uint32_t scope, const char* key, char* buffer, size_t capacity,
+		                                     size_t* outLength) {
+			return OpenConfigGetString(self, scope, key, buffer, capacity, outLength);
+		};
 		openServices_ = std::make_unique<OpenServices>(openApi_->Table(), openApi_->Phase());
 		openServices_->Connect(*openApi_);
+		openServices_->SetOverlayCallbackGuard(
+		    [](ol_draw_fn callback, const ol_draw_context* dc, void* userData, api::FaultCapture* fault) noexcept {
+			    return detail::GuardedOverlayDraw(callback, dc, userData, fault) == detail::CallStatus::Ok;
+		    },
+		    [this](ol_plugin owner, const api::FaultCapture& fault) { HandleOpenOverlayFault(owner, fault); });
 		openApi_->onPhaseChanged = [this](uint32_t phase) { openServices_->SetPhase(phase); };
 		openApi_->onQueryService = [this](ol_plugin, uint32_t id, uint32_t minVersion, const void** table) {
 			return openServices_->Query(id, minVersion, table);
 		};
+		SyncOpenCapabilities();
 		runtime::register_runtime_services(*this);
 		if (options_.optionalServices) {
 			frontend::register_frontend_services(*this);
@@ -703,17 +722,31 @@ void Core::InvokeUnload(PluginRuntime& runtime) {
 		status = detail::GuardedUnload(runtime.unload);
 	}
 	if (status != detail::CallStatus::Ok) {
+		runtime.keepModuleLoaded.store(true);
 		log_->Write(LogLevel::Error, Format("Plugin '%s' crashed during shutdown (exception 0x%08lx)", runtime.id.c_str(),
 		                                    detail::LastFaultCode()));
 	}
 }
 
+void Core::SyncOpenCapabilities() noexcept {
+	openApi_->SetCapabilities(OL_CAP_CONSOLE | openServices_->Capabilities());
+}
+
 void Core::BindOpenUi(const ol_ui_backend* backend, void* userData, const UiThread& ui) {
 	openServices_->BindUi(backend, userData, ui);
+	SyncOpenCapabilities();
 }
 
 ol_result Core::BindOpenUiExt(const ol_ui_ext_backend* backend, void* userData, const UiThread& ui) noexcept {
-	return openServices_->BindUiExt(backend, userData, ui);
+	const ol_result result = openServices_->BindUiExt(backend, userData, ui);
+	SyncOpenCapabilities();
+	return result;
+}
+
+void Core::RunOpenOverlayFrame(uint64_t frameIndex, int32_t viewportWidth, int32_t viewportHeight) {
+	if (openServices_ != nullptr) {
+		openServices_->RunOverlayFrame(frameIndex, viewportWidth, viewportHeight);
+	}
 }
 
 bool Core::QuiesceOpenPlugin(PluginRuntime& runtime) {
@@ -763,10 +796,136 @@ ol_result Core::OpenPath(ol_plugin self, uint32_t kind, char* buffer, size_t cap
 	case OL_PATH_GAME_DIR:
 		return OL_ERR_UNAVAILABLE;
 	case OL_PATH_CONFIG_FILE:
-		return OL_ERR_NOT_FOUND;
+		return options_.hostConfigPath.empty() ? OL_ERR_NOT_FOUND
+		                                       : CopyOut(Narrow(options_.hostConfigPath.wstring()), buffer, capacity, outLength);
 	default:
 		return OL_ERR_INVALID_ARG;
 	}
+}
+
+ol_result Core::ResolveOpenConfig(ol_plugin self, uint32_t scope, const char* key, ConfigDocument& outDoc) const {
+	if (key == nullptr || key[0] == '\0') {
+		return OL_ERR_INVALID_ARG;
+	}
+	const auto runtime = ResolveOpenRuntime(self);
+	if (!runtime) {
+		return OL_ERR_STALE_HANDLE;
+	}
+	if (scope == OL_CONFIG_LOADER) {
+		if (options_.hostConfigPath.empty()) {
+			return OL_ERR_NOT_FOUND;
+		}
+		const ConfigDocument host = ConfigDocument::ReadFile(options_.hostConfigPath);
+		if (!host.ok()) {
+			return OL_ERR_INTERNAL;
+		}
+		if (host.fileMissing()) {
+			return OL_ERR_NOT_FOUND;
+		}
+		outDoc = host;
+		return OL_OK;
+	}
+	if (scope != OL_CONFIG_PLUGIN) {
+		return OL_ERR_INVALID_ARG;
+	}
+	if (!runtime->configPath.empty()) {
+		std::lock_guard lock(runtime->configMutex);
+		const ConfigDocument pluginDoc = ConfigDocument::ReadFile(std::filesystem::path(runtime->configPath));
+		if (!pluginDoc.ok()) {
+			return OL_ERR_INTERNAL;
+		}
+		if (!pluginDoc.fileMissing() && pluginDoc.Has(key)) {
+			outDoc = pluginDoc;
+			return OL_OK;
+		}
+	}
+	if (!options_.hostConfigPath.empty()) {
+		const ConfigDocument host = ConfigDocument::ReadFile(options_.hostConfigPath);
+		if (!host.ok()) {
+			return OL_ERR_INTERNAL;
+		}
+		if (!host.fileMissing()) {
+			const ConfigDocument direct = host.Subtable(runtime->id);
+			if (!direct.fileMissing() && direct.Has(key)) {
+				outDoc = direct;
+				return OL_OK;
+			}
+			const ConfigDocument underPlugins = host.Subtable("plugins").Subtable(runtime->id);
+			if (!underPlugins.fileMissing() && underPlugins.Has(key)) {
+				outDoc = underPlugins;
+				return OL_OK;
+			}
+		}
+	}
+	return OL_ERR_NOT_FOUND;
+}
+
+ol_result Core::OpenConfigGetBool(ol_plugin self, uint32_t scope, const char* key, int32_t* outValue) const {
+	if (outValue == nullptr) {
+		return OL_ERR_INVALID_ARG;
+	}
+	ConfigDocument doc;
+	const ol_result rc = ResolveOpenConfig(self, scope, key, doc);
+	if (OL_FAILED(rc)) {
+		return rc;
+	}
+	const auto val = doc.GetBool(key);
+	if (val.ok()) {
+		*outValue = val.value ? 1 : 0;
+		return OL_OK;
+	}
+	return val.status == ConfigStatus::Missing ? OL_ERR_NOT_FOUND : OL_ERR_TYPE_MISMATCH;
+}
+
+ol_result Core::OpenConfigGetInt(ol_plugin self, uint32_t scope, const char* key, int64_t* outValue) const {
+	if (outValue == nullptr) {
+		return OL_ERR_INVALID_ARG;
+	}
+	ConfigDocument doc;
+	const ol_result rc = ResolveOpenConfig(self, scope, key, doc);
+	if (OL_FAILED(rc)) {
+		return rc;
+	}
+	const auto val = doc.GetInt(key);
+	if (val.ok()) {
+		*outValue = val.value;
+		return OL_OK;
+	}
+	return val.status == ConfigStatus::Missing ? OL_ERR_NOT_FOUND : OL_ERR_TYPE_MISMATCH;
+}
+
+ol_result Core::OpenConfigGetFloat(ol_plugin self, uint32_t scope, const char* key, double* outValue) const {
+	if (outValue == nullptr) {
+		return OL_ERR_INVALID_ARG;
+	}
+	ConfigDocument doc;
+	const ol_result rc = ResolveOpenConfig(self, scope, key, doc);
+	if (OL_FAILED(rc)) {
+		return rc;
+	}
+	const auto val = doc.GetDouble(key);
+	if (val.ok()) {
+		*outValue = val.value;
+		return OL_OK;
+	}
+	return val.status == ConfigStatus::Missing ? OL_ERR_NOT_FOUND : OL_ERR_TYPE_MISMATCH;
+}
+
+ol_result Core::OpenConfigGetString(ol_plugin self, uint32_t scope, const char* key, char* buffer, size_t capacity,
+                                    size_t* outLength) const {
+	if (outLength == nullptr) {
+		return OL_ERR_INVALID_ARG;
+	}
+	ConfigDocument doc;
+	const ol_result rc = ResolveOpenConfig(self, scope, key, doc);
+	if (OL_FAILED(rc)) {
+		return rc;
+	}
+	const auto val = doc.GetString(key);
+	if (val.ok()) {
+		return CopyOut(val.value, buffer, capacity, outLength);
+	}
+	return val.status == ConfigStatus::Missing ? OL_ERR_NOT_FOUND : OL_ERR_TYPE_MISMATCH;
 }
 
 LoadReport Core::LoadPluginDirectory(const DirectoryLoadRequest& request) {
@@ -983,7 +1142,10 @@ void Core::UnloadLoadedPlugins(bool freeLibrary) {
 		PluginRuntime& runtime = **record;
 		TeardownOwner(runtime);
 		if (freeLibrary && runtime.module != nullptr && !runtime.keepModuleLoaded.load()) {
-			FreeLibrary(static_cast<HMODULE>(runtime.module));
+			if (detail::GuardedFreeLibrary(runtime.module) != detail::CallStatus::Ok) {
+				log_->Write(LogLevel::Error, Format("Plugin '%s' crashed during FreeLibrary (exception 0x%08lx)",
+				                                    runtime.id.c_str(), detail::LastFaultCode()));
+			}
 			runtime.module = nullptr;
 		}
 	}
@@ -1104,6 +1266,31 @@ void Core::HandleOpenEventFault(ol_plugin owner, uint32_t eventId, const api::Fa
 		DisableFaultedPlugin(&runtime->context, runtime, "an event callback");
 		// This thread is inside event callbacks, maybe of other plugins that fault right now on other threads, each
 		// waiting for the other: nothing here may wait for a callback. The drain happens when this thread is out of them.
+		openApi_->DetachPlugin(runtime->openHandle);
+		openApi_->SetPluginState(runtime->openHandle, OL_PLUGIN_STATE_FAULTED);
+	} catch (...) {
+	}
+}
+
+void Core::HandleOpenOverlayFault(ol_plugin owner, const api::FaultCapture& fault) noexcept {
+	const unsigned long code = fault.code;
+	try {
+		openApi_->ClosePlugin(owner);
+		const auto runtime = ResolveOpenRuntime(owner);
+		if (runtime) {
+			runtime->faultCode = code;
+			runtime->faulted   = true;
+		}
+		const std::string id = runtime ? runtime->id : Format("#%llu", static_cast<unsigned long long>(owner.value));
+		log_->Write(LogLevel::Error, Format("Plugin '%s' crashed in an overlay callback (exception 0x%08lx); its overlays were removed.",
+		                                    id.c_str(), code));
+		if (RunFatalPathInGameplay(id.c_str(), "an overlay callback", &fault)) {
+			return;
+		}
+		if (!runtime) {
+			return;
+		}
+		DisableFaultedPlugin(&runtime->context, runtime, "an overlay callback");
 		openApi_->DetachPlugin(runtime->openHandle);
 		openApi_->SetPluginState(runtime->openHandle, OL_PLUGIN_STATE_FAULTED);
 	} catch (...) {

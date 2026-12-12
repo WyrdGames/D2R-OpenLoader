@@ -218,9 +218,15 @@ OpenServices::~OpenServices() {
 
 void OpenServices::Connect(api::OlSession& session) {
 	session_              = &session;
-	session.onClosePlugin = [this](ol_plugin plugin) { uiExt_.ClosePlugin(plugin); };
-	session.onPluginIdle  = [this](ol_plugin plugin) { return uiExt_.PluginIdle(plugin); };
+	session.onClosePlugin = [this](ol_plugin plugin) {
+		uiExt_.ClosePlugin(plugin);
+		overlay_.OnPluginUnload(plugin);
+	};
+	session.onPluginIdle  = [this](ol_plugin plugin) {
+		return uiExt_.PluginIdle(plugin) && overlay_.PluginIdle(plugin);
+	};
 	uiExt_.SetDrainedHook([&session] { session.NotifyDrained(); });
+	overlay_.SetDrainedHook([&session] { session.NotifyDrained(); });
 }
 
 void OpenServices::SetPhase(uint32_t phase) noexcept {
@@ -231,15 +237,18 @@ void OpenServices::BindUi(const ol_ui_backend* backend, void* userData, const Ui
 	// Withdrawing the table keeps the thread: UI-ext and queued cleanup still need it.
 	if (backend != nullptr) {
 		ui_.SetUiThread(ui.id, ui.post);
+		overlay_.SetUiThread(ui.id, ui.post);
 		uiExt_.SetUiThread(ui.id, ui.post);
 	}
 	ui_.SetBackend(backend, userData);
+	overlay_.SetBackend(backend, userData);
 }
 
 ol_result OpenServices::BindUiExt(const ol_ui_ext_backend* backend, void* userData, const UiThread& ui) noexcept {
 	// The thread changes only once the backend bound before is gone: its teardown belongs to its own.
 	return uiExt_.Bind(backend, userData, [this, &ui] {
 		ui_.SetUiThread(ui.id, ui.post);
+		overlay_.SetUiThread(ui.id, ui.post);
 		uiExt_.SetUiThread(ui.id, ui.post);
 	});
 }
@@ -252,11 +261,33 @@ ServiceTable OpenServices::Find(uint32_t serviceId) const noexcept {
 		return {&OfflineNetTable(), OL_NET_VERSION_1_1};
 	case OL_SERVICE_UI:
 		return ui_.HasBackend() ? ServiceTable {ui_.Table(), OL_UI_VERSION} : ServiceTable {};
+	case OL_SERVICE_OVERLAY:
+		return {overlay_.Table(), OL_OVERLAY_VERSION};
 	case OL_SERVICE_UI_EXT:
 		return uiExt_.Bound() ? ServiceTable {uiExt_.Table(), OL_UI_EXT_VERSION} : ServiceTable {};
 	default:
 		return {};
 	}
+}
+
+uint64_t OpenServices::Capabilities() const noexcept {
+	uint64_t caps = OL_CAP_OVERLAY;
+	if (ui_.HasBackend()) {
+		caps |= OL_CAP_UI | OL_CAP_UI_THREAD;
+	}
+	if (uiExt_.Bound()) {
+		caps |= OL_CAP_UI_EXT | OL_CAP_UI_THREAD;
+	}
+	return caps;
+}
+
+void OpenServices::RunOverlayFrame(uint64_t frameIndex, int32_t viewportWidth, int32_t viewportHeight) {
+	overlay_.RunFrame(frameIndex, viewportWidth, viewportHeight);
+}
+
+void OpenServices::SetOverlayCallbackGuard(frontend::v1::OverlayService::CallbackGuard guard,
+                                           frontend::v1::OverlayService::FaultFn onFault) {
+	overlay_.SetCallbackGuard(guard, std::move(onFault));
 }
 
 ol_result OpenServices::Query(uint32_t serviceId, uint32_t minVersion, const void** outTable) const noexcept {
@@ -276,10 +307,12 @@ ol_result OpenServices::Query(uint32_t serviceId, uint32_t minVersion, const voi
 
 void OpenServices::QuiescePlugin(ol_plugin plugin) noexcept {
 	uiExt_.QuiescePlugin(plugin);
+	overlay_.QuiescePlugin(plugin);
 }
 
 void OpenServices::RemovePlugin(ol_plugin plugin) noexcept {
 	uiExt_.OnPluginUnload(plugin);
+	overlay_.OnPluginUnload(plugin);
 	ui_.OnPluginUnload(plugin);
 }
 

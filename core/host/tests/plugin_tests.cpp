@@ -5,11 +5,13 @@
 
 #include <openloader/api/ol_dispatch.h>
 #include <openloader/core/core.h>
+#include <openloader/core/host_session.h>
 #include <openloader/core/startup_settings.h>
 #include <openloader/host/backend/ui_ext.h>
 #include <openloader/client/ui_ext.h>
 #include <openloader/host/backend/ui.h>
 #include <openloader/net.h>
+#include <openloader/presentation.h>
 
 #include <D2RLPlugin/diagnostics.h>
 
@@ -130,9 +132,10 @@ struct Host {
 	FaultPolicy            policy     = FaultPolicy::Disable;
 	std::unique_ptr<Core>  core;
 
-	explicit Host(uintptr_t gameImage = 0) {
+	explicit Host(uintptr_t gameImage = 0, fs::path hostConfigPath = {}) {
 		CoreOptions options;
 		options.gameImageBase  = gameImage;
+		options.hostConfigPath = std::move(hostConfigPath);
 		options.log            = &log;
 		options.console        = &console;
 		options.patching       = &patching;
@@ -1627,6 +1630,19 @@ void OpenApiRealPlugins() {
 	game.Put(REAL_PLUGIN_openloader_lua, LoadScope::Global, L"openloader-lua.dll");
 	game.Put(REAL_PLUGIN_openloader_menu, LoadScope::Global, L"openloader-menu.dll");
 	game.Put(FIXTURE_DLL_good, LoadScope::Global, L"good.dll");
+	const ScopeLayout globalLayout = ResolveScope(game.settings, LoadScope::Global);
+	const fs::path luaConfig = globalLayout.configDirectory / L"openloader-lua.toml";
+	fs::create_directories(luaConfig.parent_path());
+	{
+		std::ofstream out(luaConfig, std::ios::binary | std::ios::trunc);
+		out << "scripts = \"probe\"\nhot_reload = true\n";
+	}
+	const fs::path luaScript = globalLayout.pluginDirectory / L"openloader-lua" / L"scripts" / L"probe.lua";
+	fs::create_directories(luaScript.parent_path());
+	{
+		std::ofstream out(luaScript, std::ios::binary | std::ios::trunc);
+		out << "ol.core.log(2, \"lua-config-probe:\" .. tostring(ol.core.config_get(\"hot_reload\")))\n";
+	}
 	Host host;
 	const LoadReport report = host.core->LoadStartupPlugins(game.settings);
 	for (const auto& event : report.events) {
@@ -1639,11 +1655,292 @@ void OpenApiRealPlugins() {
 	// The offline net table lets the Lua runtime load; without a UI backend the menu loads with its title menu off.
 	Expect(report, LoadEventKind::Loaded, L"openloader-lua.dll", "Loaded global plugin 'openloader-lua'");
 	CHECK_EQ(report.Count(LoadEventKind::Failed), size_t {0});
+	CHECK(LoggedContaining(host, "lua-config-probe:true"));
 	CHECK(LoggedContaining(host, "the title menu is off: the UI service is unavailable (" + std::to_string(OL_ERR_UNSUPPORTED)));
 	host.core->UnloadLoadedPlugins();
 #else
 	CHECK(!"the openloader-lua and openloader-menu targets are not part of this build");
 #endif
+}
+
+void UnreadableDllFails() {
+	Game game("unreadable_dll_fails");
+	const fs::path modPlugins = ResolveScope(game.settings, LoadScope::Mod).pluginDirectory;
+	fs::create_directories(modPlugins);
+	const fs::path corrupt = modPlugins / L"corrupt.dll";
+	{
+		std::ofstream out(corrupt, std::ios::binary | std::ios::trunc);
+		out << "not a valid pe dll";
+	}
+	const ProbeResult probe = ProbePluginCandidate(corrupt.wstring(), LoadScope::Mod, 0, {});
+	CHECK(probe.outcome == ProbeOutcome::Failed);
+	CHECK_EQ(probe.title, std::string("Windows could not load the plugin"));
+	CHECK(probe.detail.find("old alpha") == std::string::npos);
+
+	Host host;
+	const LoadReport report = host.core->LoadStartupPlugins(game.settings);
+	CHECK_EQ(report.Count(LoadEventKind::Failed), size_t {1});
+	CHECK_EQ(report.Count(LoadEventKind::Rejected), size_t {0});
+	Expect(report, LoadEventKind::Failed, L"corrupt.dll", "Windows could not load the plugin");
+}
+
+void OpenApiGameFrameFault() {
+	Game game("open_api_game_frame_fault");
+	game.Put(FIXTURE_DLL_open_frame_fault, LoadScope::Mod, L"a_frame_fault.dll");
+	game.Put(FIXTURE_DLL_open_frame_ok, LoadScope::Mod, L"b_frame_ok.dll");
+	Host host;
+	const LoadReport report = host.core->LoadStartupPlugins(game.settings);
+	CHECK_EQ(report.Count(LoadEventKind::Loaded), size_t {2});
+	openloader::test::ClearRecords();
+
+	host.core->OpenApi().Events().FireGameFrame(10);
+	CHECK(!host.fatal);
+	CHECK(HasRecord("openframe:open.frame.fault:10"));
+	CHECK(HasRecord("openframe:open.frame.ok:10"));
+	CHECK(Logged(host, "OL-PLUGIN-FAULT open.frame.fault policy=disable where=an event callback"));
+	const auto faulted = host.core->OpenApi().FindPlugin("open.frame.fault");
+	CHECK(faulted.has_value() && faulted->state == static_cast<uint32_t>(OL_PLUGIN_STATE_FAULTED));
+	const auto sibling = host.core->OpenApi().FindPlugin("open.frame.ok");
+	CHECK(sibling.has_value() && sibling->state == static_cast<uint32_t>(OL_PLUGIN_STATE_LOADED));
+
+	host.core->OpenApi().Events().FireGameFrame(11);
+	CHECK(FindRecord("openframe:open.frame.fault:11") < 0);
+	CHECK(HasRecord("openframe:open.frame.ok:11"));
+	host.core->UnloadLoadedPlugins();
+}
+
+void OpenApiOverlayFault() {
+	Game game("open_api_overlay_fault");
+	game.Put(FIXTURE_DLL_open_overlay_fault, LoadScope::Mod, L"a_overlay_fault.dll");
+	game.Put(FIXTURE_DLL_open_overlay_ok, LoadScope::Mod, L"b_overlay_ok.dll");
+	Host host;
+	const LoadReport report = host.core->LoadStartupPlugins(game.settings);
+	CHECK_EQ(report.Count(LoadEventKind::Loaded), size_t {2});
+	openloader::test::ClearRecords();
+
+	host.core->RunOpenOverlayFrame(20, 1920, 1080);
+	CHECK(!host.fatal);
+	CHECK(HasRecord("openoverlay:open.overlay.fault:20"));
+	CHECK(HasRecord("openoverlay:open.overlay.ok:20"));
+	CHECK(Logged(host, "OL-PLUGIN-FAULT open.overlay.fault policy=disable where=an overlay callback"));
+	const auto faulted = host.core->OpenApi().FindPlugin("open.overlay.fault");
+	CHECK(faulted.has_value() && faulted->state == static_cast<uint32_t>(OL_PLUGIN_STATE_FAULTED));
+	const auto sibling = host.core->OpenApi().FindPlugin("open.overlay.ok");
+	CHECK(sibling.has_value() && sibling->state == static_cast<uint32_t>(OL_PLUGIN_STATE_LOADED));
+
+	host.core->RunOpenOverlayFrame(21, 1920, 1080);
+	CHECK(FindRecord("openoverlay:open.overlay.fault:21") < 0);
+	CHECK(HasRecord("openoverlay:open.overlay.ok:21"));
+	host.core->UnloadLoadedPlugins();
+}
+
+void OpenApiConfig() {
+	Game game("open_api_config");
+	game.Put(FIXTURE_DLL_open_config, LoadScope::Mod, L"open_config.dll");
+	const fs::path pluginToml = ResolveScope(game.settings, LoadScope::Mod).configDirectory / L"open.config.toml";
+	fs::create_directories(pluginToml.parent_path());
+	{
+		std::ofstream out(pluginToml, std::ios::binary | std::ios::trunc);
+		out << "hot_reload = true\nmax_items = 42\nscale = 1.5\nscripts = \"hud,loot\"\n";
+	}
+	const fs::path hostToml = game.root / L"OpenLoader.toml";
+	{
+		std::ofstream out(hostToml, std::ios::binary | std::ios::trunc);
+		out << "[core]\nlog_level = \"debug\"\n\n[\"open.config\"]\nfrom_host = \"yes\"\n";
+	}
+	Host host(0, hostToml);
+	openloader::test::ClearRecords();
+	const LoadReport report = host.core->LoadStartupPlugins(game.settings);
+	CHECK_EQ(report.Count(LoadEventKind::Loaded), size_t {1});
+	CHECK(HasRecord("openconfig:open.config:bool=0:1"));
+	CHECK(HasRecord("openconfig:open.config:int=0:42"));
+	CHECK(HasRecord("openconfig:open.config:float=0:15"));
+	CHECK(HasRecord("openconfig:open.config:str=" + std::to_string(OL_ERR_BUFFER_TOO_SMALL) + ":8:0:hud,loot"));
+	CHECK(HasRecord("openconfig:open.config:missing=" + std::to_string(OL_ERR_NOT_FOUND)));
+	CHECK(HasRecord("openconfig:open.config:wrong=" + std::to_string(OL_ERR_TYPE_MISMATCH)));
+	CHECK(HasRecord("openconfig:open.config:loader=0:debug"));
+	CHECK(HasRecord("openconfig:open.config:host=0:yes"));
+	host.core->UnloadLoadedPlugins();
+}
+
+void OpenApiUnloadFault() {
+	Game game("open_api_unload_fault");
+	game.Put(FIXTURE_DLL_open_good, LoadScope::Mod, L"a_good.dll");
+	game.Put(FIXTURE_DLL_open_unload_fault, LoadScope::Mod, L"b_unload_fault.dll");
+	Host host;
+	const LoadReport report = host.core->LoadStartupPlugins(game.settings);
+	CHECK_EQ(report.Count(LoadEventKind::Loaded), size_t {2});
+	openloader::test::ClearRecords();
+
+	host.core->UnloadLoadedPlugins(true);
+	CHECK(LoggedContaining(host, "Plugin 'open.unload.fault' crashed during shutdown"));
+	CHECK(HasRecord("openunload:open.unload.fault:self"));
+	CHECK(HasRecord("openunload:open.good:self"));
+}
+
+void OpenApiCapabilities() {
+	Game game("open_api_capabilities");
+	Host host;
+	CHECK_EQ(host.core->OpenApi().Capabilities(), uint64_t {OL_CAP_CONSOLE | OL_CAP_OVERLAY});
+	CHECK((host.core->OpenApi().Capabilities() & (OL_CAP_HOOKS | OL_CAP_DIRECT_JOIN | OL_CAP_UI | OL_CAP_UI_EXT)) == 0);
+
+	UiQueue ui;
+	const ol_ui_backend uiBackend = MakeFakeUiBackend();
+	host.core->BindOpenUi(&uiBackend, nullptr, ui.Binding());
+	CHECK_EQ(host.core->OpenApi().Capabilities(), uint64_t {OL_CAP_CONSOLE | OL_CAP_OVERLAY | OL_CAP_UI | OL_CAP_UI_THREAD});
+
+	ol_ui_ext_backend extBackend {};
+	extBackend.structSize = OL_UI_EXT_BACKEND_V1_SIZE;
+	CHECK(host.core->BindOpenUiExt(&extBackend, nullptr, ui.Binding()) == OL_OK);
+	CHECK_EQ(host.core->OpenApi().Capabilities(),
+	         uint64_t {OL_CAP_CONSOLE | OL_CAP_OVERLAY | OL_CAP_UI | OL_CAP_UI_EXT | OL_CAP_UI_THREAD});
+
+	host.core->BindOpenUi(nullptr, nullptr, ui.Binding());
+	CHECK_EQ(host.core->OpenApi().Capabilities(), uint64_t {OL_CAP_CONSOLE | OL_CAP_OVERLAY | OL_CAP_UI_EXT | OL_CAP_UI_THREAD});
+	CHECK(host.core->BindOpenUiExt(nullptr, nullptr, ui.Binding()) == OL_OK);
+	CHECK_EQ(host.core->OpenApi().Capabilities(), uint64_t {OL_CAP_CONSOLE | OL_CAP_OVERLAY});
+
+#ifdef REAL_PLUGIN_sample_client_hud
+	game.Put(REAL_PLUGIN_sample_client_hud, LoadScope::Global, L"sample_client_hud.dll");
+	const LoadReport report = host.core->LoadStartupPlugins(game.settings);
+	CHECK_EQ(report.Count(LoadEventKind::Loaded), size_t {1});
+	CHECK_EQ(report.Count(LoadEventKind::Skipped), size_t {0});
+	Expect(report, LoadEventKind::Loaded, L"sample_client_hud.dll", "Loaded global plugin 'sample.client_hud'");
+	host.core->RunOpenOverlayFrame(1, 1920, 1080);
+	host.core->UnloadLoadedPlugins();
+#endif
+}
+
+void HostSessionOpenLifecycle() {
+	struct MiniRegistry final : openloader::internal::Registry {
+		std::map<openloader::internal::ComponentId, std::pair<uint32_t, void*>> entries;
+		bool publish(openloader::internal::ComponentId id, uint32_t version, void* iface) noexcept override {
+			if (iface == nullptr || entries.contains(id)) return false;
+			entries[id] = {version, iface};
+			return true;
+		}
+		void* find(openloader::internal::ComponentId id, uint32_t minVersion) const noexcept override {
+			const auto it = entries.find(id);
+			return it != entries.end() && it->second.first >= minVersion ? it->second.second : nullptr;
+		}
+		void withdraw(openloader::internal::ComponentId id) noexcept override { entries.erase(id); }
+		void setCapability(openloader::internal::Capability, openloader::internal::Availability, const char*) noexcept override {}
+		openloader::internal::Availability capability(openloader::internal::Capability) const noexcept override {
+			return openloader::internal::Availability::Available;
+		}
+		const char* capabilityDetail(openloader::internal::Capability) const noexcept override { return ""; }
+	};
+	struct MiniHost final : openloader::internal::HostServices {
+		openloader::internal::AttachSnapshot snap;
+		const openloader::internal::AttachSnapshot& attach() const noexcept override { return snap; }
+		bool hasLogSink() const noexcept override { return true; }
+		bool hasPostToGameThread() const noexcept override { return false; }
+		bool hasVfsRead() const noexcept override { return false; }
+		bool hasGameSymbols() const noexcept override { return false; }
+		int32_t resolveGameSymbol(const char*, ol_symbol_kind_t, uint64_t*) noexcept override { return OL_SYM_NOT_FOUND; }
+		void log(ol_log_level_t, const char*, const char*) noexcept override {}
+		int32_t postToGameThread(ol_task_fn, void*) noexcept override { return OL_ERR_UNAVAILABLE; }
+		int32_t vfsRead(const char*, void*, size_t, size_t*) noexcept override { return OL_ERR_UNAVAILABLE; }
+	};
+	struct MiniHub final : openloader::internal::LifecycleHub {
+		std::vector<openloader::internal::LifecycleSink*> sinks;
+		bool down = false;
+		bool addSink(openloader::internal::LifecycleSink& s) noexcept override {
+			sinks.push_back(&s);
+			return true;
+		}
+		void removeSink(openloader::internal::LifecycleSink& s) noexcept override { std::erase(sinks, &s); }
+		bool shutdownRequested() const noexcept override { return down; }
+	};
+	struct MiniQueues final : openloader::internal::ThreadQueues {
+		bool isGameThread() const noexcept override { return true; }
+		bool isUiThread() const noexcept override { return true; }
+		openloader::internal::QueueStatus postToGame(const openloader::internal::Task&) noexcept override {
+			return openloader::internal::QueueStatus::Accepted;
+		}
+		openloader::internal::QueueStatus postToUi(const openloader::internal::Task&) noexcept override {
+			return openloader::internal::QueueStatus::Accepted;
+		}
+		openloader::internal::ThreadRoleLatch::Result enterCallback(openloader::internal::ThreadRole) noexcept override {
+			return openloader::internal::ThreadRoleLatch::Result::Matched;
+		}
+		size_t drain(openloader::internal::ThreadRole) noexcept override { return 0; }
+		void cancelOwner(openloader::internal::OwnerToken) noexcept override {}
+		void shutdown() noexcept override {}
+	};
+
+	Game game("host_session_open_lifecycle");
+	const fs::path plugins = game.root / L"plugins";
+	fs::create_directories(plugins);
+	openloader::test::CopyFile(FIXTURE_DLL_open_frame_fault, plugins / L"a_fault.dll");
+	openloader::test::CopyFile(FIXTURE_DLL_open_frame_ok, plugins / L"b_ok.dll");
+
+	MiniRegistry registry;
+	MiniHost     hostServices;
+	MiniHub      hub;
+	MiniQueues   queues;
+	registry.publish(openloader::internal::ComponentId::LifecycleHub, 1, &hub);
+	registry.publish(openloader::internal::ComponentId::ThreadQueues, 1, &queues);
+
+	const std::string pluginDirUtf8 = Utf8(plugins);
+	hostServices.snap.pluginDir     = pluginDirUtf8;
+	HostSession session(registry, hostServices.snap, hostServices);
+	CHECK(session.Link());
+
+	int      readyCount = 0;
+	int      shutdownCount = 0;
+	uint32_t createdSession = 0;
+	uint32_t destroyedSession = 0;
+	const ol_plugin observer {90001};
+	ol_subscription sub {};
+	auto& events = session.CoreRef().OpenApi().Events();
+	CHECK(events.Subscribe(observer, OL_EVENT_READY, OL_THREAD_ANY, 0,
+	                       [](const ol_event*, void* ud) OL_NOEXCEPT { ++*static_cast<int*>(ud); }, &readyCount, &sub)
+	      == OL_OK);
+	CHECK(events.Subscribe(observer, OL_EVENT_SHUTDOWN, OL_THREAD_ANY, 0,
+	                       [](const ol_event*, void* ud) OL_NOEXCEPT { ++*static_cast<int*>(ud); }, &shutdownCount, &sub)
+	      == OL_OK);
+	CHECK(events.Subscribe(observer, OL_EVENT_SESSION_CREATE, OL_THREAD_ANY, 0,
+	                       [](const ol_event* ev, void* ud) OL_NOEXCEPT {
+		                       *static_cast<uint32_t*>(ud) = reinterpret_cast<const ol_event_session*>(ev)->sessionId;
+	                       },
+	                       &createdSession, &sub)
+	      == OL_OK);
+	CHECK(events.Subscribe(observer, OL_EVENT_SESSION_DESTROY, OL_THREAD_ANY, 0,
+	                       [](const ol_event* ev, void* ud) OL_NOEXCEPT {
+		                       *static_cast<uint32_t*>(ud) = reinterpret_cast<const ol_event_session*>(ev)->sessionId;
+	                       },
+	                       &destroyedSession, &sub)
+	      == OL_OK);
+
+	CHECK_EQ(session.loadAll(), OL_OK);
+	CHECK_EQ(session.loadedCount(), size_t {2});
+	session.attachEnded();
+	CHECK_EQ(session.CoreRef().OpenApi().Phase(), static_cast<uint32_t>(OL_PHASE_RUNNING));
+	CHECK_EQ(readyCount, 1);
+
+	openloader::test::ClearRecords();
+	for (auto* s : hub.sinks) s->onFrame(42);
+	CHECK(HasRecord("openframe:open.frame.fault:42"));
+	CHECK(HasRecord("openframe:open.frame.ok:42"));
+	const auto faulted = session.CoreRef().OpenApi().FindPlugin("open.frame.fault");
+	CHECK(faulted.has_value() && faulted->state == static_cast<uint32_t>(OL_PLUGIN_STATE_FAULTED));
+
+	for (auto* s : hub.sinks) s->onFrame(43);
+	CHECK(FindRecord("openframe:open.frame.fault:43") < 0);
+	CHECK(HasRecord("openframe:open.frame.ok:43"));
+
+	for (auto* s : hub.sinks) s->onGameCreate(7);
+	CHECK_EQ(createdSession, uint32_t {7});
+	for (auto* s : hub.sinks) s->onGameDestroy(7);
+	CHECK_EQ(destroyedSession, uint32_t {7});
+
+	hub.down = true;
+	for (auto* s : hub.sinks) s->onShutdown();
+	CHECK_EQ(session.CoreRef().OpenApi().Phase(), static_cast<uint32_t>(OL_PHASE_SHUTDOWN));
+	CHECK_EQ(shutdownCount, 1);
+
+	session.Unlink();
 }
 
 }
@@ -1702,6 +1999,13 @@ int main(int argc, char** argv) {
 		{"open_api_event_fault_gameplay", OpenApiEventFaultGameplay},
 		{"open_api_event_fault_stops_ui_callbacks", OpenApiEventFaultStopsUiCallbacks},
 		{"open_api_real_plugins", OpenApiRealPlugins},
+		{"unreadable_dll_fails", UnreadableDllFails},
+		{"open_api_game_frame_fault", OpenApiGameFrameFault},
+		{"open_api_overlay_fault", OpenApiOverlayFault},
+		{"open_api_config", OpenApiConfig},
+		{"open_api_unload_fault", OpenApiUnloadFault},
+		{"open_api_capabilities", OpenApiCapabilities},
+		{"host_session_open_lifecycle", HostSessionOpenLifecycle},
 	};
 	const auto scenario = scenarios.find(argv[1]);
 	if (scenario == scenarios.end()) {

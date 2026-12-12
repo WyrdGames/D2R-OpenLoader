@@ -24,6 +24,7 @@ inline constexpr uint32_t PluginInfoMinimumSize = D2RL::PluginInfoRequiredSize; 
 // What a resource-only mapping shows without running any of the DLL's code.
 struct ImageFacts {
 	bool                    mapped = false;
+	uint32_t                windowsError = 0;
 	std::optional<uint32_t> manifestAbi;              // as ReadManifestAbi
 	bool                    exportsOpenQuery = false; // the export table names ol_plugin_query
 };

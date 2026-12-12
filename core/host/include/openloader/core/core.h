@@ -130,6 +130,7 @@ struct CoreOptions {
 	// filled in per fault). Tests substitute the spawn and end steps.
 	CrashDumpOptions      crashDump;
 	bool                  enableCrashDumps = true;
+	std::filesystem::path hostConfigPath;
 	// Test seam: called once a plugin's load export has returned and passed its fault check, just before the plugin is
 	// published. A fault raised from here must still stop the load.
 	std::function<void(const PluginRuntime&)> beforePublish;
@@ -199,6 +200,7 @@ public:
 	void BindOpenUi(const ol_ui_backend* backend, void* userData, const UiThread& ui);
 	// Serves OL_SERVICE_UI_EXT over the host's UI-ext backend, on the same thread rule; returns the bind result.
 	ol_result BindOpenUiExt(const ol_ui_ext_backend* backend, void* userData, const UiThread& ui) noexcept;
+	void      RunOpenOverlayFrame(uint64_t frameIndex, int32_t viewportWidth = 0, int32_t viewportHeight = 0);
 
 	// Replaces CoreOptions::dependencies. Call before any plugin loads; the
 	// unload path reads it without synchronization.
@@ -300,6 +302,12 @@ private:
 	void FinishLoadRound(const LoadReport& report, size_t excluded = 0);
 	[[nodiscard]] std::shared_ptr<PluginRuntime> ResolveOpenRuntime(ol_plugin self) const;
 	ol_result OpenPath(ol_plugin self, uint32_t kind, char* buffer, size_t capacity, size_t* outLength) const;
+	ol_result ResolveOpenConfig(ol_plugin self, uint32_t scope, const char* key, ConfigDocument& outDoc) const;
+	ol_result OpenConfigGetBool(ol_plugin self, uint32_t scope, const char* key, int32_t* outValue) const;
+	ol_result OpenConfigGetInt(ol_plugin self, uint32_t scope, const char* key, int64_t* outValue) const;
+	ol_result OpenConfigGetFloat(ol_plugin self, uint32_t scope, const char* key, double* outValue) const;
+	ol_result OpenConfigGetString(ol_plugin self, uint32_t scope, const char* key, char* buffer, size_t capacity,
+	                              size_t* outLength) const;
 	void LoadScopeDirect(const LoaderSettings& settings, D2RL::LoadScope scope, LoadReport& report);
 	void LoadWithExplicitOrder(const LoaderSettings& settings, const std::vector<D2RL::LoadScope>& scopes,
 	                           LoadReport& report);
@@ -310,12 +318,14 @@ private:
 	void DisableFaultedPlugin(const D2RL::PluginContext* context, const std::shared_ptr<PluginRuntime>& runtime,
 	                          std::string_view what) noexcept;
 	void HandleOpenEventFault(ol_plugin owner, uint32_t eventId, const api::FaultCapture& fault) noexcept;
+	void HandleOpenOverlayFault(ol_plugin owner, const api::FaultCapture& fault) noexcept;
 	// A lease-retained plugin keeps its id and module path until the session ends.
 	[[nodiscard]] bool HeldFromEarlierLoad(const PluginCandidate& candidate) const;
 	// Keeps the record of a lease-retained plugin; SweepRetainedPlugins drops it.
 	void ForgetRuntime(const D2RL::PluginContext* context);
 	// Session end: removes what the lease-retained plugins registered, and their records.
 	void SweepRetainedPlugins();
+	void SyncOpenCapabilities() noexcept;
 	void Report(LoadReport& report, LoadEvent event);
 
 	CoreOptions     options_;

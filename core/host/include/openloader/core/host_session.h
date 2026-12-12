@@ -155,9 +155,13 @@ public:
 	[[nodiscard]] const LoadReport&   Report() const noexcept { return report_; }
 
 private:
-	class ShutdownSink final : public internal::LifecycleSink {
+	class OpenLifecycleSink final : public internal::LifecycleSink {
 	public:
-		explicit ShutdownSink(HostSession& session) noexcept : session_(session) {}
+		explicit OpenLifecycleSink(HostSession& session) noexcept : session_(session) {}
+		void onFrame(uint64_t frameIndex) noexcept override;
+		void onUiFrame(uint64_t frameIndex) noexcept override;
+		void onGameCreate(uint32_t sessionId) noexcept override;
+		void onGameDestroy(uint32_t sessionId) noexcept override;
 		void onShutdown() noexcept override;
 
 	private:
@@ -193,6 +197,7 @@ private:
 	std::vector<std::unique_ptr<internal::LifecycleSink>> ownedSinks_;
 	LoadReport                        report_;
 	bool                              loaded_ = false;
+	std::atomic<bool>                 readyFired_ {false};
 };
 
 }

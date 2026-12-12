@@ -7,6 +7,7 @@ add_executable(ui_contract_test
     ${CMAKE_SOURCE_DIR}/services/frontend/v1/src/frame_listener.cpp)
 target_include_directories(ui_contract_test PRIVATE
     ${CMAKE_SOURCE_DIR}/sdk/include
+    ${CMAKE_SOURCE_DIR}/core/api/include
     ${CMAKE_SOURCE_DIR}/services/frontend/v1/include)
 target_compile_features(ui_contract_test PRIVATE cxx_std_20)
 if(MSVC)
