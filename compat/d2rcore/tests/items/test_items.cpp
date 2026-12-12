@@ -294,6 +294,7 @@ struct TS {
     ResolvedPage resolved_page = {};
     uint32_t apply_page_grid_ret = 0;
     uint32_t local_page_move_ret = 0;
+    int      local_page_move_calls = 0;
     uint32_t evaluate_policy_ret = 0;
     uint32_t evaluate_decision = 0;
     bool    dispatch_inv_use_ret = false;
@@ -312,7 +313,13 @@ struct TS {
     StatRangeAnalysis range_analysis_ret = {};
     bool    grid_accepts_ret = false;
     uint32_t move_stock_ret = 0;
+    int      move_stock_calls = 0;
     uint32_t move_page_ret = 0;
+    int      move_page_calls = 0;
+    int      feedback_calls = 0;
+    int32_t  feedback_unit_id = -1;
+    int32_t  feedback_unit_type = -1;
+    intptr_t feedback_kind = -1;
     bool    native_grid_ok = true;
     uint32_t native_grid_w = 4, native_grid_h = 3;
     PageUse page_use_ret = {};
@@ -526,7 +533,12 @@ static void fake_send_cmd(void* buf, intptr_t) {
     ts.cmd_sent = true;
     std::memcpy(&ts.last_cmd, buf, sizeof(FCmdChron));
 }
-static void fake_feedback(int32_t, int32_t, intptr_t) {}
+static void fake_feedback(int32_t unit_id, int32_t unit_type, intptr_t kind) {
+    ++ts.feedback_calls;
+    ts.feedback_unit_id = unit_id;
+    ts.feedback_unit_type = unit_type;
+    ts.feedback_kind = kind;
+}
 static bool fake_charm_active(uint8_t) { return ts.charm_active_ret; }
 static uint32_t fake_inactive_tint() { return ts.inactive_tint_ret; }
 static bool fake_pposi() { return ts.pposi_ret; }
@@ -543,6 +555,7 @@ static uint32_t fake_apply_grid(void*, const ResolvedPage*) {
     return ts.apply_page_grid_ret;
 }
 static uint32_t fake_local_move(uint64_t, uint64_t, uint32_t, uint32_t, uint32_t) {
+    ++ts.local_page_move_calls;
     return ts.local_page_move_ret;
 }
 static uint32_t fake_eval_policy(uint64_t, void*, uint32_t, uint32_t* d) {
@@ -579,9 +592,11 @@ static bool fake_grid_accepts(void*, const ResolvedPage*) {
     return ts.grid_accepts_ret;
 }
 static uint32_t fake_move_stock(uint64_t, uint64_t, int32_t, int32_t) {
+    ++ts.move_stock_calls;
     return ts.move_stock_ret;
 }
 static uint32_t fake_move_page(uint64_t, uint64_t, int32_t, int32_t) {
+    ++ts.move_page_calls;
     return ts.move_page_ret;
 }
 static bool fake_native_grid(uint32_t* w, uint32_t* h) {
@@ -1652,6 +1667,113 @@ static void V28() {
     ts.classify_grid_ret = kOrphan;
     int dummy;
     EX<void(void*, uint64_t)>(1048)(&dummy, 0);
+    CR_CHECK(!ts.orig_called);
+}
+
+static void test_activate_grid_policy_rejected_raises_refusal() {
+    FUnit player{};
+    player.type = C_UNIT_TYPE_PLAYER;
+    player.id = 77;
+    FGridW stock_grid{10, 4};
+    FGridW page_grid{4, 3};
+    const uint64_t cell = (uint64_t{2} << 32) | uint64_t{1};
+
+    ts.reset();
+    ts.classify_grid_ret = kBound;
+    ts.classify_claim = {1, 2, nullptr, true};
+    ts.input_key_down_ret = true;
+    ts.resolve_page_ret = kSuccess;
+    ts.resolved_page = {&player, 4, 3};
+    ts.apply_page_grid_ret = 0;
+    ts.move_page_ret = kPolicyRejected;
+    EX<void(void*, uint64_t)>(1048)(&page_grid, cell);
+    CR_CHECK_EQ(ts.move_page_calls, 1);
+    CR_CHECK_EQ(ts.feedback_calls, 1);
+    CR_CHECK_EQ(ts.feedback_unit_id, 77);
+    CR_CHECK_EQ(ts.feedback_unit_type, static_cast<int32_t>(C_UNIT_TYPE_PLAYER));
+    CR_CHECK_EQ(ts.feedback_kind, C_FEEDBACK_REFUSED);
+    CR_CHECK(!ts.orig_called);
+
+    ts.reset();
+    ts.classify_grid_ret = kNativeWhileBound;
+    ts.classify_claim = {1, 2, &page_grid, true};
+    ts.input_key_down_ret = true;
+    ts.resolve_page_ret = kSuccess;
+    ts.resolved_page = {&player, 4, 3};
+    ts.grid_accepts_ret = true;
+    ts.apply_page_grid_ret = 0;
+    ts.move_stock_ret = kPolicyRejected;
+    EX<void(void*, uint64_t)>(1048)(&stock_grid, cell);
+    CR_CHECK_EQ(ts.move_stock_calls, 1);
+    CR_CHECK_EQ(ts.feedback_calls, 1);
+    CR_CHECK_EQ(ts.feedback_unit_id, 77);
+    CR_CHECK_EQ(ts.feedback_unit_type, static_cast<int32_t>(C_UNIT_TYPE_PLAYER));
+    CR_CHECK_EQ(ts.feedback_kind, C_FEEDBACK_REFUSED);
+    CR_CHECK(!ts.orig_called);
+
+    ts.reset();
+    ts.classify_grid_ret = kBound;
+    ts.classify_claim = {1, 2, nullptr, true};
+    ts.input_key_down_ret = false;
+    ts.resolve_page_ret = kSuccess;
+    ts.resolved_page = {&player, 4, 3};
+    ts.apply_page_grid_ret = 0;
+    ts.local_page_move_ret = kPolicyRejected;
+    EX<void(void*, uint64_t)>(1048)(&page_grid, cell);
+    CR_CHECK_EQ(ts.local_page_move_calls, 1);
+    CR_CHECK_EQ(ts.feedback_calls, 1);
+    CR_CHECK_EQ(ts.feedback_unit_id, 77);
+    CR_CHECK_EQ(ts.feedback_unit_type, static_cast<int32_t>(C_UNIT_TYPE_PLAYER));
+    CR_CHECK_EQ(ts.feedback_kind, C_FEEDBACK_REFUSED);
+    CR_CHECK(!ts.orig_called);
+}
+
+static void test_activate_grid_conflict_does_not_fall_through() {
+    FUnit player{};
+    player.type = C_UNIT_TYPE_PLAYER;
+    player.id = 77;
+    FGridW stock_grid{10, 4};
+    FGridW page_grid{4, 3};
+    const uint64_t cell = (uint64_t{2} << 32) | uint64_t{1};
+
+    ts.reset();
+    ts.classify_grid_ret = kBound;
+    ts.classify_claim = {1, 2, nullptr, true};
+    ts.input_key_down_ret = true;
+    ts.resolve_page_ret = kSuccess;
+    ts.resolved_page = {&player, 4, 3};
+    ts.apply_page_grid_ret = 0;
+    ts.move_page_ret = kConflict;
+    EX<void(void*, uint64_t)>(1048)(&page_grid, cell);
+    CR_CHECK_EQ(ts.move_page_calls, 1);
+    CR_CHECK_EQ(ts.feedback_calls, 0);
+    CR_CHECK(!ts.orig_called);
+
+    ts.reset();
+    ts.classify_grid_ret = kBound;
+    ts.classify_claim = {1, 2, nullptr, true};
+    ts.input_key_down_ret = false;
+    ts.resolve_page_ret = kSuccess;
+    ts.resolved_page = {&player, 4, 3};
+    ts.apply_page_grid_ret = 0;
+    ts.local_page_move_ret = kConflict;
+    EX<void(void*, uint64_t)>(1048)(&page_grid, cell);
+    CR_CHECK_EQ(ts.local_page_move_calls, 1);
+    CR_CHECK_EQ(ts.feedback_calls, 0);
+    CR_CHECK(!ts.orig_called);
+
+    ts.reset();
+    ts.classify_grid_ret = kNativeWhileBound;
+    ts.classify_claim = {1, 2, &page_grid, true};
+    ts.input_key_down_ret = true;
+    ts.resolve_page_ret = kSuccess;
+    ts.resolved_page = {&player, 4, 3};
+    ts.grid_accepts_ret = true;
+    ts.apply_page_grid_ret = 0;
+    ts.move_stock_ret = kConflict;
+    EX<void(void*, uint64_t)>(1048)(&stock_grid, cell);
+    CR_CHECK_EQ(ts.move_stock_calls, 1);
+    CR_CHECK_EQ(ts.feedback_calls, 0);
     CR_CHECK(!ts.orig_called);
 }
 
@@ -3405,6 +3527,8 @@ int main(int argc, char** argv) {
     V21(); V22();
     V23(); V24(); V25(); V25b(); V25c(); V25d();
     V26(); V27(); V28();
+    test_activate_grid_policy_rejected_raises_refusal();
+    test_activate_grid_conflict_does_not_fall_through();
     V29(); V30();
     V31(); V32();
     V33(); V34();

@@ -76,11 +76,21 @@ public:
 	bool                        tablesMissing = false;
 	std::vector<StashTab>       stash;
 	Result                      stashResult = Result::Success;
-	Result                      moveResult  = Result::Success;
-	int                         moves       = 0;
-	LocalPlayerPageMoveKind     lastKind    = LocalPlayerPageMoveKind::Unknown;
+	Result                      moveResult          = Result::Success;
+	int                         moves               = 0;
+	LocalPlayerPageMoveKind     lastKind            = LocalPlayerPageMoveKind::Unknown;
 	uint32_t                    lastX = 0, lastY = 0;
-	uint64_t                    lastPage = 0;
+	uint64_t                    lastPage            = 0;
+	Result                      pageToStockResult   = Result::Unsupported;
+	int                         pageToStockMoves    = 0;
+	uint64_t                    lastPageToStockPage = 0;
+	int32_t                     lastPageToStockX    = 0;
+	int32_t                     lastPageToStockY    = 0;
+	Result                      stockToPageResult   = Result::Unsupported;
+	int                         stockToPageMoves    = 0;
+	uint64_t                    lastStockToPagePage = 0;
+	int32_t                     lastStockToPageX    = 0;
+	int32_t                     lastStockToPageY    = 0;
 
 	void* UnitInventory(void* unit) noexcept override { return unit != nullptr ? static_cast<FakePlayer*>(unit)->inventory : nullptr; }
 	void* FirstItem(void* inventory) noexcept override { return static_cast<FakeInventory*>(inventory)->first; }
@@ -129,6 +139,20 @@ public:
 		lastX    = x;
 		lastY    = y;
 		return moveResult;
+	}
+	Result ExecuteMovePageToStock(uint64_t page, int32_t x, int32_t y) noexcept override {
+		++pageToStockMoves;
+		lastPageToStockPage = page;
+		lastPageToStockX    = x;
+		lastPageToStockY    = y;
+		return pageToStockResult;
+	}
+	Result ExecuteMoveStockToPage(uint64_t page, int32_t x, int32_t y) noexcept override {
+		++stockToPageMoves;
+		lastStockToPagePage = page;
+		lastStockToPageX    = x;
+		lastStockToPageY    = y;
+		return stockToPageResult;
 	}
 	void*    localPlayer = nullptr;
 	Result   gridResult  = Result::Success;
@@ -1512,6 +1536,87 @@ GAMEDATA_TEST(FailClosedLocalAndStockPageMoves) {
 	CHECK_EQ(f.game.lastY, 2u);
 	CHECK(pages.MovePageToStock(owner.key.generation, handle, 1, 2) == Result::Unsupported);
 	CHECK(pages.MoveStockToPage(owner.key.generation, handle, 1, 2) == Result::Unsupported);
+	CHECK(f.game.InventoryGame::ExecuteMovePageToStock(handle, 1, 2) == Result::Unsupported);
+	CHECK(f.game.InventoryGame::ExecuteMoveStockToPage(handle, 1, 2) == Result::Unsupported);
+}
+
+GAMEDATA_TEST(ForwardLocalAndStockPageMoves) {
+	Fixture        f;
+	auto&          owner   = f.Owner("test.owner");
+	auto&          pages   = f.Provider();
+	const auto*    service = f.Service(owner);
+	const uint64_t handle  = f.Register(owner);
+
+	const Result results[] {
+		Result::Success,
+		Result::Conflict,
+		Result::NotFound,
+		Result::PolicyRejected,
+		Result::CallbackFault,
+		Result::Busy,
+		Result::Unavailable,
+	};
+
+	int expectedLocalMoves       = 0;
+	int expectedPageToStockMoves = 0;
+	int expectedStockToPageMoves = 0;
+
+	for (size_t i = 0; i < std::size(results); ++i) {
+		const Result                  expected = results[i];
+		const LocalPlayerPageMoveKind kind     = (i % 2 == 0) ? LocalPlayerPageMoveKind::PageToCursor : LocalPlayerPageMoveKind::CursorToPage;
+		const uint32_t                lx       = 1u + static_cast<uint32_t>(i);
+		const uint32_t                ly       = 2u + static_cast<uint32_t>(i);
+
+		f.game.moveResult = expected;
+		CHECK(pages.LocalPageMove(owner.key.generation, handle, kind, lx, ly) == expected);
+		CHECK_EQ(f.game.moves, ++expectedLocalMoves);
+		CHECK_EQ(f.game.lastPage, handle);
+		CHECK(f.game.lastKind == kind);
+		CHECK_EQ(f.game.lastX, lx);
+		CHECK_EQ(f.game.lastY, ly);
+
+		const int32_t px = 3 + static_cast<int32_t>(i);
+		const int32_t py = 4 + static_cast<int32_t>(i);
+		f.game.pageToStockResult = expected;
+		CHECK(pages.MovePageToStock(owner.key.generation, handle, px, py) == expected);
+		CHECK_EQ(f.game.pageToStockMoves, ++expectedPageToStockMoves);
+		CHECK_EQ(f.game.lastPageToStockPage, handle);
+		CHECK_EQ(f.game.lastPageToStockX, px);
+		CHECK_EQ(f.game.lastPageToStockY, py);
+
+		const int32_t sx = 5 + static_cast<int32_t>(i);
+		const int32_t sy = 6 + static_cast<int32_t>(i);
+		f.game.stockToPageResult = expected;
+		CHECK(pages.MoveStockToPage(owner.key.generation, handle, sx, sy) == expected);
+		CHECK_EQ(f.game.stockToPageMoves, ++expectedStockToPageMoves);
+		CHECK_EQ(f.game.lastStockToPagePage, handle);
+		CHECK_EQ(f.game.lastStockToPageX, sx);
+		CHECK_EQ(f.game.lastStockToPageY, sy);
+
+		const LocalPlayerPageMoveKind apiKind = (i % 2 == 0) ? LocalPlayerPageMoveKind::CursorToPage : LocalPlayerPageMoveKind::PageToCursor;
+		const uint32_t                ax      = 7u + static_cast<uint32_t>(i);
+		const uint32_t                ay      = 8u + static_cast<uint32_t>(i);
+		LocalPlayerPageMoveRequest    request {LocalPlayerPageMoveRequestSize, 0, apiKind, ax, ay};
+		f.game.moveResult = expected;
+		CHECK(service->executeLocalPlayerMove(&owner.context, handle, &request) == expected);
+		CHECK_EQ(f.game.moves, ++expectedLocalMoves);
+		CHECK_EQ(f.game.lastPage, handle);
+		CHECK(f.game.lastKind == apiKind);
+		CHECK_EQ(f.game.lastX, ax);
+		CHECK_EQ(f.game.lastY, ay);
+	}
+
+	GameData unbound;
+	unbound.units = &f.units;
+	f.host.Bind(unbound);
+	LocalPlayerPageMoveRequest request {LocalPlayerPageMoveRequestSize, 0, LocalPlayerPageMoveKind::PageToCursor, 0, 0};
+	CHECK(pages.LocalPageMove(owner.key.generation, handle, LocalPlayerPageMoveKind::PageToCursor, 0, 0) == Result::Unavailable);
+	CHECK(pages.MovePageToStock(owner.key.generation, handle, 0, 0) == Result::Unavailable);
+	CHECK(pages.MoveStockToPage(owner.key.generation, handle, 0, 0) == Result::Unavailable);
+	CHECK(service->executeLocalPlayerMove(&owner.context, handle, &request) == Result::Unavailable);
+	CHECK_EQ(f.game.moves, expectedLocalMoves);
+	CHECK_EQ(f.game.pageToStockMoves, expectedPageToStockMoves);
+	CHECK_EQ(f.game.stockToPageMoves, expectedStockToPageMoves);
 }
 
 int main(int argc, char** argv) {

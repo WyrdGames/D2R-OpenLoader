@@ -21,7 +21,7 @@ public:
 		: tables_(context.tables),
 		  hub_(context.lifecycleHub),
 		  lifecycle_(services.lifecycle),
-		  runtime_(CreateGameRuntime(context.threads, services.lifecycle)),
+		  runtime_(CreateGameRuntime(context.threads, services.lifecycle, context.symbols)),
 		  customTableGame_(CreateCustomTableGame(services.resource)) {}
 
 	~DataFamily() override {

@@ -375,7 +375,7 @@ GAMEDATA_TEST(FullResolverEnablesItemInteraction) {
 	CHECK(service != nullptr);
 	const uint32_t expected = D2RL::Items::ContainerBit(ItemContainer::Inventory) | D2RL::Items::ContainerBit(ItemContainer::Cube) |
 	                          D2RL::Items::ContainerBit(ItemContainer::PersonalStash) | D2RL::Items::ContainerBit(ItemContainer::SharedStash) |
-	                          D2RL::Items::ContainerBit(ItemContainer::Belt);
+	                          D2RL::Items::ContainerBit(ItemContainer::Belt) | D2RL::Items::ContainerBit(ItemContainer::CustomPage);
 	CHECK_EQ(service->supportedContainerMask, expected);
 }
 
@@ -509,7 +509,7 @@ GAMEDATA_TEST(GridEventReachesListener) {
 	event.container = static_cast<uint32_t>(ItemContainer::Ground);
 	CHECK(!rig.hub.onItemGridEvent(event));
 	CHECK_EQ(seen.calls, 1);
-	listener.containerMask = D2RL::Items::ContainerBit(ItemContainer::CustomPage);
+	listener.containerMask = D2RL::Items::ContainerBit(ItemContainer::Ground);
 	CHECK(service->registerListener(&rig.owner->context, &listener, &handle) == D2RL::ItemInteractions::Result::Unsupported);
 }
 

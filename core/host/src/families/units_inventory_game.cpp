@@ -1,11 +1,17 @@
 #include "units_inventory_game.h"
 
 #include <openloader/core/game_symbols.h>
+#include <openloader_internal/thread_queue.h>
 
 #include <excpt.h>
 
 #include <algorithm>
+#include <chrono>
+#include <climits>
+#include <condition_variable>
 #include <cstring>
+#include <memory>
+#include <mutex>
 #include <optional>
 #include <type_traits>
 #include <vector>
@@ -227,21 +233,31 @@ private:
 	int32_t                   kindPlayer_, kindItem_, stateSharedStash_;
 };
 
-using UnitInventoryFn = void* (*)(void* unit, const char* file, int line);
-using InventoryItemFn = void* (*)(void* inventory);
-using EquippedItemFn  = void* (*)(void* inventory, int32_t bodyLocation);
-using ItemLocationFn  = void (*)(int32_t* location, void* item);
-using DataTablesFn    = uint8_t* (*)(uint32_t set);
-using ItemRecordFn    = uint8_t* (*)(uint8_t dataSet, uint32_t classId);
-using ItemIntFn       = int32_t (*)(void* item);
-using ItemByteFn      = uint8_t (*)(void* item);
-using ItemIndexFn     = int32_t (*)(void* item, int32_t value);
-using WideUnitStatFn  = int32_t (*)(void* unit, uint32_t statId, uint32_t layer);
-using CountFn         = uint32_t (*)();
-using ItemSizeFn      = void (*)(void* item, uint8_t* width, uint8_t* height, const char* file, int32_t line);
-using SetUnitModeFn   = int32_t (*)(void* unit, int32_t mode);
-using ItemSetByteFn   = void (*)(void* item, uint8_t value);
-using PlaceInGridFn   = int32_t (*)(void* inventory, void* item, uint32_t x, uint32_t y, int32_t grid, uint32_t zero, uint8_t page);
+using UnitInventoryFn     = void* (*)(void* unit, const char* file, int line);
+using InventoryItemFn     = void* (*)(void* inventory);
+using EquippedItemFn      = void* (*)(void* inventory, int32_t bodyLocation);
+using ItemLocationFn      = void (*)(int32_t* location, void* item);
+using DataTablesFn        = uint8_t* (*)(uint32_t set);
+using ItemRecordFn        = uint8_t* (*)(uint8_t dataSet, uint32_t classId);
+using ItemIntFn           = int32_t (*)(void* item);
+using ItemByteFn          = uint8_t (*)(void* item);
+using ItemIndexFn         = int32_t (*)(void* item, int32_t value);
+using WideUnitStatFn      = int32_t (*)(void* unit, uint32_t statId, uint32_t layer);
+using CountFn             = uint32_t (*)();
+using ItemSizeFn          = void (*)(void* item, uint8_t* width, uint8_t* height, const char* file, int32_t line);
+using SetUnitModeFn       = int32_t (*)(void* unit, int32_t mode);
+using ItemSetByteFn       = void (*)(void* item, uint8_t value);
+using PlaceInGridFn       = int32_t (*)(void* inventory, void* item, uint32_t x, uint32_t y, int32_t grid, uint32_t zero, uint8_t page);
+using CurrentServerGameFn = void* (*)();
+using UnitPtrFn           = void* (*)(void* unit);
+using SetCursorItemFn     = void (*)(void* inventory, void* item);
+using GridIndexFn         = int32_t (*)(void* owner, uint32_t page, uint8_t alternate);
+using GridSizeFn          = void (*)(uint8_t bank, int32_t grid, uint32_t zero, uint8_t* record);
+using MarkChangedFn       = void (*)(void* unit, uint32_t changed);
+using SyncPlayerFn        = void (*)(void* game, void* player, uint32_t flags);
+using SendItemActionFn    = void (*)(void* game, void* unit, void* item, uint32_t action, uint32_t a5, uint32_t a6, uint8_t page,
+                                     uint8_t extra, uint32_t xy);
+using SendCursorClearedFn = void (*)(void* client, void* player);
 
 // One item's stored position as the game's location record reports it.
 struct Location {
@@ -254,8 +270,10 @@ struct Location {
 // Port of InventoryGame: walks inventories and reads item facts through the game's own accessors.
 class SymbolInventory final : public gamedata::InventoryGame {
 public:
-	explicit SymbolInventory(Resolver& r)
-		: unitInventory_(r.Fn<UnitInventoryFn>("game.fn.unit_get_inventory")),
+	SymbolInventory(Resolver& r, gamedata::InventoryProvider& pages, internal::ThreadQueues& threads)
+		: pages_(pages),
+		  threads_(threads),
+		  unitInventory_(r.Fn<UnitInventoryFn>("game.fn.unit_get_inventory")),
 		  cursorItem_(r.Fn<InventoryItemFn>("game.fn.inventory_get_cursor_item")),
 		  equippedItem_(r.Fn<EquippedItemFn>("game.fn.inventory_get_equipped_item")),
 		  itemLocation_(r.Fn<ItemLocationFn>("game.fn.item_get_location")),
@@ -281,8 +299,25 @@ public:
 		  setUnitMode_(r.Fn<SetUnitModeFn>("game.fn.item_set_mode")),
 		  setBodyLocation_(r.Fn<ItemSetByteFn>("game.fn.item_set_body_location")),
 		  setInventoryPage_(r.Fn<ItemSetByteFn>("game.fn.item_set_inventory_page")),
+		  setPageByte_(r.Fn<ItemSetByteFn>("game.fn.item_set_page_byte")),
 		  placeInGrid_(r.Fn<PlaceInGridFn>("game.fn.inventory_place_in_grid")),
+		  currentServerGame_(r.Fn<CurrentServerGameFn>("host.fn.current_server_game")),
+		  findServer_(r.Fn<FindServerUnitFn>("game.fn.server_find_unit")),
+		  unitGame_(r.Fn<UnitPtrFn>("game.fn.unit_game")),
+		  unitClient_(r.Fn<UnitPtrFn>("game.fn.UnitClient")),
+		  setCursorItem_(r.Fn<SetCursorItemFn>("game.fn.inventory_set_cursor_item")),
+		  removeItem_(r.Fn<ItemIntFn>("game.fn.inventory_remove_item")),
+		  gridIndex_(r.Fn<GridIndexFn>("game.fn.original_ResolveCustomPlayerPageInventoryRecordId")),
+		  gridSize_(r.Fn<GridSizeFn>("game.fn.original_ResolveInventoryGridInfo")),
+		  markChanged_(r.Fn<MarkChangedFn>("game.fn.unit_mark_inventory_changed")),
+		  syncPlayer_(r.Fn<SyncPlayerFn>("game.fn.server_sync_player")),
+		  sendItemAction_(r.Fn<SendItemActionFn>("game.fn.server_send_item_action")),
+		  sendCursorCleared_(r.Fn<SendCursorClearedFn>("game.fn.server_send_cursor_cleared")),
 		  clientSession_(r.Var("game.var.client_session")),
+		  session_(r.Var("game.var.session")),
+		  sessionRole_(r.Field("game.field.session.role")),
+		  clientGame_(r.Field("game.field.client.game")),
+		  clientPlayerUnit_(r.Field("game.field.client.player_unit")),
 		  unitKind_(r.Field("game.field.unit.kind")),
 		  unitId_(r.Field("game.field.unit.id")),
 		  unitMode_(r.Field("game.field.unit.mode")),
@@ -294,6 +329,7 @@ public:
 		  itemDataOwnerInventory_(r.Field("game.field.item_data.owner_inventory")),
 		  itemDataNext_(r.Field("game.field.item_data.next_item")),
 		  itemDataItemSeed_(r.Field("game.field.item_data.item_seed")),
+		  itemDataPageByte_(r.Field("game.field.item_data.page_byte")),
 		  inventoryTag_(r.Field("game.field.Inventory.tag")),
 		  inventoryFirstItem_(r.Field("game.field.inventory.first_item")),
 		  inventoryOwner_(r.Field("game.field.inventory.owner")),
@@ -303,6 +339,8 @@ public:
 		  gridWidth_(r.Field("game.field.inventory_grid.width")),
 		  gridHeight_(r.Field("game.field.inventory_grid.height")),
 		  gridCells_(r.Field("game.field.inventory_grid.cells")),
+		  gridInfoColumns_(r.Field("game.field.grid_info.columns")),
+		  gridInfoRows_(r.Field("game.field.grid_info.rows")),
 		  locationPage_(r.Field("game.field.item_location.page")),
 		  locationX_(r.Field("game.field.item_location.x")),
 		  locationY_(r.Field("game.field.item_location.y")),
@@ -317,6 +355,9 @@ public:
 		  itemTypeCount_(r.Field("game.field.tables.item_types.count")),
 		  itemTypeCode_(r.Field("game.field.itemtype_record_code")),
 		  itemRecordCode_(r.Field("game.field.item_record.code")),
+		  sessionRoleOffline_(static_cast<int32_t>(r.Const("game.const.session_role_offline"))),
+		  sessionRoleListenBit_(static_cast<int32_t>(r.Const("game.const.session_role_listen_bit"))),
+		  gridInfoSize_(r.Const("game.const.grid_info_size")),
 		  itemTypeStride_(r.Const("game.const.item_type_row_stride")),
 		  locationSize_(r.Const("game.const.item_location_size")),
 		  inventoryTagValue_(r.Const("game.const.InventoryTag")),
@@ -341,13 +382,24 @@ public:
 		  stateRelocationBlocked_(static_cast<int32_t>(r.Const("game.const.state_relocation_blocked"))),
 		  flagDead_(r.Const("game.const.unit_flag_dead")),
 		  flagSocketed_(r.Const("game.const.unit_flag_socketed")),
+		  flagPendingRemoval_(r.Const("game.const.unit_flag_pending_removal")),
 		  itemFlagIdentified_(static_cast<int32_t>(r.Const("game.const.item_flag_identified"))),
 		  itemFlagEthereal_(static_cast<int32_t>(r.Const("game.const.item_flag_ethereal"))),
 		  itemTypeGold_(static_cast<int32_t>(r.Const("game.const.item_type_gold"))),
 		  statGold_(r.Const("game.const.stat_gold")),
 		  statQuantity_(r.Const("game.const.stat_quantity")),
 		  statDurability_(r.Const("game.const.stat_durability")),
-		  statSockets_(r.Const("game.const.stat_num_sockets")) {}
+		  statSockets_(r.Const("game.const.stat_num_sockets")),
+		  alive_(std::make_shared<Alive>()) {
+		alive_->self = this;
+	}
+
+	~SymbolInventory() override {
+		if (alive_) {
+			std::lock_guard lock(alive_->mutex);
+			alive_->self = nullptr;
+		}
+	}
 
 	void* UnitInventory(void* unit) noexcept override {
 		if (unit == nullptr) {
@@ -494,14 +546,34 @@ public:
 		return dataSet >= 1 && dataSet <= 3;
 	}
 
-	Result ExecuteLocalMove(uint64_t, D2RL::Inventory::LocalPlayerPageMoveKind, uint32_t, uint32_t) noexcept override {
-		// The reference page-move engine is the core's own, not a game function, so the host has none to bind.
-		return Result::Unsupported;
+	Result ExecuteLocalMove(uint64_t page, D2RL::Inventory::LocalPlayerPageMoveKind kind, uint32_t x, uint32_t y) noexcept override {
+		if (page == D2RL::Inventory::InvalidHandle) {
+			return Result::InvalidArgument;
+		}
+		MoveOp op = MoveOp::CursorToPage;
+		if (kind == D2RL::Inventory::LocalPlayerPageMoveKind::CursorToPage) {
+			op = MoveOp::CursorToPage;
+		} else if (kind == D2RL::Inventory::LocalPlayerPageMoveKind::PageToCursor) {
+			op = MoveOp::PageToCursor;
+		} else {
+			return Result::InvalidArgument;
+		}
+		return DispatchMove({op, page, x, y});
 	}
 
-	Result ExecuteMovePageToStock(uint64_t, int32_t, int32_t) noexcept override { return Result::Unsupported; }
+	Result ExecuteMovePageToStock(uint64_t page, int32_t x, int32_t y) noexcept override {
+		if (page == D2RL::Inventory::InvalidHandle || x < 0 || y < 0) {
+			return Result::InvalidArgument;
+		}
+		return DispatchMove({MoveOp::PageToStock, page, static_cast<uint32_t>(x), static_cast<uint32_t>(y)});
+	}
 
-	Result ExecuteMoveStockToPage(uint64_t, int32_t, int32_t) noexcept override { return Result::Unsupported; }
+	Result ExecuteMoveStockToPage(uint64_t page, int32_t x, int32_t y) noexcept override {
+		if (page == D2RL::Inventory::InvalidHandle || x < 0 || y < 0) {
+			return Result::InvalidArgument;
+		}
+		return DispatchMove({MoveOp::StockToPage, page, static_cast<uint32_t>(x), static_cast<uint32_t>(y)});
+	}
 
 	void* PageLocalPlayer() noexcept override {
 		if (Read<uint64_t>(clientSession_, sessionActiveGame_) == 0) {
@@ -721,6 +793,760 @@ private:
 	// The reference gives up past 0xfff tabs of 16 bytes.
 	static constexpr size_t MaxStashTabs    = 0xfff;
 	static constexpr size_t MaxLocationSize = 64;
+	static constexpr size_t MaxGridInfoSize = 64;
+
+	enum class MoveOp : uint8_t {
+		CursorToPage,
+		PageToCursor,
+		PageToStock,
+		StockToPage,
+	};
+
+	enum class RectSearch : uint8_t {
+		Found,
+		Full,
+		Fault,
+	};
+
+	struct MoveRequest {
+		MoveOp   op   = MoveOp::CursorToPage;
+		uint64_t page = 0;
+		uint32_t x    = 0;
+		uint32_t y    = 0;
+	};
+
+	struct MoveContext {
+		void* game      = nullptr;
+		void* client    = nullptr;
+		void* player    = nullptr;
+		void* inventory = nullptr;
+	};
+
+	struct PageUseGuard {
+		gamedata::InventoryProvider&         pages;
+		gamedata::InventoryProvider::PageUse use;
+		~PageUseGuard() {
+			if (use.handle != 0) {
+				pages.ReleasePageUse(use);
+			}
+		}
+	};
+
+	struct Alive {
+		std::mutex       mutex;
+		SymbolInventory* self = nullptr;
+	};
+
+	enum class MovePhase : uint8_t {
+		Pending,
+		Running,
+		Done,
+		Abandoned,
+	};
+
+	struct MoveSyncState {
+		std::shared_ptr<Alive>  alive;
+		MoveRequest             req {};
+		uint64_t                expectedRevision = 0;
+		std::mutex              mutex;
+		std::condition_variable cv;
+		MovePhase               phase  = MovePhase::Pending;
+		Result                  result = Result::Unavailable;
+	};
+
+	static constexpr uint32_t PackXY(uint32_t x, uint32_t y) noexcept {
+		return (x & 0xffffu) | (y << 16);
+	}
+
+	static void RunPostedMove(void* rawContext, internal::TaskDisposition disposition) noexcept {
+		std::unique_ptr<std::shared_ptr<MoveSyncState>> holder(static_cast<std::shared_ptr<MoveSyncState>*>(rawContext));
+		std::shared_ptr<MoveSyncState>                  state = std::move(*holder);
+		holder.reset();
+		if (!state) {
+			return;
+		}
+		{
+			std::lock_guard lock(state->mutex);
+			if (state->phase != MovePhase::Pending) {
+				return;
+			}
+			if (disposition != internal::TaskDisposition::Run) {
+				state->result = Result::Unavailable;
+				state->phase  = MovePhase::Done;
+				state->cv.notify_one();
+				return;
+			}
+			state->phase = MovePhase::Running;
+		}
+		Result r = Result::Unavailable;
+		if (state->alive) {
+			std::lock_guard aliveLock(state->alive->mutex);
+			if (SymbolInventory* self = state->alive->self; self != nullptr) {
+				PageUseGuard guard {self->pages_, self->pages_.AcquirePageUse()};
+				if (guard.use.handle == state->req.page && guard.use.revision == state->expectedRevision) {
+					r = self->ExecuteOnGameThread(state->req, guard.use);
+				}
+			}
+		}
+		{
+			std::lock_guard lock(state->mutex);
+			state->result = r;
+			state->phase  = MovePhase::Done;
+		}
+		state->cv.notify_one();
+	}
+
+	[[nodiscard]] bool MoveSymbolsReady() const noexcept {
+		return currentServerGame_ != nullptr && findServer_ != nullptr && unitGame_ != nullptr && unitClient_ != nullptr &&
+		       setCursorItem_ != nullptr && removeItem_ != nullptr && setUnitMode_ != nullptr && setBodyLocation_ != nullptr &&
+		       setInventoryPage_ != nullptr && setPageByte_ != nullptr && placeInGrid_ != nullptr && itemSize_ != nullptr &&
+		       itemLocation_ != nullptr && gridIndex_ != nullptr && gridSize_ != nullptr && markChanged_ != nullptr &&
+		       syncPlayer_ != nullptr && sendItemAction_ != nullptr && sendCursorCleared_ != nullptr && session_ != nullptr;
+	}
+
+	[[nodiscard]] bool AuthoritativeSession() const noexcept {
+		int32_t role = 0;
+		if (session_ == nullptr || !TryRead(session_, sessionRole_, role)) {
+			return false;
+		}
+		return role == sessionRoleOffline_ || role == (sessionRoleOffline_ | sessionRoleListenBit_);
+	}
+
+	[[nodiscard]] bool ValidPageUse(const gamedata::InventoryProvider::PageUse& use, uint64_t page) noexcept {
+		return use.handle != 0 && use.handle == page && pages_.PageUseValid(use) &&
+		       use.width >= 1 && use.width <= 16 && use.height >= 1 && use.height <= 16;
+	}
+
+	Result DispatchMove(const MoveRequest& req) noexcept {
+		if (threads_.isGameThread()) {
+			PageUseGuard guard {pages_, pages_.AcquirePageUse()};
+			return ExecuteOnGameThread(req, guard.use);
+		}
+		if (!threads_.isUiThread()) {
+			return Result::Busy;
+		}
+		if (!AuthoritativeSession()) {
+			return Result::Unsupported;
+		}
+		uint64_t expectedRevision = 0;
+		{
+			PageUseGuard guard {pages_, pages_.AcquirePageUse()};
+			if (!ValidPageUse(guard.use, req.page)) {
+				return Result::Unavailable;
+			}
+			expectedRevision = guard.use.revision;
+		}
+		try {
+			auto state              = std::make_shared<MoveSyncState>();
+			state->alive            = alive_;
+			state->req              = req;
+			state->expectedRevision = expectedRevision;
+			auto* taskCtx           = new (std::nothrow) std::shared_ptr<MoveSyncState>(state);
+			if (taskCtx == nullptr) {
+				return Result::Unavailable;
+			}
+			const internal::Task task {&RunPostedMove, taskCtx, internal::kCoreOwner};
+			if (threads_.postToGame(task) != internal::QueueStatus::Accepted) {
+				delete taskCtx;
+				return Result::Unavailable;
+			}
+			std::unique_lock lock(state->mutex);
+			if (!state->cv.wait_for(lock, std::chrono::milliseconds(250), [&] { return state->phase == MovePhase::Done; })) {
+				if (state->phase == MovePhase::Pending) {
+					state->phase = MovePhase::Abandoned;
+					return Result::Busy;
+				}
+				state->cv.wait(lock, [&] { return state->phase == MovePhase::Done; });
+			}
+			return state->result;
+		} catch (...) {
+			return Result::Unavailable;
+		}
+	}
+
+	Result ExecuteOnGameThread(const MoveRequest& req, const gamedata::InventoryProvider::PageUse& use) noexcept {
+		if (!ValidPageUse(use, req.page) || !MoveSymbolsReady()) {
+			return Result::Unavailable;
+		}
+		if (!AuthoritativeSession()) {
+			return Result::Unsupported;
+		}
+		void* game = Call(currentServerGame_, nullptr);
+		if (game == nullptr) {
+			return Result::Unavailable;
+		}
+		void*    clientPlayer = PageLocalPlayer();
+		uint32_t playerId     = 0;
+		if (clientPlayer == nullptr || !TryRead(clientPlayer, unitId_, playerId)) {
+			return Result::Unavailable;
+		}
+		void*    serverPlayer = Call(findServer_, nullptr, game, static_cast<int32_t>(kindPlayer_), playerId);
+		uint32_t kind         = UINT32_MAX;
+		uint32_t id           = 0;
+		if (serverPlayer == nullptr || !TryRead(serverPlayer, unitKind_, kind) || kind != kindPlayer_ ||
+		    !TryRead(serverPlayer, unitId_, id) || id != playerId) {
+			return Result::Unavailable;
+		}
+		if (Call(unitGame_, nullptr, serverPlayer) != game) {
+			return Result::Unavailable;
+		}
+		if (const Result gridCheck = CheckCustomGrid(serverPlayer, use.width, use.height); gridCheck != Result::Success) {
+			return gridCheck;
+		}
+		uint32_t flags2 = 0;
+		if (!TryRead(serverPlayer, unitFlags2_, flags2) || (flags2 & flagPendingRemoval_) != 0) {
+			return Result::Unavailable;
+		}
+		void* serverInv = UnitInventory(serverPlayer);
+		void* invOwner  = nullptr;
+		if (serverInv == nullptr || !TryRead(serverInv, inventoryOwner_, invOwner) || invOwner != serverPlayer) {
+			return Result::Unavailable;
+		}
+		void* client       = Call(unitClient_, nullptr, serverPlayer);
+		void* clientGame   = nullptr;
+		void* clientUnit   = nullptr;
+		if (client == nullptr || !TryRead(client, clientGame_, clientGame) || clientGame != game ||
+		    !TryRead(client, clientPlayerUnit_, clientUnit) || clientUnit != serverPlayer) {
+			return Result::Unavailable;
+		}
+		const MoveContext ctx {game, client, serverPlayer, serverInv};
+		switch (req.op) {
+		case MoveOp::CursorToPage:
+			return DoCursorToPage(ctx, use, req.x, req.y);
+		case MoveOp::PageToCursor:
+			return DoPageToCursor(ctx, use, req.x, req.y);
+		case MoveOp::PageToStock:
+			return DoPageToStock(ctx, use, req.x, req.y);
+		case MoveOp::StockToPage:
+			return DoStockToPage(ctx, use, req.x, req.y);
+		}
+		return Result::InvalidArgument;
+	}
+
+	bool TrySetMode(void* item, uint32_t mode) const noexcept {
+		(void)Call(setUnitMode_, 0, item, static_cast<int32_t>(mode));
+		uint32_t actual = UINT32_MAX;
+		return TryRead(item, unitMode_, actual) && actual == mode;
+	}
+
+	uint8_t ReadPageByte(void* item) const noexcept {
+		const void* data = Read<void*>(item, unitData_);
+		return data != nullptr ? Read<uint8_t>(data, itemDataPageByte_) : uint8_t {0};
+	}
+
+	void RollbackToCursor(void* inv, void* item, uint8_t origPageByte) noexcept {
+		(void)TrySetMode(item, modeCursor_);
+		(void)CallVoidOk(setBodyLocation_, item, uint8_t {0});
+		(void)CallVoidOk(setInventoryPage_, item, uint8_t {0xff});
+		(void)CallVoidOk(setPageByte_, item, origPageByte);
+		(void)CallVoidOk(setCursorItem_, inv, item);
+	}
+
+	void RollbackToGrid(void* inv, void* item, const Location& loc, int32_t grid, uint8_t origPageByte) noexcept {
+		(void)TrySetMode(item, modeStored_);
+		(void)CallVoidOk(setBodyLocation_, item, loc.bodyLocation);
+		(void)CallVoidOk(setInventoryPage_, item, loc.page);
+		(void)Call(placeInGrid_, 0, inv, item, static_cast<uint32_t>(loc.x), static_cast<uint32_t>(loc.y), grid, 0u, loc.page);
+		(void)CallVoidOk(setPageByte_, item, origPageByte);
+	}
+
+	void SendRemoveAction(const MoveContext& ctx, void* item, uint8_t srcPage, uint8_t bodyLoc, uint32_t x, uint32_t y) noexcept {
+		const uint8_t postPageByte = ReadPageByte(item);
+		(void)CallVoidOk(setPageByte_, item, srcPage);
+		CallVoid(sendItemAction_, ctx.game, ctx.player, item, 0x20u, 4u, 0u, srcPage, bodyLoc, PackXY(x, y));
+		(void)CallVoidOk(setPageByte_, item, postPageByte);
+	}
+
+	bool ResolveStockGrid(void* player, int32_t& grid, uint32_t& width, uint32_t& height) const noexcept {
+		grid         = -1;
+		width        = 0;
+		height       = 0;
+		uint8_t bank = 0;
+		if (player == nullptr || gridInfoSize_ == 0 || gridInfoSize_ > MaxGridInfoSize || !TryRead(player, unitDataSet_, bank)) {
+			return false;
+		}
+		const int32_t resolved = Call(gridIndex_, -1, player, pageInventory_, static_cast<uint8_t>(bank != 1));
+		if (resolved < 0) {
+			return false;
+		}
+		alignas(8) uint8_t record[MaxGridInfoSize] {};
+		if (!CallVoidOk(gridSize_, bank, resolved, 0u, record)) {
+			return false;
+		}
+		const uint8_t cols = Read<uint8_t>(record, gridInfoColumns_);
+		const uint8_t rows = Read<uint8_t>(record, gridInfoRows_);
+		if (cols == 0 || rows == 0) {
+			return false;
+		}
+		grid   = resolved;
+		width  = cols;
+		height = rows;
+		return true;
+	}
+
+	Result DoCursorToPage(const MoveContext& ctx, const gamedata::InventoryProvider::PageUse& use, uint32_t x, uint32_t y) noexcept {
+		if (x >= use.width || y >= use.height) {
+			return Result::InvalidArgument;
+		}
+		void*    item = CursorItem(ctx.inventory);
+		uint32_t mode = UINT32_MAX;
+		if (item == nullptr || !IsItemUnit(item) || !TryRead(item, unitMode_, mode) || mode != modeCursor_) {
+			return Result::NotFound;
+		}
+		uint8_t w = 0;
+		uint8_t h = 0;
+		if (!CallVoidOk(itemSize_, item, &w, &h, __FILE__, __LINE__) || w == 0 || h == 0) {
+			return Result::Unavailable;
+		}
+		if (w > use.width - x || h > use.height - y) {
+			return Result::Conflict;
+		}
+		D2RL::Inventory::ItemPolicyDecision dec = D2RL::Inventory::ItemPolicyDecision::Unknown;
+		if (const Result rc = pages_.EvaluateItemPolicy(use.handle, item, D2RL::Inventory::ItemPlacementReason::LocalMove, &dec);
+		    rc != Result::Success) {
+			return rc;
+		}
+		if (dec != D2RL::Inventory::ItemPolicyDecision::Allow) {
+			return Result::PolicyRejected;
+		}
+		if (!pages_.PageUseValid(use)) {
+			return Result::Unavailable;
+		}
+		uint32_t postMode = UINT32_MAX;
+		if (CursorItem(ctx.inventory) != item || !IsItemUnit(item) || !TryRead(item, unitMode_, postMode) || postMode != modeCursor_) {
+			return Result::Conflict;
+		}
+		const uint8_t customPage = static_cast<uint8_t>(pageCustom_);
+		uint8_t       gridW      = 0;
+		uint8_t       gridH      = 0;
+		void* const*  cells      = nullptr;
+		if (!ReadPageGrid(ctx.inventory, customPage, gridW, gridH, cells)) {
+			return Result::Unavailable;
+		}
+		void*    occ           = nullptr;
+		uint32_t distinctCount = 0;
+		if (cells == nullptr) {
+			if (gridW != 0 || gridH != 0) {
+				return Result::Unavailable;
+			}
+		} else {
+			if (gridW != use.width || gridH != use.height) {
+				return Result::Unavailable;
+			}
+			if (!ScanRectOccupants(cells, gridW, x, y, w, h, occ, distinctCount)) {
+				return Result::Unavailable;
+			}
+		}
+		if (distinctCount >= 2) {
+			return Result::Conflict;
+		}
+		const uint8_t itemOrigPageByte = ReadPageByte(item);
+		if (distinctCount == 0) {
+			if (!CallVoidOk(setCursorItem_, ctx.inventory, nullptr) || CursorItem(ctx.inventory) != nullptr) {
+				return Result::Conflict;
+			}
+			const bool placed = TrySetMode(item, modeStored_) && CallVoidOk(setBodyLocation_, item, uint8_t {0}) &&
+			                    CallVoidOk(setInventoryPage_, item, customPage) &&
+			                    Call(placeInGrid_, 0, ctx.inventory, item, x, y, INT32_MIN, 0u, customPage) == 1;
+			if (!placed) {
+				RollbackToCursor(ctx.inventory, item, itemOrigPageByte);
+				return Result::Conflict;
+			}
+			CallVoid(markChanged_, ctx.player, 1u);
+			CallVoid(sendCursorCleared_, ctx.client, ctx.player);
+			CallVoid(sendItemAction_, ctx.game, ctx.player, item, 1u, 2u, 0u, customPage, uint8_t {0}, PackXY(x, y));
+			CallVoid(syncPlayer_, ctx.game, ctx.player, 0u);
+			return Result::Success;
+		}
+		uint32_t occMode = UINT32_MAX;
+		if (occ == item || !IsItemUnit(occ) || !TryRead(occ, unitMode_, occMode) || occMode != modeStored_) {
+			return Result::Conflict;
+		}
+		const Location occLoc = ReadLocation(occ);
+		if (occLoc.page != customPage) {
+			return Result::Conflict;
+		}
+		const uint8_t occOrigPageByte = ReadPageByte(occ);
+		if (Call(removeItem_, 0, occ) != 1) {
+			return Result::Conflict;
+		}
+		if (!CallVoidOk(setCursorItem_, ctx.inventory, nullptr) || CursorItem(ctx.inventory) != nullptr) {
+			RollbackToGrid(ctx.inventory, occ, occLoc, INT32_MIN, occOrigPageByte);
+			return Result::Conflict;
+		}
+		const bool placed = TrySetMode(item, modeStored_) && CallVoidOk(setBodyLocation_, item, uint8_t {0}) &&
+		                    CallVoidOk(setInventoryPage_, item, customPage) &&
+		                    Call(placeInGrid_, 0, ctx.inventory, item, x, y, INT32_MIN, 0u, customPage) == 1;
+		if (!placed) {
+			RollbackToGrid(ctx.inventory, occ, occLoc, INT32_MIN, occOrigPageByte);
+			RollbackToCursor(ctx.inventory, item, itemOrigPageByte);
+			return Result::Conflict;
+		}
+		const bool onCursor = TrySetMode(occ, modeCursor_) && CallVoidOk(setBodyLocation_, occ, uint8_t {0}) &&
+		                      CallVoidOk(setInventoryPage_, occ, uint8_t {0xff}) && CallVoidOk(setCursorItem_, ctx.inventory, occ) &&
+		                      CursorItem(ctx.inventory) == occ;
+		if (!onCursor) {
+			(void)CallVoidOk(setCursorItem_, ctx.inventory, nullptr);
+			(void)Call(removeItem_, 0, item);
+			RollbackToGrid(ctx.inventory, occ, occLoc, INT32_MIN, occOrigPageByte);
+			RollbackToCursor(ctx.inventory, item, itemOrigPageByte);
+			return Result::Conflict;
+		}
+		CallVoid(markChanged_, ctx.player, 1u);
+		SendRemoveAction(ctx, occ, customPage, occLoc.bodyLocation, occLoc.x, occLoc.y);
+		CallVoid(sendItemAction_, ctx.game, ctx.player, item, 1u, 2u, 0u, customPage, uint8_t {0}, PackXY(x, y));
+		CallVoid(sendItemAction_, ctx.game, ctx.player, occ, 0u, 0x100000u, 4u, uint8_t {0xff}, uint8_t {0}, 0u);
+		CallVoid(syncPlayer_, ctx.game, ctx.player, 0u);
+		return Result::Success;
+	}
+
+	Result DoPageToCursor(const MoveContext& ctx, const gamedata::InventoryProvider::PageUse& use, uint32_t x, uint32_t y) noexcept {
+		if (x >= use.width || y >= use.height) {
+			return Result::InvalidArgument;
+		}
+		if (CursorItem(ctx.inventory) != nullptr) {
+			return Result::Conflict;
+		}
+		const uint8_t customPage = static_cast<uint8_t>(pageCustom_);
+		uint8_t       gridW      = 0;
+		uint8_t       gridH      = 0;
+		void* const*  cells      = nullptr;
+		if (!ReadPageGrid(ctx.inventory, customPage, gridW, gridH, cells)) {
+			return Result::Unavailable;
+		}
+		if (cells == nullptr) {
+			return gridW == 0 && gridH == 0 ? Result::NotFound : Result::Unavailable;
+		}
+		if (gridW != use.width || gridH != use.height) {
+			return Result::Unavailable;
+		}
+		void* item = nullptr;
+		if (!ReadGridCell(cells, gridW, x, y, item)) {
+			return Result::Unavailable;
+		}
+		if (item == nullptr) {
+			return Result::NotFound;
+		}
+		uint32_t mode = UINT32_MAX;
+		if (!IsItemUnit(item) || !TryRead(item, unitMode_, mode) || mode != modeStored_) {
+			return Result::Unavailable;
+		}
+		const Location loc = ReadLocation(item);
+		if (loc.page != customPage) {
+			return Result::Unavailable;
+		}
+		const uint8_t origPageByte = ReadPageByte(item);
+		if (Call(removeItem_, 0, item) != 1) {
+			return Result::Unavailable;
+		}
+		const bool onCursor = TrySetMode(item, modeCursor_) && CallVoidOk(setBodyLocation_, item, uint8_t {0}) &&
+		                      CallVoidOk(setInventoryPage_, item, uint8_t {0xff}) && CallVoidOk(setCursorItem_, ctx.inventory, item) &&
+		                      CursorItem(ctx.inventory) == item;
+		if (!onCursor) {
+			(void)CallVoidOk(setCursorItem_, ctx.inventory, nullptr);
+			RollbackToGrid(ctx.inventory, item, loc, INT32_MIN, origPageByte);
+			return Result::Unavailable;
+		}
+		CallVoid(markChanged_, ctx.player, 1u);
+		SendRemoveAction(ctx, item, customPage, loc.bodyLocation, loc.x, loc.y);
+		CallVoid(sendItemAction_, ctx.game, ctx.player, item, 0u, 0x100000u, 4u, uint8_t {0xff}, uint8_t {0}, 0u);
+		CallVoid(syncPlayer_, ctx.game, ctx.player, 0u);
+		return Result::Success;
+	}
+
+	Result DoPageToStock(const MoveContext& ctx, const gamedata::InventoryProvider::PageUse& use, uint32_t x, uint32_t y) noexcept {
+		if (x >= use.width || y >= use.height) {
+			return Result::InvalidArgument;
+		}
+		if (CursorItem(ctx.inventory) != nullptr) {
+			return Result::Conflict;
+		}
+		const uint8_t customPage = static_cast<uint8_t>(pageCustom_);
+		const uint8_t stockPage  = static_cast<uint8_t>(pageInventory_);
+		uint8_t       gridW      = 0;
+		uint8_t       gridH      = 0;
+		void* const*  cells      = nullptr;
+		if (!ReadPageGrid(ctx.inventory, customPage, gridW, gridH, cells)) {
+			return Result::Unavailable;
+		}
+		if (cells == nullptr) {
+			return gridW == 0 && gridH == 0 ? Result::NotFound : Result::Unavailable;
+		}
+		if (gridW != use.width || gridH != use.height) {
+			return Result::Unavailable;
+		}
+		void* item = nullptr;
+		if (!ReadGridCell(cells, gridW, x, y, item)) {
+			return Result::Unavailable;
+		}
+		if (item == nullptr) {
+			return Result::NotFound;
+		}
+		uint32_t mode = UINT32_MAX;
+		if (!IsItemUnit(item) || !TryRead(item, unitMode_, mode) || mode != modeStored_) {
+			return Result::Unavailable;
+		}
+		const Location loc = ReadLocation(item);
+		if (loc.page != customPage) {
+			return Result::Unavailable;
+		}
+		uint8_t w = 0;
+		uint8_t h = 0;
+		if (!CallVoidOk(itemSize_, item, &w, &h, __FILE__, __LINE__) || w == 0 || h == 0) {
+			return Result::Unavailable;
+		}
+		int32_t  stockGrid = -1;
+		uint32_t stockW    = 0;
+		uint32_t stockH    = 0;
+		if (!ResolveStockGrid(ctx.player, stockGrid, stockW, stockH)) {
+			return Result::Unavailable;
+		}
+		uint8_t      sGridW     = 0;
+		uint8_t      sGridH     = 0;
+		void* const* stockCells = nullptr;
+		if (!ReadPageGrid(ctx.inventory, stockPage, sGridW, sGridH, stockCells)) {
+			return Result::Unavailable;
+		}
+		if (stockCells == nullptr) {
+			if (sGridW != 0 || sGridH != 0) {
+				return Result::Unavailable;
+			}
+		} else if (sGridW != stockW || sGridH != stockH) {
+			return Result::Unavailable;
+		}
+		uint32_t         dstX   = 0;
+		uint32_t         dstY   = 0;
+		const RectSearch search = FindFreeRect(stockCells, stockW, stockH, w, h, dstX, dstY);
+		if (search == RectSearch::Fault) {
+			return Result::Unavailable;
+		}
+		if (search == RectSearch::Full) {
+			return Result::Conflict;
+		}
+		const uint8_t origPageByte = ReadPageByte(item);
+		if (Call(removeItem_, 0, item) != 1) {
+			return Result::Conflict;
+		}
+		const bool placed = TrySetMode(item, modeStored_) && CallVoidOk(setBodyLocation_, item, uint8_t {0}) &&
+		                    CallVoidOk(setInventoryPage_, item, stockPage) &&
+		                    Call(placeInGrid_, 0, ctx.inventory, item, dstX, dstY, stockGrid, 0u, stockPage) == 1;
+		if (!placed) {
+			RollbackToGrid(ctx.inventory, item, loc, INT32_MIN, origPageByte);
+			return Result::Conflict;
+		}
+		CallVoid(markChanged_, ctx.player, 1u);
+		SendRemoveAction(ctx, item, customPage, loc.bodyLocation, loc.x, loc.y);
+		CallVoid(sendItemAction_, ctx.game, ctx.player, item, 1u, 2u, 0u, stockPage, uint8_t {0}, PackXY(dstX, dstY));
+		CallVoid(syncPlayer_, ctx.game, ctx.player, 0u);
+		return Result::Success;
+	}
+
+	Result DoStockToPage(const MoveContext& ctx, const gamedata::InventoryProvider::PageUse& use, uint32_t x, uint32_t y) noexcept {
+		if (CursorItem(ctx.inventory) != nullptr) {
+			return Result::Conflict;
+		}
+		int32_t  stockGrid = -1;
+		uint32_t stockW    = 0;
+		uint32_t stockH    = 0;
+		if (!ResolveStockGrid(ctx.player, stockGrid, stockW, stockH)) {
+			return Result::Unavailable;
+		}
+		if (x >= stockW || y >= stockH) {
+			return Result::InvalidArgument;
+		}
+		const uint8_t customPage = static_cast<uint8_t>(pageCustom_);
+		const uint8_t stockPage  = static_cast<uint8_t>(pageInventory_);
+		uint8_t       sGridW     = 0;
+		uint8_t       sGridH     = 0;
+		void* const*  stockCells = nullptr;
+		if (!ReadPageGrid(ctx.inventory, stockPage, sGridW, sGridH, stockCells)) {
+			return Result::Unavailable;
+		}
+		if (stockCells == nullptr) {
+			return sGridW == 0 && sGridH == 0 ? Result::NotFound : Result::Unavailable;
+		}
+		if (sGridW != stockW || sGridH != stockH) {
+			return Result::Unavailable;
+		}
+		void* item = nullptr;
+		if (!ReadGridCell(stockCells, sGridW, x, y, item)) {
+			return Result::Unavailable;
+		}
+		if (item == nullptr) {
+			return Result::NotFound;
+		}
+		uint32_t mode = UINT32_MAX;
+		if (!IsItemUnit(item) || !TryRead(item, unitMode_, mode) || mode != modeStored_) {
+			return Result::Unavailable;
+		}
+		Location loc = ReadLocation(item);
+		if (loc.page != stockPage) {
+			return Result::Unavailable;
+		}
+		uint8_t w = 0;
+		uint8_t h = 0;
+		if (!CallVoidOk(itemSize_, item, &w, &h, __FILE__, __LINE__) || w == 0 || h == 0) {
+			return Result::Unavailable;
+		}
+		D2RL::Inventory::ItemPolicyDecision dec = D2RL::Inventory::ItemPolicyDecision::Unknown;
+		if (const Result rc = pages_.EvaluateItemPolicy(use.handle, item, D2RL::Inventory::ItemPlacementReason::LocalMove, &dec);
+		    rc != Result::Success) {
+			return rc;
+		}
+		if (dec != D2RL::Inventory::ItemPolicyDecision::Allow) {
+			return Result::PolicyRejected;
+		}
+		if (!pages_.PageUseValid(use)) {
+			return Result::Unavailable;
+		}
+		if (CursorItem(ctx.inventory) != nullptr) {
+			return Result::Conflict;
+		}
+		if (!ReadPageGrid(ctx.inventory, stockPage, sGridW, sGridH, stockCells)) {
+			return Result::Unavailable;
+		}
+		if (stockCells == nullptr) {
+			return sGridW == 0 && sGridH == 0 ? Result::NotFound : Result::Unavailable;
+		}
+		if (sGridW != stockW || sGridH != stockH) {
+			return Result::Unavailable;
+		}
+		void* postItem = nullptr;
+		if (!ReadGridCell(stockCells, sGridW, x, y, postItem)) {
+			return Result::Unavailable;
+		}
+		if (postItem == nullptr) {
+			return Result::NotFound;
+		}
+		if (postItem != item) {
+			return Result::Conflict;
+		}
+		uint32_t postMode = UINT32_MAX;
+		if (!IsItemUnit(item) || !TryRead(item, unitMode_, postMode) || postMode != modeStored_) {
+			return Result::Conflict;
+		}
+		loc = ReadLocation(item);
+		if (loc.page != stockPage) {
+			return Result::Conflict;
+		}
+		if (!CallVoidOk(itemSize_, item, &w, &h, __FILE__, __LINE__) || w == 0 || h == 0) {
+			return Result::Unavailable;
+		}
+		uint8_t      cGridW      = 0;
+		uint8_t      cGridH      = 0;
+		void* const* customCells = nullptr;
+		if (!ReadPageGrid(ctx.inventory, customPage, cGridW, cGridH, customCells)) {
+			return Result::Unavailable;
+		}
+		if (customCells == nullptr) {
+			if (cGridW != 0 || cGridH != 0) {
+				return Result::Unavailable;
+			}
+		} else if (cGridW != use.width || cGridH != use.height) {
+			return Result::Unavailable;
+		}
+		uint32_t         dstX   = 0;
+		uint32_t         dstY   = 0;
+		const RectSearch search = FindFreeRect(customCells, use.width, use.height, w, h, dstX, dstY);
+		if (search == RectSearch::Fault) {
+			return Result::Unavailable;
+		}
+		if (search == RectSearch::Full) {
+			return Result::Conflict;
+		}
+		const uint8_t origPageByte = ReadPageByte(item);
+		if (Call(removeItem_, 0, item) != 1) {
+			return Result::Conflict;
+		}
+		const bool placed = TrySetMode(item, modeStored_) && CallVoidOk(setBodyLocation_, item, uint8_t {0}) &&
+		                    CallVoidOk(setInventoryPage_, item, customPage) &&
+		                    Call(placeInGrid_, 0, ctx.inventory, item, dstX, dstY, INT32_MIN, 0u, customPage) == 1;
+		if (!placed) {
+			RollbackToGrid(ctx.inventory, item, loc, stockGrid, origPageByte);
+			return Result::Conflict;
+		}
+		CallVoid(markChanged_, ctx.player, 1u);
+		SendRemoveAction(ctx, item, stockPage, loc.bodyLocation, loc.x, loc.y);
+		CallVoid(sendItemAction_, ctx.game, ctx.player, item, 1u, 2u, 0u, customPage, uint8_t {0}, PackXY(dstX, dstY));
+		CallVoid(syncPlayer_, ctx.game, ctx.player, 0u);
+		return Result::Success;
+	}
+
+	static bool ReadGridCell(void* const* cells, uint32_t gw, uint32_t x, uint32_t y, void*& outItem) noexcept {
+		outItem = nullptr;
+		__try {
+			outItem = cells[static_cast<size_t>(y) * gw + x];
+			return true;
+		} __except (EXCEPTION_EXECUTE_HANDLER) {
+			outItem = nullptr;
+			return false;
+		}
+	}
+
+	static bool ScanRectOccupants(void* const* cells, uint32_t gw, uint32_t x, uint32_t y, uint32_t w, uint32_t h,
+	                              void*& firstOccupant, uint32_t& distinctCount) noexcept {
+		firstOccupant = nullptr;
+		distinctCount = 0;
+		__try {
+			for (uint32_t yy = y; yy < y + h; ++yy) {
+				for (uint32_t xx = x; xx < x + w; ++xx) {
+					void* cell = cells[static_cast<size_t>(yy) * gw + xx];
+					if (cell == nullptr) {
+						continue;
+					}
+					if (distinctCount == 0) {
+						firstOccupant = cell;
+						distinctCount = 1;
+					} else if (cell != firstOccupant) {
+						distinctCount = 2;
+						return true;
+					}
+				}
+			}
+			return true;
+		} __except (EXCEPTION_EXECUTE_HANDLER) {
+			firstOccupant = nullptr;
+			distinctCount = 0;
+			return false;
+		}
+	}
+
+	static RectSearch FindFreeRect(void* const* cells, uint32_t gw, uint32_t gh, uint32_t w, uint32_t h, uint32_t& outX,
+	                               uint32_t& outY) noexcept {
+		outX = 0;
+		outY = 0;
+		if (w == 0 || h == 0 || w > gw || h > gh) {
+			return RectSearch::Full;
+		}
+		if (cells == nullptr) {
+			return RectSearch::Found;
+		}
+		__try {
+			const uint32_t maxY = gh - h;
+			const uint32_t maxX = gw - w;
+			for (uint32_t y = 0; y <= maxY; ++y) {
+				for (uint32_t x = 0; x <= maxX; ++x) {
+					bool free = true;
+					for (uint32_t yy = y; yy < y + h && free; ++yy) {
+						for (uint32_t xx = x; xx < x + w; ++xx) {
+							if (cells[static_cast<size_t>(yy) * gw + xx] != nullptr) {
+								free = false;
+								break;
+							}
+						}
+					}
+					if (free) {
+						outX = x;
+						outY = y;
+						return RectSearch::Found;
+					}
+				}
+			}
+			return RectSearch::Full;
+		} __except (EXCEPTION_EXECUTE_HANDLER) {
+			return RectSearch::Fault;
+		}
+	}
 
 	Location ReadLocation(void* item) noexcept {
 		alignas(8) uint8_t raw[MaxLocationSize] {};
@@ -812,7 +1638,7 @@ private:
 		}
 	}
 
-	bool ReadCustomGrid(void* inventory, uint8_t& gridW, uint8_t& gridH, void* const*& cells) const noexcept {
+	bool ReadPageGrid(void* inventory, uint8_t page, uint8_t& gridW, uint8_t& gridH, void* const*& cells) const noexcept {
 		gridW          = 0;
 		gridH          = 0;
 		cells          = nullptr;
@@ -820,7 +1646,7 @@ private:
 		if (!TryRead(inventory, inventoryGridCount_, count)) {
 			return false;
 		}
-		const uint64_t index = static_cast<uint64_t>(pageCustom_) + gridPageBias_;
+		const uint64_t index = static_cast<uint64_t>(page) + gridPageBias_;
 		if (count <= index) {
 			return true;
 		}
@@ -830,6 +1656,10 @@ private:
 		}
 		const uint8_t* entry = grids + static_cast<size_t>(index) * gridStride_;
 		return TryRead(entry, gridWidth_, gridW) && TryRead(entry, gridHeight_, gridH) && TryRead(entry, gridCells_, cells);
+	}
+
+	bool ReadCustomGrid(void* inventory, uint8_t& gridW, uint8_t& gridH, void* const*& cells) const noexcept {
+		return ReadPageGrid(inventory, static_cast<uint8_t>(pageCustom_), gridW, gridH, cells);
 	}
 
 	static bool CellsRectangleFree(void* const* cells, uint32_t gw, uint32_t x, uint32_t y, uint32_t w, uint32_t h) noexcept {
@@ -881,50 +1711,70 @@ private:
 		return gridW == gw && gridH == gh && CellsRectangleFree(cells, gw, x, y, w, h);
 	}
 
-	UnitInventoryFn unitInventory_;
-	InventoryItemFn cursorItem_;
-	EquippedItemFn  equippedItem_;
-	ItemLocationFn  itemLocation_;
-	DataTablesFn    dataTables_;
-	ItemRecordFn    itemRecord_;
-	HasStateFn      hasState_;
-	ItemIndexFn     itemIsType_;
-	ItemByteFn      sharedStashQuantity_;
-	WideUnitStatFn  unitStat_;
-	ItemIntFn       maxStack_;
-	ItemIndexFn     hasFlag_;
-	ItemIntFn       quality_;
-	ItemIntFn       itemLevel_;
-	ItemIntFn       maxDurability_;
-	ItemIntFn       qualityRecord_;
-	ItemIndexFn     prefixId_;
-	ItemIndexFn     suffixId_;
-	CountFn         stashTabCount_;
-	InventoryItemFn firstStashTab_;
-	CountFn         localPlayerIndex_;
-	PlayerByIndexFn playerByIndex_;
-	ItemSizeFn      itemSize_;
-	SetUnitModeFn   setUnitMode_;
-	ItemSetByteFn   setBodyLocation_;
-	ItemSetByteFn   setInventoryPage_;
-	PlaceInGridFn   placeInGrid_;
-	void*           clientSession_;
-	size_t          unitKind_, unitId_, unitMode_, unitData_, unitDataSet_, unitClassId_, unitGenerationSeed_, unitFlags2_;
-	size_t          itemDataOwnerInventory_, itemDataNext_, itemDataItemSeed_;
-	size_t          inventoryTag_, inventoryFirstItem_, inventoryOwner_, inventoryItemCount_, inventoryGrids_, inventoryGridCount_;
-	size_t          gridWidth_, gridHeight_, gridCells_;
-	size_t          locationPage_, locationX_, locationY_, locationBody_;
-	size_t          tabUnitId_, tabHidden_, tabDisabled_, tabNext_;
-	size_t          sessionActiveGame_, sessionPlayerIds_;
-	size_t          itemTypeRows_, itemTypeCount_, itemTypeCode_, itemRecordCode_;
-	uint32_t        itemTypeStride_, locationSize_, inventoryTagValue_, gridStride_, gridPageBias_, itemTypesDataSet_;
-	uint32_t        kindPlayer_, kindItem_;
-	uint32_t        modeStored_, modeEquipped_, modeBelt_, modeGround_, modeCursor_;
-	uint32_t        pageInventory_, pageEquipment_, pageTrade_, pageCube_, pageStash_, pageBelt_, pageCustom_;
-	int32_t         stateSharedStash_, stateRelocationBlocked_;
-	uint32_t        flagDead_, flagSocketed_;
-	int32_t         itemFlagIdentified_, itemFlagEthereal_, itemTypeGold_;
-	uint32_t        statGold_, statQuantity_, statDurability_, statSockets_;
+	gamedata::InventoryProvider& pages_;
+	internal::ThreadQueues&      threads_;
+	UnitInventoryFn              unitInventory_;
+	InventoryItemFn              cursorItem_;
+	EquippedItemFn               equippedItem_;
+	ItemLocationFn               itemLocation_;
+	DataTablesFn                 dataTables_;
+	ItemRecordFn                 itemRecord_;
+	HasStateFn                   hasState_;
+	ItemIndexFn                  itemIsType_;
+	ItemByteFn                   sharedStashQuantity_;
+	WideUnitStatFn               unitStat_;
+	ItemIntFn                    maxStack_;
+	ItemIndexFn                  hasFlag_;
+	ItemIntFn                    quality_;
+	ItemIntFn                    itemLevel_;
+	ItemIntFn                    maxDurability_;
+	ItemIntFn                    qualityRecord_;
+	ItemIndexFn                  prefixId_;
+	ItemIndexFn                  suffixId_;
+	CountFn                      stashTabCount_;
+	InventoryItemFn              firstStashTab_;
+	CountFn                      localPlayerIndex_;
+	PlayerByIndexFn              playerByIndex_;
+	ItemSizeFn                   itemSize_;
+	SetUnitModeFn                setUnitMode_;
+	ItemSetByteFn                setBodyLocation_;
+	ItemSetByteFn                setInventoryPage_;
+	ItemSetByteFn                setPageByte_;
+	PlaceInGridFn                placeInGrid_;
+	CurrentServerGameFn          currentServerGame_;
+	FindServerUnitFn             findServer_;
+	UnitPtrFn                    unitGame_;
+	UnitPtrFn                    unitClient_;
+	SetCursorItemFn              setCursorItem_;
+	ItemIntFn                    removeItem_;
+	GridIndexFn                  gridIndex_;
+	GridSizeFn                   gridSize_;
+	MarkChangedFn                markChanged_;
+	SyncPlayerFn                 syncPlayer_;
+	SendItemActionFn             sendItemAction_;
+	SendCursorClearedFn          sendCursorCleared_;
+	void*                        clientSession_;
+	void*                        session_;
+	size_t                       sessionRole_, clientGame_, clientPlayerUnit_;
+	size_t                       unitKind_, unitId_, unitMode_, unitData_, unitDataSet_, unitClassId_, unitGenerationSeed_, unitFlags2_;
+	size_t                       itemDataOwnerInventory_, itemDataNext_, itemDataItemSeed_, itemDataPageByte_;
+	size_t                       inventoryTag_, inventoryFirstItem_, inventoryOwner_, inventoryItemCount_, inventoryGrids_, inventoryGridCount_;
+	size_t                       gridWidth_, gridHeight_, gridCells_, gridInfoColumns_, gridInfoRows_;
+	size_t                       locationPage_, locationX_, locationY_, locationBody_;
+	size_t                       tabUnitId_, tabHidden_, tabDisabled_, tabNext_;
+	size_t                       sessionActiveGame_, sessionPlayerIds_;
+	size_t                       itemTypeRows_, itemTypeCount_, itemTypeCode_, itemRecordCode_;
+	int32_t                      sessionRoleOffline_, sessionRoleListenBit_;
+	uint32_t                     gridInfoSize_;
+	uint32_t                     itemTypeStride_, locationSize_, inventoryTagValue_, gridStride_, gridPageBias_, itemTypesDataSet_;
+	uint32_t                     kindPlayer_, kindItem_;
+	uint32_t                     modeStored_, modeEquipped_, modeBelt_, modeGround_, modeCursor_;
+	uint32_t                     pageInventory_, pageEquipment_, pageTrade_, pageCube_, pageStash_, pageBelt_, pageCustom_;
+	int32_t                      stateSharedStash_, stateRelocationBlocked_;
+	uint32_t                     flagDead_, flagSocketed_, flagPendingRemoval_;
+	int32_t                      itemFlagIdentified_, itemFlagEthereal_, itemTypeGold_;
+	uint32_t                     statGold_, statQuantity_, statDurability_, statSockets_;
+	std::shared_ptr<Alive>       alive_;
 };
 
 thread_local const ol_item_grid_event* tGridEvent = nullptr;
@@ -937,9 +1787,10 @@ std::unique_ptr<gamedata::GameUnits> CreateGameUnits(const GameSymbols& symbols,
 	return r.Ok() ? std::move(units) : nullptr;
 }
 
-std::unique_ptr<gamedata::InventoryGame> CreateInventoryGame(const GameSymbols& symbols, std::string& missing) {
+std::unique_ptr<gamedata::InventoryGame> CreateInventoryGame(const GameSymbols& symbols, gamedata::InventoryProvider& pages,
+                                                             internal::ThreadQueues& threads, std::string& missing) {
 	Resolver r(symbols, missing);
-	auto     inventory = std::make_unique<SymbolInventory>(r);
+	auto     inventory = std::make_unique<SymbolInventory>(r, pages, threads);
 	return r.Ok() ? std::move(inventory) : nullptr;
 }
 
