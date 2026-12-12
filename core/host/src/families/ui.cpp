@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace openloader::core {
@@ -35,7 +36,7 @@ private:
 	std::vector<std::unique_ptr<ServiceFamily>> parts_;
 };
 
-[[nodiscard]] bool IsPanelOpenCommand(const std::string& command) noexcept {
+[[nodiscard]] bool IsPanelOpenCommand(std::string_view command) noexcept {
 	return command == "OpenPanel" || command == "TogglePanel";
 }
 
@@ -47,9 +48,12 @@ public:
 
 	bool onUiMessage(void* nativeMessage) noexcept override {
 		try {
-			UiMessage message;
-			if (!reader_.Read(nativeMessage, message) || message.target != "PanelManager" || !IsPanelOpenCommand(message.command)
-			    || !message.text) {
+			UiMessage  message;
+			const auto needText = [](std::string_view target, std::string_view command) noexcept {
+				return target == "PanelManager" && IsPanelOpenCommand(command);
+			};
+			if (!reader_.Read(nativeMessage, message, needText) || message.target != "PanelManager"
+			    || !IsPanelOpenCommand(message.command) || !message.text) {
 				return false;
 			}
 			const auto inspection = provider_.Inspect();

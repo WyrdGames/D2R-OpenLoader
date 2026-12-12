@@ -1946,6 +1946,7 @@ static bool match_plugin_channel_frame(const uint8_t* data, size_t remaining, si
     return true;
 }
 
+/* frame (also passed to core_is_loader_plugin_message) is a 16-byte stack-allocated PluginPacketSpan { const uint8_t* begin; const uint8_t* end; } from the client inbound packet pump, NOT a native D2R UIMessage; never route it to ol_core_callbacks::onUiMessage. */
 static bool NONAME_192(void* frame) {
     try {
         if (g_nb.core_plugin_channel_client_packet && frame) {

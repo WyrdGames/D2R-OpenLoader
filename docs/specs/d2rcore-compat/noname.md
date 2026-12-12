@@ -891,10 +891,20 @@ then delegates to `game.slot.protocol_original`.
 bool plugin_message_passthrough(void* frame)
 ```
 
-Checks whether the frame is a loader plugin message (via `core.fn.is_loader_plugin_message`).
+`frame` is a pointer to a 16-byte `PluginPacketSpan` (`{ const uint8_t* begin; const uint8_t* end; }`)
+passed by the client inbound packet loop, **not** a native `UIMessage`.
+
+When `core.fn.plugin_channel_client_packet` is bound, an exact plugin wire packet (`0xD0 "D2RL" v1`,
+or the configured `game.const.plugin_channel_packet_id`) in `[begin, end)` is dispatched to
+`core.fn.plugin_channel_client_packet` and consumed when it returns nonzero. Otherwise, the function
+checks whether the frame is a loader plugin message via `core.fn.is_loader_plugin_message(frame)`.
 If yes, the frame is consumed internally and the function returns true. Otherwise
 it passes the frame to the game dispatcher `game.slot.frame_passthrough` and returns
 its result.
+
+`core.fn.is_loader_plugin_message` receives that same `PluginPacketSpan*`. Hosts must **not** forward
+it to `ol_core_callbacks::onUiMessage` (which expects a native `UIMessage`); plugin wire packets
+(`0xD0 "D2RL" v1`) are handled by `core.fn.plugin_channel_client_packet`.
 
 ### 9.3 TCP/IP host and join (ordinals 205, 206)
 
