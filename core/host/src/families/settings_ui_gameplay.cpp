@@ -49,99 +49,22 @@ void DrawRowLabel(const SettingsUiImGui& ui, const char* label, const char* tool
 	}
 }
 
-[[nodiscard]] bool ButtonPressed(const SettingsUiImGui& ui, const char* label) noexcept {
-	return ui.button != nullptr && ui.button(label);
-}
-
-void DrawCheckboxRow(const SettingsUiImGui& ui, int rowId, float controlX, const char* label, const char* tooltip,
-                     bool restartRequired, bool& value) noexcept {
-	DrawRowLabel(ui, label, tooltip, restartRequired);
-	ui.SameLine(controlX, 0.0f);
-	if (ui.pushIdInt != nullptr) {
-		ui.pushIdInt(rowId);
+void ApplyStringCycle(std::string& value, const std::array<const char*, 2>& options, int delta) noexcept {
+	if (delta == 0) {
+		return;
 	}
-	if (ui.checkbox != nullptr) {
-		ui.checkbox("##chk", &value);
-	}
-	if (ui.popId != nullptr) {
-		ui.popId();
-	}
-}
-
-void DrawSliderStepperRow(const SettingsUiImGui& ui, int rowId, float controlX, float controlWidth, const char* label,
-                          const char* tooltip, bool restartRequired, const char* restartNote, int& value, int minValue,
-                          int maxValue) noexcept {
-	value = std::clamp(value, minValue, maxValue);
-	DrawRowLabel(ui, label, tooltip, restartRequired, restartNote);
-	ui.SameLine(controlX, 0.0f);
-	if (ui.pushIdInt != nullptr) {
-		ui.pushIdInt(rowId);
-	}
-	if (ButtonPressed(ui, "<")) {
-		value = std::clamp(value - 1, minValue, maxValue);
-	}
-	ui.SameLine(0.0f, 4.0f);
-	const float buttonWidth = ui.CalcTextSize("<").x + 18.0f;
-	const float sliderWidth = std::max(100.0f, controlWidth - (buttonWidth * 2.0f) - 16.0f);
-	if (ui.pushItemWidth != nullptr) {
-		ui.pushItemWidth(sliderWidth);
-	}
-	if (ui.sliderInt != nullptr) {
-		ui.sliderInt("##slider", &value, minValue, maxValue, "%d");
-	}
-	if (ui.popItemWidth != nullptr) {
-		ui.popItemWidth();
-	}
-	ui.SameLine(0.0f, 4.0f);
-	if (ButtonPressed(ui, ">")) {
-		value = std::clamp(value + 1, minValue, maxValue);
-	}
-	value = std::clamp(value, minValue, maxValue);
-	if (ui.popId != nullptr) {
-		ui.popId();
-	}
-}
-
-void DrawStringCyclerRow(const SettingsUiImGui& ui, int rowId, float controlX, float controlWidth, const char* label,
-                         const char* tooltip, bool restartRequired, const char* restartNote, std::string& value,
-                         const std::array<const char*, 2>& options) noexcept {
-	DrawRowLabel(ui, label, tooltip, restartRequired, restartNote);
-	ui.SameLine(controlX, 0.0f);
-	if (ui.pushIdInt != nullptr) {
-		ui.pushIdInt(rowId);
-	}
-	int delta = 0;
-	if (ButtonPressed(ui, "<")) {
-		delta = -1;
-	}
-	ui.SameLine(0.0f, 8.0f);
-	ui.TextColoredUnformatted(Color32ToVec4(kColAccentGold), value.c_str());
-	const float nextOffset = std::min(controlWidth - 28.0f, std::max(110.0f, ui.CalcTextSize("extended").x + 48.0f));
-	if (nextOffset > 80.0f) {
-		ui.SameLine(controlX + nextOffset, 0.0f);
-	} else {
-		ui.SameLine(0.0f, 8.0f);
-	}
-	if (ButtonPressed(ui, ">")) {
-		delta = 1;
-	}
-	if (delta != 0) {
-		int currentIdx = 0;
-		for (int i = 0; i < static_cast<int>(options.size()); ++i) {
-			if (value == options[static_cast<size_t>(i)]) {
-				currentIdx = i;
-				break;
-			}
-		}
-		const int count   = static_cast<int>(options.size());
-		const int nextIdx = (currentIdx + delta + count) % count;
-		try {
-			value = options[static_cast<size_t>(nextIdx)];
-		} catch (...) {
+	int currentIdx = 0;
+	for (int i = 0; i < static_cast<int>(options.size()); ++i) {
+		if (value == options[static_cast<size_t>(i)]) {
+			currentIdx = i;
+			break;
 		}
 	}
-	if (ui.popId != nullptr) {
-		ui.popId();
+	const int count   = static_cast<int>(options.size());
+	const int nextIdx = (currentIdx + delta + count) % count;
+	try {
+		value = options[static_cast<size_t>(nextIdx)];
+	} catch (...) {
 	}
 }
 
@@ -160,60 +83,60 @@ void RenderGameplayTab(const SettingsUiImGui& ui, SettingsDraftState& state, con
 
 	int rowId = 2000;
 
-	DrawSectionHeader(ui, "Items");
+	DrawSectionHeader(ui, "ITEMS");
 	{
-		DrawCheckboxRow(ui, rowId++, controlX, "Show ground sockets",
-		                "Show socket counts on item labels dropped on the ground.", false, state.modDraft.showGroundSockets);
+		DrawRowLabel(ui, "Show ground sockets", "Show socket counts on item labels dropped on the ground.", false);
+		DrawD2rCheckbox(ui, rowId++, controlX, state.modDraft.showGroundSockets);
 
-		DrawSliderStepperRow(ui, rowId++, controlX, controlWidth, "Floor item display limit",
-		                     "Maximum number of ground item labels rendered at once (32 to 128).", false, nullptr,
-		                     state.modDraft.floorItemDisplayLimit, ModGameplayDraft::kFloorItemDisplayLimitMin,
-		                     ModGameplayDraft::kFloorItemDisplayLimitMax);
+		DrawRowLabel(ui, "Floor item display limit", "Maximum number of ground item labels rendered at once (32 to 128).", false);
+		DrawD2rSliderStepper(ui, rowId++, controlX, controlWidth, state.modDraft.floorItemDisplayLimit,
+		                     ModGameplayDraft::kFloorItemDisplayLimitMin, ModGameplayDraft::kFloorItemDisplayLimitMax);
 
-		DrawCheckboxRow(ui, rowId++, controlX, "Display item levels", "Show item level (iLvl) on item tooltips.", false,
-		                state.modDraft.displayItemLevels);
+		DrawRowLabel(ui, "Display item levels", "Show item level (iLvl) on item tooltips.", false);
+		DrawD2rCheckbox(ui, rowId++, controlX, state.modDraft.displayItemLevels);
 
-		DrawCheckboxRow(ui, rowId++, controlX, "Item stat ranges", "Show minimum and maximum roll ranges on item tooltips.",
-		                false, state.modDraft.itemStatRanges);
+		DrawRowLabel(ui, "Item stat ranges", "Show minimum and maximum roll ranges on item tooltips.", false);
+		DrawD2rCheckbox(ui, rowId++, controlX, state.modDraft.itemStatRanges);
 
-		DrawCheckboxRow(ui, rowId++, controlX, "Maximum sockets", "Show the maximum possible socket count on item tooltips.",
-		                false, state.modDraft.maximumSockets);
+		DrawRowLabel(ui, "Maximum sockets", "Show the maximum possible socket count on item tooltips.", false);
+		DrawD2rCheckbox(ui, rowId++, controlX, state.modDraft.maximumSockets);
 	}
 
 	ui.Dummy(0.0f, 8.0f);
-	DrawSectionHeader(ui, "Stash");
+	DrawSectionHeader(ui, "STASH");
 	{
-		DrawSliderStepperRow(ui, rowId++, controlX, controlWidth, "Additional shared tabs",
-		                     "Number of extra shared stash tabs added beyond the vanilla tabs (0 to 995).", true,
-		                     "Requires restarting or starting a new game session to take effect.",
-		                     state.modDraft.addSharedTabs, ModGameplayDraft::kAddSharedTabsMin,
-		                     ModGameplayDraft::kAddSharedTabsMax);
+		DrawRowLabel(ui, "Additional shared tabs",
+		             "Number of extra shared stash tabs added beyond the vanilla tabs (0 to 995).", true,
+		             "Requires restarting or starting a new game session to take effect.");
+		DrawD2rSliderStepper(ui, rowId++, controlX, controlWidth, state.modDraft.addSharedTabs,
+		                     ModGameplayDraft::kAddSharedTabsMin, ModGameplayDraft::kAddSharedTabsMax);
 
 		if (state.modDraft.addSharedTabs > ModGameplayDraft::kAddSharedTabsWarnAbove) {
 			ui.TextColoredUnformatted(Color32ToVec4(kColStatusWarn), "Values above 500 may increase save load times.");
 		}
 
-		DrawSliderStepperRow(ui, rowId++, controlX, controlWidth, "Materials limit",
-		                     "Maximum stack size for stash materials (0 to 255).", false, nullptr,
-		                     state.modDraft.setMaterialsLimit, ModGameplayDraft::kSetMaterialsLimitMin,
-		                     ModGameplayDraft::kSetMaterialsLimitMax);
+		DrawRowLabel(ui, "Materials limit", "Maximum stack size for stash materials (0 to 255).", false);
+		DrawD2rSliderStepper(ui, rowId++, controlX, controlWidth, state.modDraft.setMaterialsLimit,
+		                     ModGameplayDraft::kSetMaterialsLimitMin, ModGameplayDraft::kSetMaterialsLimitMax);
 	}
 
 	ui.Dummy(0.0f, 8.0f);
-	DrawSectionHeader(ui, "Saves & Rules");
+	DrawSectionHeader(ui, "SAVES & RULES");
 	{
-		DrawStringCyclerRow(
-			ui, rowId++, controlX, controlWidth, "Save format mode",
+		DrawRowLabel(
+			ui, "Save format mode",
 			"Character save format ('retail' or 'extended'). Extended saves are not compatible with unmodded retail D2R.", true,
-			"Requires restarting the game to take effect.", state.modDraft.saveFormatMode, kSaveFormatModes);
+			"Requires restarting the game to take effect.");
+		ApplyStringCycle(state.modDraft.saveFormatMode, kSaveFormatModes,
+		                 DrawD2rCycler(ui, rowId++, controlX, controlWidth, state.modDraft.saveFormatMode.c_str()));
 
-		DrawStringCyclerRow(ui, rowId++, controlX, controlWidth, "Aura Enchanted rules",
-		                    "Rule set used for Aura Enchanted monster selection ('3.1' or '3.2').", false, nullptr,
-		                    state.modDraft.auraEnchantedSelection, kRuleVersions);
+		DrawRowLabel(ui, "Aura Enchanted rules", "Rule set used for Aura Enchanted monster selection ('3.1' or '3.2').", false);
+		ApplyStringCycle(state.modDraft.auraEnchantedSelection, kRuleVersions,
+		                 DrawD2rCycler(ui, rowId++, controlX, controlWidth, state.modDraft.auraEnchantedSelection.c_str()));
 
-		DrawStringCyclerRow(ui, rowId++, controlX, controlWidth, "Bind Demon curse rules",
-		                    "Rule set used for Bind Demon curse selection ('3.1' or '3.2').", false, nullptr,
-		                    state.modDraft.bindDemonCurseSelection, kRuleVersions);
+		DrawRowLabel(ui, "Bind Demon curse rules", "Rule set used for Bind Demon curse selection ('3.1' or '3.2').", false);
+		ApplyStringCycle(state.modDraft.bindDemonCurseSelection, kRuleVersions,
+		                 DrawD2rCycler(ui, rowId++, controlX, controlWidth, state.modDraft.bindDemonCurseSelection.c_str()));
 	}
 }
 

@@ -70,7 +70,7 @@ void RenderPluginCard(const SettingsUiImGui& ui, const LoadedPlugin& plugin, int
 	}
 
 	const char*       title   = !plugin.name.empty() ? plugin.name.c_str() : (!plugin.id.empty() ? plugin.id.c_str() : "(unnamed)");
-	const char*       version = !plugin.version.empty() ? plugin.version.c_str() : "\xE2\x80\x94";
+	const char*       version = !plugin.version.empty() ? plugin.version.c_str() : "-";
 	const char*       author  = !plugin.author.empty() ? plugin.author.c_str() : "Unknown";
 	const char*       scope   = plugin.scope == D2RL::LoadScope::Mod ? "Mod" : "Global";
 	const std::string kind    = FormatPluginKind(plugin);
@@ -138,14 +138,18 @@ void RenderExtensionsTab(const SettingsUiImGui& ui, const SettingsUiRuntimeConte
 		const ScopeLayout globalScope = ResolveScope(scopeSettings, D2RL::LoadScope::Global);
 		const ScopeLayout modScope    = hasMod ? ResolveScope(scopeSettings, D2RL::LoadScope::Mod) : ScopeLayout {};
 
-		DrawSectionHeader(ui, "Plugins");
+		DrawSectionHeader(ui, "PLUGINS");
 		if (hasMod) {
-			if (ui.button != nullptr && ui.button("Open Mod Plugins Folder")) {
+			const D2rButtonVariant modPluginsVariant =
+				modScope.pluginDirectory.empty() ? D2rButtonVariant::Disabled : D2rButtonVariant::Standard;
+			if (DrawD2rButton(ui, "Open Mod Plugins Folder", {0.0f, 0.0f}, modPluginsVariant)) {
 				OpenShellPath(modScope.pluginDirectory);
 			}
 			ui.SameLine(0.0f, 8.0f);
 		}
-		if (ui.button != nullptr && ui.button("Open Global Plugins Folder")) {
+		const D2rButtonVariant globalPluginsVariant =
+			globalScope.pluginDirectory.empty() ? D2rButtonVariant::Disabled : D2rButtonVariant::Standard;
+		if (DrawD2rButton(ui, "Open Global Plugins Folder", {0.0f, 0.0f}, globalPluginsVariant)) {
 			OpenShellPath(globalScope.pluginDirectory);
 		}
 		ui.Dummy(0.0f, 6.0f);
@@ -160,18 +164,22 @@ void RenderExtensionsTab(const SettingsUiImGui& ui, const SettingsUiRuntimeConte
 		}
 
 		ui.Dummy(0.0f, 8.0f);
-		DrawSectionHeader(ui, "Memory Patches");
+		DrawSectionHeader(ui, "MEMORY PATCHES");
 
 		const std::filesystem::path globalPatchesDir = globalScope.loaderDirectory / L"patches";
 		const std::filesystem::path modPatchesDir    = hasMod ? (modScope.loaderDirectory / L"patches") : std::filesystem::path {};
 
 		if (hasMod) {
-			if (ui.button != nullptr && ui.button("Open Mod Patches Folder")) {
+			const D2rButtonVariant modPatchesVariant =
+				modPatchesDir.empty() ? D2rButtonVariant::Disabled : D2rButtonVariant::Standard;
+			if (DrawD2rButton(ui, "Open Mod Patches Folder", {0.0f, 0.0f}, modPatchesVariant)) {
 				OpenShellPath(modPatchesDir);
 			}
 			ui.SameLine(0.0f, 8.0f);
 		}
-		if (ui.button != nullptr && ui.button("Open Global Patches Folder")) {
+		const D2rButtonVariant globalPatchesVariant =
+			globalPatchesDir.empty() ? D2rButtonVariant::Disabled : D2rButtonVariant::Standard;
+		if (DrawD2rButton(ui, "Open Global Patches Folder", {0.0f, 0.0f}, globalPatchesVariant)) {
 			OpenShellPath(globalPatchesDir);
 		}
 		ui.Dummy(0.0f, 6.0f);

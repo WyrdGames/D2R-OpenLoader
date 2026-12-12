@@ -11,10 +11,7 @@ namespace openloader::core::settings_ui {
 
 namespace {
 
-constexpr int kImGuiColText          = 0;
-constexpr int kImGuiColButton        = 21;
-constexpr int kImGuiColButtonHovered = 22;
-constexpr int kImGuiColButtonActive  = 23;
+constexpr int kImGuiColText = 0;
 
 [[nodiscard]] int PushColor(const SettingsUiImGui& ui, int idx, UiColor32 col) noexcept {
 	if (ui.popStyleColor == nullptr) {
@@ -59,27 +56,6 @@ struct ScopedId {
 	ScopedId& operator=(const ScopedId&) = delete;
 };
 
-struct ScopedItemWidth {
-	const SettingsUiImGui& ui;
-	bool                   pushed = false;
-
-	ScopedItemWidth(const SettingsUiImGui& imgui, float width) noexcept : ui(imgui) {
-		if (ui.pushItemWidth != nullptr && ui.popItemWidth != nullptr) {
-			ui.pushItemWidth(width);
-			pushed = true;
-		}
-	}
-
-	~ScopedItemWidth() noexcept {
-		if (pushed) {
-			ui.popItemWidth();
-		}
-	}
-
-	ScopedItemWidth(const ScopedItemWidth&)            = delete;
-	ScopedItemWidth& operator=(const ScopedItemWidth&) = delete;
-};
-
 struct ScopedChild {
 	const SettingsUiImGui& ui;
 	bool                   begun = false;
@@ -104,10 +80,6 @@ struct ScopedChild {
 	ScopedChild& operator=(const ScopedChild&) = delete;
 };
 
-[[nodiscard]] bool ButtonPressed(const SettingsUiImGui& ui, const char* label) noexcept {
-	return ui.button != nullptr && label != nullptr && ui.button(label);
-}
-
 void ShowTooltip(const SettingsUiImGui& ui, const char* description) noexcept {
 	if (description == nullptr || ui.beginTooltip == nullptr || ui.endTooltip == nullptr) {
 		return;
@@ -124,41 +96,6 @@ void DrawRowLabel(const SettingsUiImGui& ui, const char* label, const char* tool
 	}
 }
 
-void DrawCheckboxRow(const SettingsUiImGui& ui, int rowId, float controlX, const char* label, const char* tooltip,
-                     bool& value) noexcept {
-	DrawRowLabel(ui, label, tooltip);
-	ui.SameLine(controlX, 0.0f);
-	const ScopedId idScope(ui, rowId);
-	if (ui.checkbox != nullptr) {
-		ui.checkbox("##chk", &value);
-	}
-}
-
-void DrawSliderStepperRow(const SettingsUiImGui& ui, int rowId, float controlX, float controlWidth, const char* label,
-                          const char* tooltip, int& value, int minValue, int maxValue) noexcept {
-	value = std::clamp(value, minValue, maxValue);
-	DrawRowLabel(ui, label, tooltip);
-	ui.SameLine(controlX, 0.0f);
-	const ScopedId idScope(ui, rowId);
-	if (ButtonPressed(ui, "<")) {
-		value = std::clamp(value - 1, minValue, maxValue);
-	}
-	ui.SameLine(0.0f, 4.0f);
-	const float buttonWidth = ui.CalcTextSize("<").x + 18.0f;
-	const float sliderWidth = std::max(100.0f, controlWidth - (buttonWidth * 2.0f) - 16.0f);
-	{
-		const ScopedItemWidth widthScope(ui, sliderWidth);
-		if (ui.sliderInt != nullptr) {
-			ui.sliderInt("##slider", &value, minValue, maxValue, "%d");
-		}
-	}
-	ui.SameLine(0.0f, 4.0f);
-	if (ButtonPressed(ui, ">")) {
-		value = std::clamp(value + 1, minValue, maxValue);
-	}
-	value = std::clamp(value, minValue, maxValue);
-}
-
 [[nodiscard]] bool DrawSelectableRow(const SettingsUiImGui& ui, const char* label, bool selected) noexcept {
 	if (label == nullptr) {
 		return false;
@@ -172,56 +109,7 @@ void DrawSliderStepperRow(const SettingsUiImGui& ui, int rowId, float controlX, 
 		PopColors(ui, pushed);
 		return clicked;
 	}
-	int pushed = 0;
-	if (selected) {
-		pushed += PushColor(ui, kImGuiColButton, kColBgControlActive);
-		pushed += PushColor(ui, kImGuiColButtonHovered, kColBgControlActive);
-		pushed += PushColor(ui, kImGuiColText, kColAccentGold);
-	}
-	const bool clicked = ButtonPressed(ui, label);
-	PopColors(ui, pushed);
-	return clicked;
-}
-
-[[nodiscard]] bool DrawTabToggleButton(const SettingsUiImGui& ui, const char* label, bool active) noexcept {
-	int pushed = 0;
-	if (active) {
-		pushed += PushColor(ui, kImGuiColButton, kColBgControlActive);
-		pushed += PushColor(ui, kImGuiColButtonHovered, kColBgControlActive);
-		pushed += PushColor(ui, kImGuiColButtonActive, kColBgControlActive);
-		pushed += PushColor(ui, kImGuiColText, kColAccentGold);
-	} else {
-		pushed += PushColor(ui, kImGuiColButton, kColBgControl);
-		pushed += PushColor(ui, kImGuiColButtonHovered, kColBgControlHover);
-		pushed += PushColor(ui, kImGuiColText, kColTextMuted);
-	}
-	const bool clicked = ButtonPressed(ui, label);
-	PopColors(ui, pushed);
-	return clicked;
-}
-
-[[nodiscard]] bool DrawAccentButton(const SettingsUiImGui& ui, const char* label) noexcept {
-	int pushed = 0;
-	pushed += PushColor(ui, kImGuiColButton, kColAccentPrimary);
-	pushed += PushColor(ui, kImGuiColButtonHovered, kColAccentPrimaryHover);
-	pushed += PushColor(ui, kImGuiColButtonActive, kColAccentPrimary);
-	pushed += PushColor(ui, kImGuiColText, kColTextPrimary);
-	const bool clicked = ButtonPressed(ui, label);
-	PopColors(ui, pushed);
-	return clicked;
-}
-
-void DrawDisabledButton(const SettingsUiImGui& ui, const char* label, const char* tooltip) noexcept {
-	int pushed = 0;
-	pushed += PushColor(ui, kImGuiColButton, kColBgSurface);
-	pushed += PushColor(ui, kImGuiColButtonHovered, kColBgSurface);
-	pushed += PushColor(ui, kImGuiColButtonActive, kColBgSurface);
-	pushed += PushColor(ui, kImGuiColText, kColTextDisabled);
-	(void)ButtonPressed(ui, label);
-	PopColors(ui, pushed);
-	if (tooltip != nullptr && ui.IsItemHovered()) {
-		ShowTooltip(ui, tooltip);
-	}
+	return DrawD2rButton(ui, label, {0.0f, 0.0f}, selected ? D2rButtonVariant::ToggleActive : D2rButtonVariant::Standard);
 }
 
 [[nodiscard]] bool PathFilenameEqualsIgnoreCaseAscii(const std::filesystem::path& path,
@@ -441,27 +329,26 @@ void RenderBackupTab(const SettingsUiImGui& ui, SettingsDraftState& state, Backu
 
 	int rowId = 4000;
 
-	DrawSectionHeader(ui, "Automatic Backups");
+	DrawSectionHeader(ui, "AUTOMATIC BACKUPS");
 	{
-		DrawCheckboxRow(ui, rowId++, controlX, "Enable automatic backups",
-		                "Automatically create save snapshots when exiting an active game.",
-		                state.loaderDraft.backupEnabled);
+		DrawRowLabel(ui, "Enable automatic backups",
+		             "Automatically create save snapshots when exiting an active game.");
+		DrawD2rCheckbox(ui, rowId++, controlX, state.loaderDraft.backupEnabled);
 
 		int maxBackups = static_cast<int>(state.loaderDraft.backupMaxBackups);
-		DrawSliderStepperRow(ui, rowId++, controlX, controlWidth, "Max backups per target",
-		                     "Maximum number of automatic snapshots retained per character or shared stash (1 to 100).",
-		                     maxBackups, static_cast<int>(backup::kMinMaxBackups),
+		DrawRowLabel(ui, "Max backups per target",
+		             "Maximum number of automatic snapshots retained per character or shared stash (1 to 100).");
+		DrawD2rSliderStepper(ui, rowId++, controlX, controlWidth, maxBackups, static_cast<int>(backup::kMinMaxBackups),
 		                     static_cast<int>(backup::kMaxMaxBackups));
 		state.loaderDraft.backupMaxBackups = static_cast<uint32_t>(
 			std::clamp(maxBackups, static_cast<int>(backup::kMinMaxBackups), static_cast<int>(backup::kMaxMaxBackups)));
 
-		DrawCheckboxRow(ui, rowId++, controlX, "Include shared stashes",
-		                "Also snapshot shared stash files during automatic backups.",
-		                state.loaderDraft.backupIncludeSharedStashes);
+		DrawRowLabel(ui, "Include shared stashes", "Also snapshot shared stash files during automatic backups.");
+		DrawD2rCheckbox(ui, rowId++, controlX, state.loaderDraft.backupIncludeSharedStashes);
 	}
 
 	ui.Dummy(0.0f, 8.0f);
-	DrawSectionHeader(ui, "Save Backups & Restore");
+	DrawSectionHeader(ui, "SAVE BACKUPS & RESTORE");
 
 	if (inActiveGame) {
 		DrawInActiveGameBanner(ui);
@@ -478,7 +365,8 @@ void RenderBackupTab(const SettingsUiImGui& ui, SettingsDraftState& state, Backu
 
 		const ScopedId idScope(ui, rowId++);
 		if (hasProfile) {
-			if (ButtonPressed(ui, "<") && browser.profiles.size() > 1) {
+			const bool singleProfile = browser.profiles.size() <= 1;
+			if (DrawD2rDiamondArrow(ui, "##profile_prev", false, 22.0f, singleProfile)) {
 				browser.selectedProfileIndex =
 					(browser.selectedProfileIndex + browser.profiles.size() - 1) % browser.profiles.size();
 				browser.selectedTarget.clear();
@@ -496,7 +384,7 @@ void RenderBackupTab(const SettingsUiImGui& ui, SettingsDraftState& state, Backu
 			ui.TextColoredUnformatted(Color32ToVec4(kColAccentGold), label.c_str());
 			ui.SameLine(0.0f, 6.0f);
 
-			if (ButtonPressed(ui, ">") && browser.profiles.size() > 1) {
+			if (DrawD2rDiamondArrow(ui, "##profile_next", true, 22.0f, singleProfile)) {
 				browser.selectedProfileIndex = (browser.selectedProfileIndex + 1) % browser.profiles.size();
 				browser.selectedTarget.clear();
 				browser.selectedSnapshotId.clear();
@@ -508,7 +396,9 @@ void RenderBackupTab(const SettingsUiImGui& ui, SettingsDraftState& state, Backu
 		}
 
 		ui.SameLine(0.0f, 12.0f);
-		if (ButtonPressed(ui, "Open Folder") && !selectedSaveDir.empty()) {
+		const D2rButtonVariant openFolderVariant =
+			selectedSaveDir.empty() ? D2rButtonVariant::Disabled : D2rButtonVariant::Standard;
+		if (DrawD2rButton(ui, "Open Folder", {0.0f, 0.0f}, openFolderVariant)) {
 			try {
 				const std::filesystem::path backupsDir = selectedSaveDir / backup::BackupManager::kBackupsDirName;
 				std::error_code             ec;
@@ -522,7 +412,7 @@ void RenderBackupTab(const SettingsUiImGui& ui, SettingsDraftState& state, Backu
 		}
 
 		ui.SameLine(0.0f, 6.0f);
-		if (ButtonPressed(ui, "Refresh")) {
+		if (DrawD2rButton(ui, "Refresh", {0.0f, 0.0f}, D2rButtonVariant::Standard)) {
 			browser.needsRefresh = true;
 		}
 	}
@@ -533,7 +423,9 @@ void RenderBackupTab(const SettingsUiImGui& ui, SettingsDraftState& state, Backu
 	{
 		const ScopedId idScope(ui, rowId++);
 		const bool     isCharTab = browser.targetKind == backup::BackupTargetKind::Character;
-		if (DrawTabToggleButton(ui, "Characters", isCharTab) && !isCharTab) {
+		if (DrawD2rButton(ui, "Characters", {0.0f, 0.0f},
+		                  isCharTab ? D2rButtonVariant::ToggleActive : D2rButtonVariant::Standard)
+		    && !isCharTab) {
 			browser.targetKind = backup::BackupTargetKind::Character;
 			browser.selectedTarget.clear();
 			browser.selectedSnapshotId.clear();
@@ -541,7 +433,9 @@ void RenderBackupTab(const SettingsUiImGui& ui, SettingsDraftState& state, Backu
 			browser.needsRefresh = true;
 		}
 		ui.SameLine(0.0f, 6.0f);
-		if (DrawTabToggleButton(ui, "Shared Stashes", !isCharTab) && isCharTab) {
+		if (DrawD2rButton(ui, "Shared Stashes", {0.0f, 0.0f},
+		                  !isCharTab ? D2rButtonVariant::ToggleActive : D2rButtonVariant::Standard)
+		    && isCharTab) {
 			browser.targetKind = backup::BackupTargetKind::SharedStash;
 			browser.selectedTarget.clear();
 			browser.selectedSnapshotId.clear();
@@ -593,8 +487,10 @@ void RenderBackupTab(const SettingsUiImGui& ui, SettingsDraftState& state, Backu
 			} else {
 				ui.TextColoredUnformatted(Color32ToVec4(kColAccentGold), browser.selectedTarget.c_str());
 				ui.SameLine(0.0f, 12.0f);
-				const ScopedId createId(ui, rowId++);
-				if (ButtonPressed(ui, "Create Backup") && !selectedSaveDir.empty()) {
+				const ScopedId         createId(ui, rowId++);
+				const D2rButtonVariant createVariant =
+					selectedSaveDir.empty() ? D2rButtonVariant::Disabled : D2rButtonVariant::Primary;
+				if (DrawD2rButton(ui, "Create Backup", {0.0f, 0.0f}, createVariant)) {
 					try {
 						const backup::BackupManager manager(selectedSaveDir, inActiveGameFn);
 						backup::BackupSnapshotInfo  created;
@@ -650,7 +546,7 @@ void RenderBackupTab(const SettingsUiImGui& ui, SettingsDraftState& state, Backu
 			ui.TextColoredUnformatted(Color32ToVec4(kColStatusWarn),
 			                          "Confirm Restore (creates automatic pre-restore backup)");
 			ui.SameLine(0.0f, 10.0f);
-			if (DrawAccentButton(ui, "Confirm Restore")) {
+			if (DrawD2rButton(ui, "Confirm Restore", {0.0f, 0.0f}, D2rButtonVariant::Primary)) {
 				try {
 					const backup::BackupManager manager(selectedSaveDir, inActiveGameFn);
 					backup::BackupSnapshotInfo  preRestore;
@@ -677,13 +573,13 @@ void RenderBackupTab(const SettingsUiImGui& ui, SettingsDraftState& state, Backu
 				browser.needsRefresh = true;
 			}
 			ui.SameLine(0.0f, 6.0f);
-			if (ButtonPressed(ui, "Cancel")) {
+			if (DrawD2rButton(ui, "Cancel", {0.0f, 0.0f}, D2rButtonVariant::Standard)) {
 				ClearPendingConfirm(browser);
 			}
 		} else if (confirmingThis && browser.pendingConfirmAction == "delete") {
 			ui.TextColoredUnformatted(Color32ToVec4(kColStatusDanger), "Delete selected backup permanently?");
 			ui.SameLine(0.0f, 10.0f);
-			if (DrawAccentButton(ui, "Confirm Delete")) {
+			if (DrawD2rButton(ui, "Confirm Delete", {0.0f, 0.0f}, D2rButtonVariant::Danger)) {
 				try {
 					const backup::BackupManager manager(selectedSaveDir, inActiveGameFn);
 					const backup::BackupStatus  status =
@@ -704,18 +600,21 @@ void RenderBackupTab(const SettingsUiImGui& ui, SettingsDraftState& state, Backu
 				browser.needsRefresh = true;
 			}
 			ui.SameLine(0.0f, 6.0f);
-			if (ButtonPressed(ui, "Cancel")) {
+			if (DrawD2rButton(ui, "Cancel", {0.0f, 0.0f}, D2rButtonVariant::Standard)) {
 				ClearPendingConfirm(browser);
 			}
 		} else {
 			if (inActiveGame) {
-				DrawDisabledButton(ui, "Restore", "Exit the active game to Character Select before restoring a backup.");
-			} else if (ButtonPressed(ui, "Restore")) {
+				(void)DrawD2rButton(ui, "Restore", {0.0f, 0.0f}, D2rButtonVariant::Disabled);
+				if (ui.IsItemHovered()) {
+					ShowTooltip(ui, "Exit the active game to Character Select before restoring a backup.");
+				}
+			} else if (DrawD2rButton(ui, "Restore", {0.0f, 0.0f}, D2rButtonVariant::Primary)) {
 				browser.pendingConfirmAction     = "restore";
 				browser.pendingConfirmSnapshotId = browser.selectedSnapshotId;
 			}
 			ui.SameLine(0.0f, 8.0f);
-			if (ButtonPressed(ui, "Delete")) {
+			if (DrawD2rButton(ui, "Delete", {0.0f, 0.0f}, D2rButtonVariant::Danger)) {
 				browser.pendingConfirmAction     = "delete";
 				browser.pendingConfirmSnapshotId = browser.selectedSnapshotId;
 			}

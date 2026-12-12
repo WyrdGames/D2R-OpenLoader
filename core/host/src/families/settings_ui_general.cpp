@@ -74,52 +74,6 @@ void DrawRowLabel(const SettingsUiImGui& ui, const char* label, const char* tool
 	}
 }
 
-[[nodiscard]] bool ButtonPressed(const SettingsUiImGui& ui, const char* label) noexcept {
-	return ui.button != nullptr && ui.button(label);
-}
-
-void DrawCheckboxRow(const SettingsUiImGui& ui, int rowId, float controlX, const char* label, const char* tooltip,
-                     bool restartRequired, bool& value) noexcept {
-	DrawRowLabel(ui, label, tooltip, restartRequired);
-	ui.SameLine(controlX, 0.0f);
-	if (ui.pushIdInt != nullptr) {
-		ui.pushIdInt(rowId);
-	}
-	if (ui.checkbox != nullptr) {
-		ui.checkbox("##chk", &value);
-	}
-	if (ui.popId != nullptr) {
-		ui.popId();
-	}
-}
-
-[[nodiscard]] int DrawCyclerButtons(const SettingsUiImGui& ui, int rowId, float controlX, float controlWidth,
-                                    const char* currentText) noexcept {
-	int delta = 0;
-	ui.SameLine(controlX, 0.0f);
-	if (ui.pushIdInt != nullptr) {
-		ui.pushIdInt(rowId);
-	}
-	if (ButtonPressed(ui, "<")) {
-		delta = -1;
-	}
-	ui.SameLine(0.0f, 8.0f);
-	ui.TextColoredUnformatted(Color32ToVec4(kColAccentGold), currentText != nullptr ? currentText : "");
-	const float nextOffset = std::min(controlWidth - 28.0f, std::max(110.0f, ui.CalcTextSize("disable").x + 48.0f));
-	if (nextOffset > 80.0f) {
-		ui.SameLine(controlX + nextOffset, 0.0f);
-	} else {
-		ui.SameLine(0.0f, 8.0f);
-	}
-	if (ButtonPressed(ui, ">")) {
-		delta = 1;
-	}
-	if (ui.popId != nullptr) {
-		ui.popId();
-	}
-	return delta;
-}
-
 }
 
 void RenderGeneralTab(const SettingsUiImGui& ui, SettingsDraftState& state, const SettingsUiRuntimeContext& ctx) noexcept {
@@ -129,7 +83,7 @@ void RenderGeneralTab(const SettingsUiImGui& ui, SettingsDraftState& state, cons
 
 	int rowId = 1000;
 
-	DrawSectionHeader(ui, "Startup");
+	DrawSectionHeader(ui, "STARTUP");
 	{
 		DrawRowLabel(ui, "Active mod", "The active mod loaded for this game session.", false);
 		ui.SameLine(controlX, 0.0f);
@@ -143,7 +97,7 @@ void RenderGeneralTab(const SettingsUiImGui& ui, SettingsDraftState& state, cons
 		if (ui.pushIdInt != nullptr) {
 			ui.pushIdInt(rowId++);
 		}
-		if (ButtonPressed(ui, "Open Mods Folder")) {
+		if (DrawD2rButton(ui, "Open Mods Folder")) {
 			try {
 				OpenShellPath(ctx.gameRoot / L"mods");
 			} catch (...) {
@@ -155,7 +109,7 @@ void RenderGeneralTab(const SettingsUiImGui& ui, SettingsDraftState& state, cons
 	}
 
 	ui.Dummy(0.0f, 8.0f);
-	DrawSectionHeader(ui, "Extensions & Safety");
+	DrawSectionHeader(ui, "EXTENSIONS & SAFETY");
 	{
 		if (state.globalExtensionsSuppressedByMod) {
 			DrawRowLabel(ui, "Allow global extensions",
@@ -170,22 +124,22 @@ void RenderGeneralTab(const SettingsUiImGui& ui, SettingsDraftState& state, cons
 			}
 			++rowId;
 		} else {
-			DrawCheckboxRow(ui, rowId++, controlX, "Allow global extensions",
-			                "Load extensions installed in the global OpenLoader plugins directory.", true,
-			                state.loaderDraft.allowGlobalExtensions);
+			DrawRowLabel(ui, "Allow global extensions",
+			             "Load extensions installed in the global OpenLoader plugins directory.", true);
+			DrawD2rCheckbox(ui, rowId++, controlX, state.loaderDraft.allowGlobalExtensions);
 		}
 
-		DrawCheckboxRow(ui, rowId++, controlX, "Allow mod extensions",
-		                "Load extensions bundled inside the active mod directory.", true, state.loaderDraft.allowModExtensions);
+		DrawRowLabel(ui, "Allow mod extensions", "Load extensions bundled inside the active mod directory.", true);
+		DrawD2rCheckbox(ui, rowId++, controlX, state.loaderDraft.allowModExtensions);
 
-		DrawCheckboxRow(ui, rowId++, controlX, "Generate crash dumps",
-		                "Write a minidump file when an unhandled crash occurs.", true, state.loaderDraft.crashDumps);
+		DrawRowLabel(ui, "Generate crash dumps", "Write a minidump file when an unhandled crash occurs.", true);
+		DrawD2rCheckbox(ui, rowId++, controlX, state.loaderDraft.crashDumps);
 
 		DrawRowLabel(ui, "Plugin fault policy",
 		             "Action taken when a plugin faults outside gameplay: 'disable' stops the plugin, 'report' logs and continues reporting.",
 		             true);
 		const int faultDelta =
-			DrawCyclerButtons(ui, rowId++, controlX, controlWidth, FaultPolicyToToml(state.loaderDraft.defaultFaultPolicy));
+			DrawD2rCycler(ui, rowId++, controlX, controlWidth, FaultPolicyToToml(state.loaderDraft.defaultFaultPolicy));
 		if (faultDelta != 0) {
 			state.loaderDraft.defaultFaultPolicy =
 				state.loaderDraft.defaultFaultPolicy == FaultPolicy::Disable ? FaultPolicy::Report : FaultPolicy::Disable;
@@ -193,14 +147,14 @@ void RenderGeneralTab(const SettingsUiImGui& ui, SettingsDraftState& state, cons
 	}
 
 	ui.Dummy(0.0f, 8.0f);
-	DrawSectionHeader(ui, "Diagnostics & Interface");
+	DrawSectionHeader(ui, "DIAGNOSTICS & INTERFACE");
 	{
-		DrawCheckboxRow(ui, rowId++, controlX, "Suppress assertion dialogs",
-		                "Suppress modal error and assertion dialog boxes during startup and runtime.", true,
-		                state.loaderDraft.noDialogs);
+		DrawRowLabel(ui, "Suppress assertion dialogs",
+		             "Suppress modal error and assertion dialog boxes during startup and runtime.", true);
+		DrawD2rCheckbox(ui, rowId++, controlX, state.loaderDraft.noDialogs);
 
 		DrawRowLabel(ui, "Log level", "Minimum severity written to the OpenLoader log file.", true);
-		const int logDelta = DrawCyclerButtons(ui, rowId++, controlX, controlWidth, LogLevelToToml(state.loaderDraft.logLevel));
+		const int logDelta = DrawD2rCycler(ui, rowId++, controlX, controlWidth, LogLevelToToml(state.loaderDraft.logLevel));
 		if (logDelta != 0) {
 			int currentIdx = 2;
 			for (int i = 0; i < static_cast<int>(kLogLevels.size()); ++i) {
@@ -214,14 +168,13 @@ void RenderGeneralTab(const SettingsUiImGui& ui, SettingsDraftState& state, cons
 			state.loaderDraft.logLevel = kLogLevels[static_cast<size_t>(nextIdx)];
 		}
 
-		DrawCheckboxRow(ui, rowId++, controlX, "Runtime diagnostics probes",
-		                "Enable additional runtime diagnostic probes for troubleshooting.", true,
-		                state.loaderDraft.diagnosticsProbes);
+		DrawRowLabel(ui, "Runtime diagnostics probes", "Enable additional runtime diagnostic probes for troubleshooting.", true);
+		DrawD2rCheckbox(ui, rowId++, controlX, state.loaderDraft.diagnosticsProbes);
 
 		DrawRowLabel(ui, "Settings menu hotkey",
 		             "Keyboard shortcut to toggle the OpenLoader settings overlay (applied immediately on Apply).", false);
 		const int hotkeyDelta =
-			DrawCyclerButtons(ui, rowId++, controlX, controlWidth, state.loaderDraft.settingsHotkey.c_str());
+			DrawD2rCycler(ui, rowId++, controlX, controlWidth, state.loaderDraft.settingsHotkey.c_str());
 		if (hotkeyDelta != 0) {
 			int currentIdx = -1;
 			for (int i = 0; i < static_cast<int>(kFunctionHotkeys.size()); ++i) {
@@ -243,9 +196,9 @@ void RenderGeneralTab(const SettingsUiImGui& ui, SettingsDraftState& state, cons
 			}
 		}
 
-		DrawCheckboxRow(ui, rowId++, controlX, "Show CharSelect Multiplayer button",
-		                "Show the Multiplayer button on the character select screen (applied immediately on Apply).",
-		                false, state.loaderDraft.showMultiplayerButton);
+		DrawRowLabel(ui, "Show CharSelect Multiplayer button",
+		             "Show the Multiplayer button on the character select screen (applied immediately on Apply).", false);
+		DrawD2rCheckbox(ui, rowId++, controlX, state.loaderDraft.showMultiplayerButton);
 	}
 }
 

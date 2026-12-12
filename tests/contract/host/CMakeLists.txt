@@ -82,7 +82,8 @@ if(OPENLOADER_WINDOWS_TARGETS)
             panel_missing_symbol widget_missing_symbol ui_no_symbol_table ui_full_resolver panel_bind_no_page panel_filter panel_present
             widget_calls panel_backend charselect_tabs_hidden charselect_tabs_toggle_off charselect_tabs_fault_latch
             settings_ui_gear_opens_game_creation settings_ui_tab_switch_hides_and_restores_native
-            settings_ui_f10_charselect_toggle settings_ui_native_fault_latch)
+            settings_ui_f10_charselect_toggle settings_ui_native_fault_latch
+            settings_ui_footer_buttons_intercept_and_sync)
         add_test(NAME contract.family_ui.${scenario} COMMAND ol_family_ui_contract_tests ${scenario})
         set_tests_properties(contract.family_ui.${scenario} PROPERTIES TIMEOUT 60 LABELS "CONTRACT")
     endforeach()

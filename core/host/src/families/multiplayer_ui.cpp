@@ -34,12 +34,7 @@ namespace openloader::core {
 
 namespace {
 
-constexpr int kImGuiColText                  = 0;
 constexpr int kImGuiColWindowBg              = 2;
-constexpr int kImGuiColBorder                = 5;
-constexpr int kImGuiColButton                = 21;
-constexpr int kImGuiColButtonHovered         = 22;
-constexpr int kImGuiColButtonActive          = 23;
 constexpr int kImGuiStyleVarWindowRounding   = 2;
 constexpr int kImGuiStyleVarWindowBorderSize = 3;
 
@@ -875,30 +870,51 @@ private:
 		PopColorsIfAny(ui_, pushedColors);
 	}
 
-	void RenderTabButton(const char* label, MultiplayerTab tab, bool first, bool disabled) noexcept {
-		if (!first) {
-			ui_.SameLine(0.0f, 8.0f);
-		}
-		const bool active       = activeTab_ == tab;
-		int        pushedColors = 0;
-		if (active) {
-			PushColorIfAvailable(ui_, pushedColors, kImGuiColButton, settings_ui::kColBgControlActive);
-			PushColorIfAvailable(ui_, pushedColors, kImGuiColButtonHovered, settings_ui::kColBgControlActive);
-			PushColorIfAvailable(ui_, pushedColors, kImGuiColButtonActive, settings_ui::kColBgControlActive);
-			PushColorIfAvailable(ui_, pushedColors, kImGuiColBorder, settings_ui::kColAccentGold);
-			PushColorIfAvailable(ui_, pushedColors, kImGuiColText, settings_ui::kColAccentGold);
-		} else {
-			PushColorIfAvailable(ui_, pushedColors, kImGuiColButton, settings_ui::kColBgSurface);
-			PushColorIfAvailable(ui_, pushedColors, kImGuiColText,
-			                     disabled ? settings_ui::kColTextDisabled : settings_ui::kColTextMuted);
-		}
-		if (ui_.button(label) && !disabled) {
-			activeTab_ = tab;
+	void RenderModeTabs(bool disabled) noexcept {
+		constexpr float kTabHeight = 28.0f;
+		constexpr float kTabGap    = 4.0f;
+		const settings_ui::UiVec2 avail       = ui_.GetContentRegionAvail();
+		const float               tabWidth    = avail.x > 80.0f ? (std::min)(160.0f, (avail.x - kTabGap) * 0.5f) : 136.0f;
+		const settings_ui::UiVec2 stripOrigin = ui_.GetCursorScreenPos();
+
+		if (settings_ui::DrawD2rTab(ui_, "Host Game##mp_tab_host", activeTab_ == MultiplayerTab::Host, tabWidth,
+		                            kTabHeight)
+		    && !disabled) {
+			activeTab_ = MultiplayerTab::Host;
 			statusBanner_.clear();
 			statusIsError_ = false;
 			ClearPendingKeyEdits();
 		}
-		PopColorsIfAny(ui_, pushedColors);
+		ui_.SameLine(0.0f, kTabGap);
+		if (settings_ui::DrawD2rTab(ui_, "Join Game##mp_tab_join", activeTab_ == MultiplayerTab::Join, tabWidth,
+		                            kTabHeight)
+		    && !disabled) {
+			activeTab_ = MultiplayerTab::Join;
+			statusBanner_.clear();
+			statusIsError_ = false;
+			ClearPendingKeyEdits();
+		}
+
+		if (ui_.getWindowDrawList != nullptr && ui_.addLine != nullptr) {
+			if (void* drawList = ui_.getWindowDrawList()) {
+				const float ruleY    = stripOrigin.y + kTabHeight - 1.0f;
+				const float totalW   = avail.x > 0.0f ? avail.x : (tabWidth * 2.0f + kTabGap);
+				const float activeX0 = stripOrigin.x + (activeTab_ == MultiplayerTab::Join ? (tabWidth + kTabGap) : 0.0f);
+				const float activeX1 = activeX0 + tabWidth;
+				if (activeX0 > stripOrigin.x) {
+					const settings_ui::UiVec2 a {stripOrigin.x, ruleY};
+					const settings_ui::UiVec2 b {activeX0, ruleY};
+					ui_.addLine(drawList, &a, &b, settings_ui::kColDividerRule, 1.0f);
+				}
+				const float endX = stripOrigin.x + totalW;
+				if (endX > activeX1) {
+					const settings_ui::UiVec2 a {activeX1, ruleY};
+					const settings_ui::UiVec2 b {endX, ruleY};
+					ui_.addLine(drawList, &a, &b, settings_ui::kColDividerRule, 1.0f);
+				}
+			}
+		}
+		ui_.Dummy(0.0f, 4.0f);
 	}
 
 	template <size_t N>
@@ -928,21 +944,12 @@ private:
 			if (d > 0u) {
 				ui_.SameLine(0.0f, 8.0f);
 			}
-			const bool unlocked     = (selectedChar_.difficultyMask & static_cast<uint8_t>(1u << d)) != 0u;
-			const bool selected     = hostDifficulty_ == d;
-			int        pushedColors = 0;
-			if (!unlocked) {
-				PushColorIfAvailable(ui_, pushedColors, kImGuiColButton, settings_ui::kColBgSurface);
-				PushColorIfAvailable(ui_, pushedColors, kImGuiColButtonHovered, settings_ui::kColBgSurface);
-				PushColorIfAvailable(ui_, pushedColors, kImGuiColButtonActive, settings_ui::kColBgSurface);
-				PushColorIfAvailable(ui_, pushedColors, kImGuiColText, settings_ui::kColTextDisabled);
-			} else if (selected) {
-				PushColorIfAvailable(ui_, pushedColors, kImGuiColButton, settings_ui::kColBgControlActive);
-				PushColorIfAvailable(ui_, pushedColors, kImGuiColButtonHovered, settings_ui::kColBgControlActive);
-				PushColorIfAvailable(ui_, pushedColors, kImGuiColBorder, settings_ui::kColAccentGold);
-				PushColorIfAvailable(ui_, pushedColors, kImGuiColText, settings_ui::kColAccentGold);
-			}
-			if (ui_.button(kDiffLabels[d]) && unlocked) {
+			const bool unlocked = (selectedChar_.difficultyMask & static_cast<uint8_t>(1u << d)) != 0u;
+			const bool selected = hostDifficulty_ == d;
+			const auto variant  = !unlocked ? settings_ui::D2rButtonVariant::Disabled
+			                                : (selected ? settings_ui::D2rButtonVariant::ToggleActive
+			                                            : settings_ui::D2rButtonVariant::Standard);
+			if (settings_ui::DrawD2rButton(ui_, kDiffLabels[d], {110.0f, 28.0f}, variant) && unlocked) {
 				hostDifficulty_ = d;
 			}
 			if (!unlocked && ui_.IsItemHovered(0) && ui_.beginTooltip != nullptr && ui_.endTooltip != nullptr) {
@@ -950,10 +957,9 @@ private:
 				ui_.TextUnformatted("Unlock this difficulty in Single Player first.");
 				ui_.endTooltip();
 			}
-			PopColorsIfAny(ui_, pushedColors);
 		}
 
-		ui_.Dummy(0.0f, 8.0f);
+		ui_.Dummy(0.0f, 4.0f);
 		settings_ui::DrawSectionHeader(ui_, "Host Port");
 		ui_.TextUnformatted("Port (1024-65535):");
 		ui_.SameLine(160.0f, 0.0f);
@@ -966,15 +972,16 @@ private:
 			                           "Enter a port between 1024 and 65535.");
 		}
 
-		ui_.Dummy(0.0f, 8.0f);
+		ui_.Dummy(0.0f, 4.0f);
 		settings_ui::DrawSectionHeader(ui_, "LAN Address");
 		const uint16_t    displayPort = portValid ? parsedPort : tcpip::kDefaultPort;
 		const std::string lanAddress  = lanIpv4_ + ":" + std::to_string(displayPort);
 		ui_.TextColoredUnformatted(settings_ui::Color32ToVec4(settings_ui::kColAccentGold), lanAddress.c_str());
 		ui_.SameLine(0.0f, 12.0f);
-		if (ui_.button("Copy##mp_copy_lan")) {
+		if (settings_ui::DrawD2rButton(ui_, "Copy##mp_copy_lan", {68.0f, 24.0f},
+		                               settings_ui::D2rButtonVariant::Standard)) {
 			CopyTextToClipboard(ui_, lanAddress);
-			copiedAt_ = std::chrono::steady_clock::now();
+			copiedAt_  = std::chrono::steady_clock::now();
 			hasCopied_ = true;
 		}
 		if (hasCopied_ && (std::chrono::steady_clock::now() - copiedAt_) < std::chrono::seconds(2)) {
@@ -984,24 +991,6 @@ private:
 		const std::string loopbackNote =
 			"Use 127.0.0.1:" + std::to_string(displayPort) + " for local loopback testing.";
 		ui_.TextColoredUnformatted(settings_ui::Color32ToVec4(settings_ui::kColTextMuted), loopbackNote.c_str());
-
-		ui_.Dummy(0.0f, 12.0f);
-		int hostBtnColors = 0;
-		if (portValid) {
-			PushColorIfAvailable(ui_, hostBtnColors, kImGuiColButton, settings_ui::kColAccentGoldDim);
-			PushColorIfAvailable(ui_, hostBtnColors, kImGuiColButtonHovered, settings_ui::kColAccentGold);
-			PushColorIfAvailable(ui_, hostBtnColors, kImGuiColButtonActive, settings_ui::kColBorderAccent);
-			PushColorIfAvailable(ui_, hostBtnColors, kImGuiColBorder, settings_ui::kColAccentGold);
-			PushColorIfAvailable(ui_, hostBtnColors, kImGuiColText, settings_ui::kColBgModal);
-		} else {
-			PushColorIfAvailable(ui_, hostBtnColors, kImGuiColButton, settings_ui::kColBgSurface);
-			PushColorIfAvailable(ui_, hostBtnColors, kImGuiColButtonHovered, settings_ui::kColBgSurface);
-			PushColorIfAvailable(ui_, hostBtnColors, kImGuiColText, settings_ui::kColTextDisabled);
-		}
-		if (ui_.button("Host Game##mp_host_go") && portValid) {
-			StartHostGame(parsedPort);
-		}
-		PopColorsIfAny(ui_, hostBtnColors);
 	}
 
 	void StartHostGame(uint16_t port) noexcept {
@@ -1041,39 +1030,17 @@ private:
 			ui_.Dummy(0.0f, 16.0f);
 			const std::string msg = "Connecting to " + connectingEndpoint_ + "...";
 			ui_.TextColoredUnformatted(settings_ui::Color32ToVec4(settings_ui::kColAccentGold), msg.c_str());
-			ui_.Dummy(0.0f, 10.0f);
-			if (ui_.button("Cancel##mp_cancel_join")) {
-				CancelJoinAttempt("Connection cancelled.");
-			}
 			return;
 		}
 
 		settings_ui::DrawSectionHeader(ui_, "Server Address");
 		ui_.TextUnformatted("IP or IP:Port:");
 		ui_.SameLine(130.0f, 0.0f);
-		RenderTextField("##mp_join_endpoint", joinBuf_, 220.0f, false, multiplayer_ui::kMaxEndpointInputLen, edits);
+		RenderTextField("##mp_join_endpoint", joinBuf_, 260.0f, false, multiplayer_ui::kMaxEndpointInputLen, edits);
 
 		multiplayer_ui::ParsedEndpoint ep {};
 		const bool                     hasInput = joinBuf_[0] != '\0';
 		const bool                     validEp  = hasInput && multiplayer_ui::ParseTcpIpEndpoint(joinBuf_.data(), ep);
-
-		ui_.SameLine(0.0f, 10.0f);
-		int joinBtnColors = 0;
-		if (validEp) {
-			PushColorIfAvailable(ui_, joinBtnColors, kImGuiColButton, settings_ui::kColAccentGoldDim);
-			PushColorIfAvailable(ui_, joinBtnColors, kImGuiColButtonHovered, settings_ui::kColAccentGold);
-			PushColorIfAvailable(ui_, joinBtnColors, kImGuiColButtonActive, settings_ui::kColBorderAccent);
-			PushColorIfAvailable(ui_, joinBtnColors, kImGuiColBorder, settings_ui::kColAccentGold);
-			PushColorIfAvailable(ui_, joinBtnColors, kImGuiColText, settings_ui::kColBgModal);
-		} else {
-			PushColorIfAvailable(ui_, joinBtnColors, kImGuiColButton, settings_ui::kColBgSurface);
-			PushColorIfAvailable(ui_, joinBtnColors, kImGuiColButtonHovered, settings_ui::kColBgSurface);
-			PushColorIfAvailable(ui_, joinBtnColors, kImGuiColText, settings_ui::kColTextDisabled);
-		}
-		if (ui_.button("Join Game##mp_join_go") && validEp) {
-			StartJoinGame(ep);
-		}
-		PopColorsIfAny(ui_, joinBtnColors);
 
 		if (hasInput && !validEp) {
 			ui_.TextColoredUnformatted(settings_ui::Color32ToVec4(settings_ui::kColStatusDanger),
@@ -1086,7 +1053,7 @@ private:
 			                           "Default port is 4000 when omitted.");
 		}
 
-		ui_.Dummy(0.0f, 8.0f);
+		ui_.Dummy(0.0f, 6.0f);
 		settings_ui::DrawSectionHeader(ui_, "Recent Servers");
 		if (recentIps_.empty()) {
 			ui_.TextColoredUnformatted(settings_ui::Color32ToVec4(settings_ui::kColTextMuted), "No recent servers.");
@@ -1108,7 +1075,8 @@ private:
 					CopyStringToBuf(joinBuf_, entry);
 				}
 				ui_.SameLine(0.0f, 6.0f);
-				if (ui_.button("X")) {
+				if (settings_ui::DrawD2rButton(ui_, "X##mp_remove_recent", {24.0f, 22.0f},
+				                               settings_ui::D2rButtonVariant::Danger)) {
 					removeTarget = entry;
 				}
 				if (pushedId) {
@@ -1155,6 +1123,46 @@ private:
 		ClearPendingKeyEdits();
 	}
 
+	void RenderFooter() noexcept {
+		if (!statusBanner_.empty()) {
+			const settings_ui::UiColor32 col =
+				statusIsError_ ? settings_ui::kColStatusDanger : settings_ui::kColStatusOk;
+			ui_.TextColoredUnformatted(settings_ui::Color32ToVec4(col), statusBanner_.c_str());
+		}
+
+		if (ui_.separator != nullptr) {
+			ui_.separator();
+		}
+		ui_.Dummy(0.0f, 2.0f);
+
+		if (connecting_.load(std::memory_order_acquire)) {
+			if (settings_ui::DrawD2rButton(ui_, "Cancel##mp_cancel_join", {120.0f, 30.0f},
+			                               settings_ui::D2rButtonVariant::Danger)) {
+				CancelJoinAttempt("Connection cancelled.");
+			}
+			return;
+		}
+
+		if (activeTab_ == MultiplayerTab::Host) {
+			uint16_t   parsedPort = tcpip::kDefaultPort;
+			const bool portValid  = multiplayer_ui::ParsePort(portBuf_.data(), parsedPort);
+			const auto variant =
+				portValid ? settings_ui::D2rButtonVariant::Primary : settings_ui::D2rButtonVariant::Disabled;
+			if (settings_ui::DrawD2rButton(ui_, "Host Game##mp_host_go", {140.0f, 30.0f}, variant) && portValid) {
+				StartHostGame(parsedPort);
+			}
+		} else {
+			multiplayer_ui::ParsedEndpoint ep {};
+			const bool                     hasInput = joinBuf_[0] != '\0';
+			const bool                     validEp  = hasInput && multiplayer_ui::ParseTcpIpEndpoint(joinBuf_.data(), ep);
+			const auto                     variant =
+				validEp ? settings_ui::D2rButtonVariant::Primary : settings_ui::D2rButtonVariant::Disabled;
+			if (settings_ui::DrawD2rButton(ui_, "Join Game##mp_join_go", {140.0f, 30.0f}, variant) && validEp) {
+				StartJoinGame(ep);
+			}
+		}
+	}
+
 	void RenderModal() noexcept {
 		const settings_ui::UiVec2 display = ui_.GetDisplaySize();
 		if (display.x <= 1.0f || display.y <= 1.0f) {
@@ -1165,15 +1173,15 @@ private:
 		const settings_ui::ThemeScope theme = settings_ui::PushOpenLoaderTheme(ui_);
 		RenderScrim(display);
 
-		const float maxW   = (std::max)(320.0f, display.x - 16.0f);
-		const float maxH   = (std::max)(260.0f, display.y - 16.0f);
-		const float modalW = (std::min)(maxW, 520.0f);
-		const float modalH = (std::min)(maxH, 420.0f);
+		const float maxW   = (std::max)(320.0f, display.x - 24.0f);
+		const float maxH   = (std::max)(300.0f, display.y - 24.0f);
+		const float modalW = (std::min)(maxW, 540.0f);
+		const float modalH = (std::min)(maxH, 480.0f);
 
-		const settings_ui::UiVec2 center {display.x * 0.5f, display.y * 0.5f};
-		const settings_ui::UiVec2 pivot {0.5f, 0.5f};
+		const settings_ui::UiVec2 modalPos {(display.x - modalW) * 0.5f, (display.y - modalH) * 0.5f};
+		const settings_ui::UiVec2 zeroPivot {0.0f, 0.0f};
 		const settings_ui::UiVec2 modalSize {modalW, modalH};
-		ui_.setNextWindowPos(&center, settings_ui::kImGuiCondAlways, &pivot);
+		ui_.setNextWindowPos(&modalPos, settings_ui::kImGuiCondAlways, &zeroPivot);
 		ui_.setNextWindowSize(&modalSize, settings_ui::kImGuiCondAlways);
 
 		constexpr int kModalFlags = settings_ui::kImGuiWindowFlagsNoTitleBar | settings_ui::kImGuiWindowFlagsNoResize
@@ -1183,9 +1191,12 @@ private:
 		                            | settings_ui::kImGuiWindowFlagsNoSavedSettings;
 
 		if (ui_.begin("##ol_multiplayer_modal", nullptr, kModalFlags)) {
+			settings_ui::DrawD2rModalFrame(ui_, modalPos, modalSize);
+
 			ui_.TextColoredUnformatted(settings_ui::Color32ToVec4(settings_ui::kColAccentGold), "TCP/IP Multiplayer");
-			ui_.SameLine((std::max)(120.0f, modalW - 50.0f), 0.0f);
-			if (ui_.button("X##mp_close")) {
+			ui_.SameLine((std::max)(120.0f, modalW - 44.0f), 0.0f);
+			if (settings_ui::DrawD2rButton(ui_, "X##mp_close", {26.0f, 24.0f},
+			                               settings_ui::D2rButtonVariant::Standard)) {
 				if (connecting_.load(std::memory_order_acquire)) {
 					CancelJoinAttempt("Connection cancelled.");
 				}
@@ -1201,11 +1212,9 @@ private:
 			ui_.separator();
 
 			const bool isConnecting = connecting_.load(std::memory_order_acquire);
-			RenderTabButton("Host Game##mp_tab_host", MultiplayerTab::Host, true, isConnecting);
-			RenderTabButton("Join Game##mp_tab_join", MultiplayerTab::Join, false, isConnecting);
-			ui_.separator();
+			RenderModeTabs(isConnecting);
 
-			const float               footerReserve = statusBanner_.empty() ? 4.0f : 30.0f;
+			const float               footerReserve = statusBanner_.empty() ? 58.0f : 84.0f;
 			const settings_ui::UiVec2 avail         = ui_.GetContentRegionAvail();
 			const float               bodyHeight    = avail.y > 0.0f ? (std::max)(120.0f, avail.y - footerReserve)
 			                                                         : (std::max)(120.0f, modalH - 130.0f - footerReserve);
@@ -1219,11 +1228,7 @@ private:
 			}
 			ui_.endChild();
 
-			if (!statusBanner_.empty()) {
-				const settings_ui::UiColor32 col =
-					statusIsError_ ? settings_ui::kColStatusDanger : settings_ui::kColStatusOk;
-				ui_.TextColoredUnformatted(settings_ui::Color32ToVec4(col), statusBanner_.c_str());
-			}
+			RenderFooter();
 		}
 		ui_.end();
 

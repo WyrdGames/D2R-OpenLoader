@@ -16,7 +16,9 @@
 #include <openloader_internal/plugin_host.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -25,6 +27,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <string_view>
 
 namespace openloader::core {
 
@@ -35,31 +38,55 @@ constexpr size_t kMaxVtableOffset = 0x1000;
 using FindPanelFn     = void* (*)(void* root, const char* name);
 using FindChildFn     = void* (*)(void* widget, const char* name);
 using SetFlagFn       = void (*)(void* widget, bool value);
+using ButtonStateFn   = void (*)(void* button);
 using RefreshModFn    = void (*)() noexcept;
 using ActiveSaveDirFn = const char* (*)();
 
-constexpr int kImGuiColText              = 0;
-constexpr int kImGuiColBorder            = 5;
-constexpr int kImGuiColButton            = 21;
-constexpr int kImGuiColButtonHovered     = 22;
-constexpr int kImGuiColButtonActive      = 23;
-constexpr int kImGuiStyleVarWindowPadding = 1;
-constexpr int kImGuiStyleVarItemSpacing   = 13;
+constexpr int kImGuiStyleVarWindowPadding    = 1;
+constexpr int kImGuiStyleVarWindowBorderSize = 3;
+constexpr int kImGuiStyleVarItemSpacing      = 13;
+
+enum class FooterAction : uint8_t {
+	None = 0,
+	Apply,
+	ResetDefaults,
+	Discard,
+};
+
+struct NativeActionButtonsSnapshot {
+	bool captured           = false;
+	bool acceptWasDisabled  = false;
+	bool defaultWasDisabled = false;
+	bool cancelWasDisabled  = false;
+};
 
 struct NativeWidgetBinding {
-	void**      rootUi         = nullptr;
-	FindPanelFn findPanel      = nullptr;
-	FindChildFn findChild      = nullptr;
-	bool        hasVisible     = false;
-	size_t      visibleOffset  = 0;
-	bool        hasActive      = false;
-	size_t      activeOffset   = 0;
-	bool        hasRect        = false;
-	size_t      rectOffset     = 0;
-	bool        hasParent      = false;
-	size_t      parentOffset   = 0;
-	size_t      setVisibleSlot = 0;
-	size_t      setEnabledSlot = 0;
+	void**        rootUi               = nullptr;
+	FindPanelFn   findPanel            = nullptr;
+	FindChildFn   findChild            = nullptr;
+	ButtonStateFn enableButton         = nullptr;
+	ButtonStateFn disableButton        = nullptr;
+	bool          hasVisible           = false;
+	size_t        visibleOffset        = 0;
+	bool          hasActive            = false;
+	size_t        activeOffset         = 0;
+	bool          hasRect              = false;
+	size_t        rectOffset           = 0;
+	bool          hasParent            = false;
+	size_t        parentOffset         = 0;
+	bool          hasButtonDisabled    = false;
+	size_t        buttonDisabledOffset = 0;
+	size_t        setVisibleSlot       = 0;
+	size_t        setEnabledSlot       = 0;
+	bool          messageBound         = false;
+	size_t        msgTargetOffset      = 0;
+	size_t        msgCommandOffset     = 0;
+	size_t        msgNameSize          = 0;
+
+	[[nodiscard]] bool HasButtonControl() const noexcept {
+		return rootUi != nullptr && findPanel != nullptr && findChild != nullptr && enableButton != nullptr
+		       && disableButton != nullptr && hasButtonDisabled;
+	}
 };
 
 struct NativeSettingsPanelRects {
@@ -113,9 +140,11 @@ void CallVirtualSetter(void* widget, size_t slotOffset, bool value) noexcept {
 
 NativeWidgetBinding BindNativeWidgets(const GameSymbols& symbols) noexcept {
 	NativeWidgetBinding binding;
-	binding.rootUi    = static_cast<void**>(symbols.Var("game.var.root_ui"));
-	binding.findPanel = symbols.Fn<FindPanelFn>("game.fn.ui_find_panel");
-	binding.findChild = symbols.Fn<FindChildFn>("game.fn.widget_find_child");
+	binding.rootUi        = static_cast<void**>(symbols.Var("game.var.root_ui"));
+	binding.findPanel     = symbols.Fn<FindPanelFn>("game.fn.ui_find_panel");
+	binding.findChild     = symbols.Fn<FindChildFn>("game.fn.widget_find_child");
+	binding.enableButton  = symbols.Fn<ButtonStateFn>("game.fn.button_widget_enable");
+	binding.disableButton = symbols.Fn<ButtonStateFn>("game.fn.button_widget_disable");
 	if (const auto off = symbols.Field("game.field.widget.visible")) {
 		binding.hasVisible    = true;
 		binding.visibleOffset = static_cast<size_t>(*off);
@@ -132,6 +161,10 @@ NativeWidgetBinding BindNativeWidgets(const GameSymbols& symbols) noexcept {
 		binding.hasParent    = true;
 		binding.parentOffset = static_cast<size_t>(*off);
 	}
+	if (const auto off = symbols.Field("game.field.button_widget.disabled")) {
+		binding.hasButtonDisabled    = true;
+		binding.buttonDisabledOffset = static_cast<size_t>(*off);
+	}
 	if (const auto slot = symbols.Const("game.const.widget_vtable_set_visible");
 	    slot && *slot != 0 && *slot <= kMaxVtableOffset) {
 		binding.setVisibleSlot = static_cast<size_t>(*slot);
@@ -139,6 +172,15 @@ NativeWidgetBinding BindNativeWidgets(const GameSymbols& symbols) noexcept {
 	if (const auto slot = symbols.Const("game.const.widget_vtable_set_enabled");
 	    slot && *slot != 0 && *slot <= kMaxVtableOffset) {
 		binding.setEnabledSlot = static_cast<size_t>(*slot);
+	}
+	const auto msgTargetOffset  = symbols.Field("game.field.ui_message.target");
+	const auto msgCommandOffset = symbols.Field("game.field.ui_message.command");
+	const auto msgNameSize      = symbols.Const("game.const.ui_message_name_size");
+	if (msgTargetOffset && msgCommandOffset && msgNameSize && *msgNameSize >= 32) {
+		binding.msgTargetOffset  = static_cast<size_t>(*msgTargetOffset);
+		binding.msgCommandOffset = static_cast<size_t>(*msgCommandOffset);
+		binding.msgNameSize      = static_cast<size_t>(*msgNameSize);
+		binding.messageBound     = true;
 	}
 	return binding;
 }
@@ -294,6 +336,153 @@ bool TrySetNativeSettingsChild(const NativeWidgetBinding& binding, NativeSetting
 #endif
 }
 
+void* FindActionButtonUnchecked(const NativeWidgetBinding& binding, void* settingsPanel, const char* name) noexcept {
+	if (settingsPanel == nullptr || binding.findChild == nullptr || name == nullptr) {
+		return nullptr;
+	}
+	if (void* table = binding.findChild(settingsPanel, "ActionButtonsTable"); table != nullptr) {
+		if (void* row = binding.findChild(table, "Row"); row != nullptr) {
+			if (void* button = binding.findChild(row, name); button != nullptr) {
+				return button;
+			}
+		}
+	}
+	return binding.findChild(settingsPanel, name);
+}
+
+void SetButtonEnabledUnchecked(const NativeWidgetBinding& binding, void* button, bool enabled) noexcept {
+	if (button == nullptr) {
+		return;
+	}
+	const bool isDisabled = ReadField<uint8_t>(button, binding.buttonDisabledOffset) != 0;
+	if (enabled && isDisabled) {
+		binding.enableButton(button);
+	} else if (!enabled && !isDisabled) {
+		binding.disableButton(button);
+	}
+}
+
+bool CaptureNativeActionButtonsUnchecked(const NativeWidgetBinding& binding,
+                                         NativeActionButtonsSnapshot& out) noexcept {
+	if (!binding.HasButtonControl()) {
+		return false;
+	}
+	void* root = *binding.rootUi;
+	if (root == nullptr) {
+		return false;
+	}
+	void* settingsPanel = binding.findPanel(root, "OnlineGameSettingsPanel");
+	if (settingsPanel == nullptr) {
+		return false;
+	}
+	void* acceptBtn  = FindActionButtonUnchecked(binding, settingsPanel, "AcceptButton");
+	void* defaultBtn = FindActionButtonUnchecked(binding, settingsPanel, "DefaultButton");
+	void* cancelBtn  = FindActionButtonUnchecked(binding, settingsPanel, "CancelButton");
+	out.acceptWasDisabled  = acceptBtn != nullptr && ReadField<uint8_t>(acceptBtn, binding.buttonDisabledOffset) != 0;
+	out.defaultWasDisabled = defaultBtn != nullptr && ReadField<uint8_t>(defaultBtn, binding.buttonDisabledOffset) != 0;
+	out.cancelWasDisabled  = cancelBtn != nullptr && ReadField<uint8_t>(cancelBtn, binding.buttonDisabledOffset) != 0;
+	out.captured           = true;
+	return true;
+}
+
+bool TryCaptureNativeActionButtons(const NativeWidgetBinding& binding, NativeActionButtonsSnapshot& out,
+                                   bool& outCaptured) noexcept {
+	outCaptured = false;
+#ifdef _MSC_VER
+	__try {
+		outCaptured = CaptureNativeActionButtonsUnchecked(binding, out);
+		return true;
+	} __except (EXCEPTION_EXECUTE_HANDLER) {
+		out         = {};
+		outCaptured = false;
+		return false;
+	}
+#else
+	outCaptured = CaptureNativeActionButtonsUnchecked(binding, out);
+	return true;
+#endif
+}
+
+void SetNativeActionButtonsUnchecked(const NativeWidgetBinding& binding, bool acceptEnabled, bool defaultEnabled,
+                                     bool cancelEnabled) noexcept {
+	if (!binding.HasButtonControl()) {
+		return;
+	}
+	void* root = *binding.rootUi;
+	if (root == nullptr) {
+		return;
+	}
+	void* settingsPanel = binding.findPanel(root, "OnlineGameSettingsPanel");
+	if (settingsPanel == nullptr) {
+		return;
+	}
+	SetButtonEnabledUnchecked(binding, FindActionButtonUnchecked(binding, settingsPanel, "AcceptButton"), acceptEnabled);
+	SetButtonEnabledUnchecked(binding, FindActionButtonUnchecked(binding, settingsPanel, "DefaultButton"),
+	                          defaultEnabled);
+	SetButtonEnabledUnchecked(binding, FindActionButtonUnchecked(binding, settingsPanel, "CancelButton"), cancelEnabled);
+}
+
+bool TrySetNativeActionButtons(const NativeWidgetBinding& binding, bool acceptEnabled, bool defaultEnabled,
+                               bool cancelEnabled) noexcept {
+#ifdef _MSC_VER
+	__try {
+		SetNativeActionButtonsUnchecked(binding, acceptEnabled, defaultEnabled, cancelEnabled);
+		return true;
+	} __except (EXCEPTION_EXECUTE_HANDLER) {
+		return false;
+	}
+#else
+	SetNativeActionButtonsUnchecked(binding, acceptEnabled, defaultEnabled, cancelEnabled);
+	return true;
+#endif
+}
+
+FooterAction ParseOptionsFooterMessageUnchecked(const NativeWidgetBinding& binding,
+                                                const void* nativeMessage) noexcept {
+	if (!binding.messageBound || nativeMessage == nullptr) {
+		return FooterAction::None;
+	}
+	const auto*  base    = static_cast<const char*>(nativeMessage);
+	const char*  target  = base + binding.msgTargetOffset;
+	const char*  command = base + binding.msgCommandOffset;
+	const size_t tLen    = strnlen(target, binding.msgNameSize);
+	const size_t cLen    = strnlen(command, binding.msgNameSize);
+	if (tLen == binding.msgNameSize || cLen == binding.msgNameSize) {
+		return FooterAction::None;
+	}
+	if (std::string_view(target, tLen) != "OptionsPanelMessage") {
+		return FooterAction::None;
+	}
+	const std::string_view cmd(command, cLen);
+	if (cmd == "AcceptChanges") {
+		return FooterAction::Apply;
+	}
+	if (cmd == "ResetToDefaults") {
+		return FooterAction::ResetDefaults;
+	}
+	if (cmd == "CancelChanges") {
+		return FooterAction::Discard;
+	}
+	return FooterAction::None;
+}
+
+bool TryParseOptionsFooterMessage(const NativeWidgetBinding& binding, const void* nativeMessage,
+                                  FooterAction& outAction) noexcept {
+	outAction = FooterAction::None;
+#ifdef _MSC_VER
+	__try {
+		outAction = ParseOptionsFooterMessageUnchecked(binding, nativeMessage);
+		return true;
+	} __except (EXCEPTION_EXECUTE_HANDLER) {
+		outAction = FooterAction::None;
+		return false;
+	}
+#else
+	outAction = ParseOptionsFooterMessageUnchecked(binding, nativeMessage);
+	return true;
+#endif
+}
+
 std::wstring ReadEnvWide(const wchar_t* name) {
 	const DWORD len = GetEnvironmentVariableW(name, nullptr, 0);
 	if (len == 0) {
@@ -306,27 +495,6 @@ std::wstring ReadEnvWide(const wchar_t* name) {
 	}
 	value.resize(written);
 	return value;
-}
-
-void PushColorIfAvailable(const settings_ui::SettingsUiImGui& ui, int& count, int idx,
-                          settings_ui::UiColor32 col) noexcept {
-	if (ui.popStyleColor == nullptr) {
-		return;
-	}
-	if (ui.pushStyleColorU32 != nullptr) {
-		ui.pushStyleColorU32(idx, col);
-		++count;
-	} else if (ui.pushStyleColorVec4 != nullptr) {
-		const settings_ui::UiVec4 vec = settings_ui::Color32ToVec4(col);
-		ui.pushStyleColorVec4(idx, &vec);
-		++count;
-	}
-}
-
-void PopColorsIfAny(const settings_ui::SettingsUiImGui& ui, int count) noexcept {
-	if (count > 0 && ui.popStyleColor != nullptr) {
-		ui.popStyleColor(count);
-	}
 }
 
 class SettingsUiFamily;
@@ -433,6 +601,7 @@ public:
 			SetNativeSettingsChild(NativeSettingsTarget::OptionsTabs, true);
 			panelState_.nativeTabsHidden = false;
 		}
+		RestoreNativeActionButtons();
 		panelOpenAtomic_.store(false, std::memory_order_release);
 		activeTabAtomic_.store(settings_ui::SettingsTab::GameCreation, std::memory_order_release);
 	}
@@ -469,7 +638,7 @@ public:
 		}
 	}
 
-	void onShutdown() noexcept override {}
+	void onShutdown() noexcept override { RestoreNativeActionButtons(); }
 
 	void onOverlayFrame() noexcept override {
 		if (!ui_.IsContextValid()) {
@@ -508,10 +677,49 @@ public:
 			SetNativeSettingsChild(NativeSettingsTarget::OnlineGameOptionsPanel, true);
 		}
 
-		if (!actions.renderTabStrip && !actions.renderContentPane) {
-			return;
+		const FooterAction footerAction = pendingFooterAction_.exchange(FooterAction::None, std::memory_order_acq_rel);
+		if (panelState_.panelWasOpen && settings_ui::IsOpenLoaderTab(panelState_.activeTab)) {
+			switch (footerAction) {
+			case FooterAction::None:
+				break;
+			case FooterAction::Apply:
+				if (state_.IsAnyDirty()) {
+					ApplyChanges();
+				}
+				break;
+			case FooterAction::ResetDefaults:
+				state_.ResetTabToDefaults(panelState_.activeTab);
+				state_.statusBanner.clear();
+				state_.statusIsError = false;
+				break;
+			case FooterAction::Discard:
+				state_.DiscardAll();
+				break;
+			}
 		}
-		RenderUnifiedSettingsPanel(actions);
+
+		if (actions.renderTabStrip || actions.renderContentPane) {
+			RenderUnifiedSettingsPanel(actions);
+		}
+		SyncNativeActionButtons();
+	}
+
+	bool onUiMessage(void* nativeMessage) noexcept override {
+		if (nativeWidgetFaulted_.load(std::memory_order_acquire) || !nativeWidgets_.messageBound
+		    || !panelOpenAtomic_.load(std::memory_order_acquire)
+		    || !settings_ui::IsOpenLoaderTab(activeTabAtomic_.load(std::memory_order_acquire))) {
+			return false;
+		}
+		FooterAction action = FooterAction::None;
+		if (!TryParseOptionsFooterMessage(nativeWidgets_, nativeMessage, action)) {
+			LatchNativeWidgetFault();
+			return false;
+		}
+		if (action == FooterAction::None) {
+			return false;
+		}
+		pendingFooterAction_.store(action, std::memory_order_release);
+		return true;
 	}
 
 	bool onKeyEvent(uint32_t virtualKey, bool down) noexcept override {
@@ -581,6 +789,50 @@ private:
 			return;
 		}
 		if (!TrySetNativeSettingsChild(nativeWidgets_, target, show)) {
+			LatchNativeWidgetFault();
+		}
+	}
+
+	void RestoreNativeActionButtons() noexcept {
+		if (!actionButtonsSnapshot_.captured) {
+			return;
+		}
+		const NativeActionButtonsSnapshot snap = actionButtonsSnapshot_;
+		actionButtonsSnapshot_                 = {};
+		if (nativeWidgetFaulted_.load(std::memory_order_acquire) || !nativeWidgets_.HasButtonControl()) {
+			return;
+		}
+		if (!TrySetNativeActionButtons(nativeWidgets_, !snap.acceptWasDisabled, !snap.defaultWasDisabled,
+		                               !snap.cancelWasDisabled)) {
+			LatchNativeWidgetFault();
+		}
+	}
+
+	void SyncNativeActionButtons() noexcept {
+		if (nativeWidgetFaulted_.load(std::memory_order_acquire) || !nativeWidgets_.HasButtonControl()) {
+			return;
+		}
+		const bool openLoaderTabActive =
+			panelState_.panelWasOpen && settings_ui::IsOpenLoaderTab(panelState_.activeTab);
+		if (!openLoaderTabActive) {
+			RestoreNativeActionButtons();
+			return;
+		}
+		if (!actionButtonsSnapshot_.captured) {
+			bool captured = false;
+			if (!TryCaptureNativeActionButtons(nativeWidgets_, actionButtonsSnapshot_, captured)) {
+				LatchNativeWidgetFault();
+				return;
+			}
+			if (!captured) {
+				return;
+			}
+		}
+		const bool dirty          = state_.IsAnyDirty();
+		const bool defaultEnabled = panelState_.activeTab == settings_ui::SettingsTab::General
+		                            || panelState_.activeTab == settings_ui::SettingsTab::Gameplay
+		                            || panelState_.activeTab == settings_ui::SettingsTab::Backup;
+		if (!TrySetNativeActionButtons(nativeWidgets_, dirty, defaultEnabled, dirty)) {
 			LatchNativeWidgetFault();
 		}
 	}
@@ -747,40 +999,27 @@ private:
 		}
 	}
 
-	void RenderTabButton(const char* label, settings_ui::SettingsTab tab, bool first) noexcept {
-		if (!first) {
-			ui_.SameLine(0.0f, 6.0f);
-		}
-		const bool active       = panelState_.activeTab == tab;
-		int        pushedColors = 0;
-		if (active) {
-			PushColorIfAvailable(ui_, pushedColors, kImGuiColButton, settings_ui::kColBgControlActive);
-			PushColorIfAvailable(ui_, pushedColors, kImGuiColButtonHovered, settings_ui::kColBgControlActive);
-			PushColorIfAvailable(ui_, pushedColors, kImGuiColButtonActive, settings_ui::kColBgControlActive);
-			PushColorIfAvailable(ui_, pushedColors, kImGuiColBorder, settings_ui::kColAccentGold);
-			PushColorIfAvailable(ui_, pushedColors, kImGuiColText, settings_ui::kColAccentGold);
-		} else {
-			PushColorIfAvailable(ui_, pushedColors, kImGuiColButton, settings_ui::kColBgSurface);
-			PushColorIfAvailable(ui_, pushedColors, kImGuiColText, settings_ui::kColTextMuted);
-		}
-		if (ui_.button(label)) {
-			panelState_.SelectTab(tab);
-			SyncPanelStateAtomics();
-		}
-		PopColorsIfAny(ui_, pushedColors);
-	}
-
 	void RenderTabStrip(settings_ui::ScreenRect stripRect) noexcept {
 		if (!stripRect.Valid()) {
 			return;
 		}
+		constexpr float kPadX   = 4.0f;
+		constexpr float kPadY   = 2.0f;
+		constexpr float kTabGap = 3.0f;
+
 		int pushedVars = 0;
-		if (ui_.popStyleVar != nullptr && ui_.pushStyleVarVec2 != nullptr) {
-			const settings_ui::UiVec2 pad {8.0f, 4.0f};
-			const settings_ui::UiVec2 spacing {6.0f, 0.0f};
-			ui_.pushStyleVarVec2(kImGuiStyleVarWindowPadding, &pad);
-			ui_.pushStyleVarVec2(kImGuiStyleVarItemSpacing, &spacing);
-			pushedVars = 2;
+		if (ui_.popStyleVar != nullptr) {
+			if (ui_.pushStyleVarVec2 != nullptr) {
+				const settings_ui::UiVec2 pad {kPadX, kPadY};
+				const settings_ui::UiVec2 spacing {kTabGap, 0.0f};
+				ui_.pushStyleVarVec2(kImGuiStyleVarWindowPadding, &pad);
+				ui_.pushStyleVarVec2(kImGuiStyleVarItemSpacing, &spacing);
+				pushedVars += 2;
+			}
+			if (ui_.pushStyleVarFloat != nullptr) {
+				ui_.pushStyleVarFloat(kImGuiStyleVarWindowBorderSize, 0.0f);
+				++pushedVars;
+			}
 		}
 
 		const settings_ui::UiVec2 pos {stripRect.x, stripRect.y};
@@ -797,12 +1036,70 @@ private:
 		                               | settings_ui::kImGuiWindowFlagsNoFocusOnAppearing;
 
 		if (ui_.begin("##ol_settings_tabs", nullptr, kTabStripFlags)) {
-			bool first = true;
-			for (const SettingsTabDescriptor& desc : kSettingsTabs) {
-				const bool  dirty = desc.canBeDirty && desc.dirtyLabel != nullptr && state_.HasTabChanges(desc.tab);
-				const char* label = dirty ? desc.dirtyLabel : desc.label;
-				RenderTabButton(label, desc.tab, first);
-				first = false;
+			constexpr size_t kTabCount = sizeof(kSettingsTabs) / sizeof(kSettingsTabs[0]);
+			std::array<const char*, kTabCount> labels {};
+			std::array<float, kTabCount>       weights {};
+			float                              totalWeight = 0.0f;
+			for (size_t i = 0; i < kTabCount; ++i) {
+				const SettingsTabDescriptor& desc  = kSettingsTabs[i];
+				const bool                   dirty = desc.canBeDirty && desc.dirtyLabel != nullptr
+				                                     && state_.HasTabChanges(desc.tab);
+				labels[i]                          = dirty ? desc.dirtyLabel : desc.label;
+				const settings_ui::UiVec2 textSize = ui_.CalcTextSize(labels[i], nullptr, true);
+				weights[i]                         = (textSize.x > 0.0f ? textSize.x : 56.0f) + 20.0f;
+				totalWeight += weights[i];
+			}
+
+			const float availWidth  = (std::max)(1.0f, stripRect.width - 2.0f * kPadX);
+			const float totalGaps   = kTabGap * static_cast<float>(kTabCount - 1);
+			const float usableWidth = (std::max)(1.0f, availWidth - totalGaps);
+			const float tabHeight   = (std::max)(22.0f, stripRect.height - kPadY);
+
+			float remainingWidth = usableWidth;
+			bool  hasActiveSpan  = false;
+			float activeMinX     = 0.0f;
+			float activeMaxX     = 0.0f;
+			for (size_t i = 0; i < kTabCount; ++i) {
+				if (i > 0) {
+					ui_.SameLine(0.0f, kTabGap);
+				}
+				const float tabWidth = (i + 1 == kTabCount)
+				                           ? (std::max)(1.0f, remainingWidth)
+				                           : (std::max)(1.0f, std::floor(usableWidth * (weights[i] / totalWeight)));
+				remainingWidth -= tabWidth;
+
+				const bool                active = panelState_.activeTab == kSettingsTabs[i].tab;
+				const settings_ui::UiVec2 tabPos = ui_.GetCursorScreenPos();
+				if (active) {
+					hasActiveSpan = true;
+					activeMinX    = tabPos.x;
+					activeMaxX    = tabPos.x + tabWidth;
+				}
+				if (settings_ui::DrawD2rTab(ui_, labels[i], active, tabWidth, tabHeight)) {
+					panelState_.SelectTab(kSettingsTabs[i].tab);
+					SyncPanelStateAtomics();
+				}
+			}
+
+			if (void* drawList = ui_.getWindowDrawList != nullptr ? ui_.getWindowDrawList() : nullptr;
+			    drawList != nullptr && ui_.addLine != nullptr) {
+				const float ruleY = stripRect.Bottom() - 1.0f;
+				if (hasActiveSpan) {
+					if (activeMinX > stripRect.x) {
+						const settings_ui::UiVec2 a {stripRect.x, ruleY};
+						const settings_ui::UiVec2 b {activeMinX, ruleY};
+						ui_.addLine(drawList, &a, &b, settings_ui::kColDividerRule, 1.0f);
+					}
+					if (activeMaxX < stripRect.Right()) {
+						const settings_ui::UiVec2 a {activeMaxX, ruleY};
+						const settings_ui::UiVec2 b {stripRect.Right(), ruleY};
+						ui_.addLine(drawList, &a, &b, settings_ui::kColDividerRule, 1.0f);
+					}
+				} else {
+					const settings_ui::UiVec2 a {stripRect.x, ruleY};
+					const settings_ui::UiVec2 b {stripRect.Right(), ruleY};
+					ui_.addLine(drawList, &a, &b, settings_ui::kColDividerRule, 1.0f);
+				}
 			}
 		}
 		ui_.end();
@@ -826,22 +1123,22 @@ private:
 		                              | settings_ui::kImGuiWindowFlagsNoMove | settings_ui::kImGuiWindowFlagsNoScrollbar
 		                              | settings_ui::kImGuiWindowFlagsNoScrollWithMouse
 		                              | settings_ui::kImGuiWindowFlagsNoCollapse
-		                              | settings_ui::kImGuiWindowFlagsNoSavedSettings;
+		                              | settings_ui::kImGuiWindowFlagsNoSavedSettings
+		                              | settings_ui::kImGuiWindowFlagsNoBringToFrontOnFocus;
 
 		if (ui_.begin("##ol_settings_content", nullptr, kContentFlags)) {
-			const settings_ui::SettingsTab activeTab  = panelState_.activeTab;
-			const bool                     showFooter = activeTab == settings_ui::SettingsTab::General
-			                        || activeTab == settings_ui::SettingsTab::Gameplay
-			                        || activeTab == settings_ui::SettingsTab::Backup;
+			const settings_ui::SettingsTab activeTab       = panelState_.activeTab;
+			const bool                     showRestartNote = activeTab == settings_ui::SettingsTab::General
+			                             || activeTab == settings_ui::SettingsTab::Gameplay;
 			float footerReserve = 4.0f;
 			if (state_.restartRequiredBanner) {
-				footerReserve += 26.0f;
+				footerReserve += 24.0f;
 			}
 			if (!state_.statusBanner.empty()) {
-				footerReserve += 26.0f;
+				footerReserve += 24.0f;
 			}
-			if (showFooter) {
-				footerReserve += 42.0f;
+			if (showRestartNote) {
+				footerReserve += 24.0f;
 			}
 
 			const settings_ui::UiVec2 avail      = ui_.GetContentRegionAvail();
@@ -901,47 +1198,12 @@ private:
 					ui_.TextUnformatted(state_.statusBanner.c_str());
 				}
 			}
-
-			if (showFooter) {
-				ui_.separator();
+			if (showRestartNote) {
 				if (ui_.textColored != nullptr) {
 					ui_.TextColoredUnformatted(settings_ui::Color32ToVec4(settings_ui::kColTextMuted),
 					                           "* Requires restarting D2R.");
 				} else {
 					ui_.TextUnformatted("* Requires restarting D2R.");
-				}
-
-				const float buttonsStartX = (std::max)(220.0f, contentRect.width - 244.0f);
-				ui_.SameLine(buttonsStartX, 0.0f);
-
-				const bool dirty       = state_.IsAnyDirty();
-				int        applyColors = 0;
-				if (dirty) {
-					PushColorIfAvailable(ui_, applyColors, kImGuiColButton, settings_ui::kColAccentGoldDim);
-					PushColorIfAvailable(ui_, applyColors, kImGuiColButtonHovered, settings_ui::kColAccentGold);
-					PushColorIfAvailable(ui_, applyColors, kImGuiColButtonActive, settings_ui::kColBorderAccent);
-					PushColorIfAvailable(ui_, applyColors, kImGuiColBorder, settings_ui::kColAccentGold);
-					PushColorIfAvailable(ui_, applyColors, kImGuiColText, settings_ui::kColBgModal);
-				} else {
-					PushColorIfAvailable(ui_, applyColors, kImGuiColButton, settings_ui::kColBgSurface);
-					PushColorIfAvailable(ui_, applyColors, kImGuiColButtonHovered, settings_ui::kColBgSurface);
-					PushColorIfAvailable(ui_, applyColors, kImGuiColButtonActive, settings_ui::kColBgSurface);
-					PushColorIfAvailable(ui_, applyColors, kImGuiColText, settings_ui::kColTextDisabled);
-				}
-				if (ui_.button("Apply##ol_apply") && dirty) {
-					ApplyChanges();
-				}
-				PopColorsIfAny(ui_, applyColors);
-
-				ui_.SameLine(0.0f, 8.0f);
-				if (ui_.button("Default##ol_default")) {
-					state_.ResetTabToDefaults(activeTab);
-					state_.statusBanner.clear();
-					state_.statusIsError = false;
-				}
-				ui_.SameLine(0.0f, 8.0f);
-				if (ui_.button("Discard##ol_discard")) {
-					state_.DiscardAll();
 				}
 			}
 		}
@@ -975,9 +1237,9 @@ private:
 		const float                   scale = display.y / 1080.0f;
 		const settings_ui::ThemeScope theme = settings_ui::PushOpenLoaderTheme(ui_);
 
+		settings_ui::ScreenRect stripRect {};
 		if (actions.renderTabStrip) {
-			settings_ui::ScreenRect stripRect {};
-			const float             minHeight = (std::max)(28.0f, 34.0f * scale);
+			const float minHeight = (std::max)(28.0f, 34.0f * scale);
 			if (tabsRect.Valid() && bgRect.Valid()) {
 				const float x0 = (std::min)(tabsRect.x, bgRect.x);
 				const float x1 = (std::max)(tabsRect.Right(), bgRect.Right());
@@ -994,12 +1256,17 @@ private:
 		}
 
 		if (actions.renderContentPane && settings_ui::IsOpenLoaderTab(panelState_.activeTab) && bgRect.Valid()) {
-			const float                   inset = std::clamp(12.0f * scale, 6.0f, 16.0f);
+			constexpr float               kTabContentGap = 2.0f;
+			const float                   inset          = std::clamp(12.0f * scale, 6.0f, 16.0f);
+			const float                   contentTop =
+				stripRect.Valid() ? (std::max)(bgRect.y + inset, stripRect.Bottom() + kTabContentGap)
+								  : (bgRect.y + inset);
+			const float                   contentHeight = bgRect.Bottom() - inset - contentTop;
 			const settings_ui::ScreenRect contentRect {
 				bgRect.x + inset,
-				bgRect.y + inset,
+				contentTop,
 				bgRect.width - 2.0f * inset,
-				bgRect.height - 2.0f * inset,
+				contentHeight,
 			};
 			RenderContentPane(contentRect);
 		}
@@ -1016,12 +1283,13 @@ private:
 	LogSink&                     log_;
 	settings_ui::SettingsUiImGui ui_;
 
-	NativeWidgetBinding nativeWidgets_;
-	UiMessageSender     messageSender_;
-	std::atomic<bool>   nativeWidgetFaulted_ {false};
-	bool                loggedUnboundMessageSender_ = false;
-	RefreshModFn        refreshModSettings_         = nullptr;
-	ActiveSaveDirFn     activeSaveDirFn_            = nullptr;
+	NativeWidgetBinding         nativeWidgets_;
+	NativeActionButtonsSnapshot actionButtonsSnapshot_;
+	UiMessageSender             messageSender_;
+	std::atomic<bool>           nativeWidgetFaulted_ {false};
+	bool                        loggedUnboundMessageSender_ = false;
+	RefreshModFn                refreshModSettings_         = nullptr;
+	ActiveSaveDirFn             activeSaveDirFn_            = nullptr;
 
 	std::filesystem::path openLoaderTomlPath_;
 	std::filesystem::path gameRoot_;
@@ -1038,6 +1306,7 @@ private:
 	std::atomic<bool>                      pendingHotkeyToggle_ {false};
 	std::atomic<bool>                      pendingCloseRequest_ {false};
 	std::atomic<bool>                      pendingBackupRefresh_ {false};
+	std::atomic<FooterAction>              pendingFooterAction_ {FooterAction::None};
 	std::atomic<uint32_t>                  hotkeyVk_ {VK_F10};
 	std::atomic<bool>                      showMultiplayerButton_ {true};
 	std::atomic<bool>                      backupEnabled_ {false};

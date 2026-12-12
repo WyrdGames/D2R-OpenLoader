@@ -120,23 +120,39 @@ constexpr int kImGuiWindowFlagsNoNav                  = kImGuiWindowFlagsNoNavIn
 constexpr int kImGuiTreeNodeFlagsDefaultOpen          = 1 << 5;
 
 constexpr UiColor32 kColScrim              = MakeColor32(6, 5, 5, 196);
-constexpr UiColor32 kColBgModal            = MakeColor32(18, 16, 15, 246);
-constexpr UiColor32 kColBgSurface          = MakeColor32(26, 23, 21, 255);
-constexpr UiColor32 kColBgControl          = MakeColor32(38, 33, 30, 255);
-constexpr UiColor32 kColBgControlHover     = MakeColor32(54, 46, 40, 255);
-constexpr UiColor32 kColBgControlActive    = MakeColor32(72, 58, 44, 255);
-constexpr UiColor32 kColBorderSubtle       = MakeColor32(76, 66, 54, 200);
-constexpr UiColor32 kColBorderAccent       = MakeColor32(186, 152, 92, 235);
-constexpr UiColor32 kColAccentGold         = MakeColor32(214, 178, 108, 255);
-constexpr UiColor32 kColAccentGoldDim      = MakeColor32(146, 120, 74, 255);
+constexpr UiColor32 kColBgModal            = MakeColor32(12, 11, 10, 245);
+constexpr UiColor32 kColBgSurface          = MakeColor32(19, 18, 17, 255);
+constexpr UiColor32 kColBgControl          = MakeColor32(34, 37, 40, 255);
+constexpr UiColor32 kColBgControlHover     = MakeColor32(50, 54, 58, 255);
+constexpr UiColor32 kColBgControlActive    = MakeColor32(25, 27, 30, 255);
+constexpr UiColor32 kColBorderSubtle       = MakeColor32(72, 62, 46, 200);
+constexpr UiColor32 kColBorderAccent       = MakeColor32(122, 102, 64, 235);
+constexpr UiColor32 kColAccentGold         = MakeColor32(215, 181, 109, 255);
+constexpr UiColor32 kColAccentGoldDim      = MakeColor32(148, 122, 70, 220);
 constexpr UiColor32 kColAccentPrimary      = MakeColor32(142, 34, 30, 255);
 constexpr UiColor32 kColAccentPrimaryHover = MakeColor32(174, 44, 38, 255);
-constexpr UiColor32 kColTextPrimary        = MakeColor32(236, 228, 214, 255);
-constexpr UiColor32 kColTextMuted          = MakeColor32(168, 158, 142, 255);
-constexpr UiColor32 kColTextDisabled       = MakeColor32(110, 102, 92, 255);
+constexpr UiColor32 kColTextPrimary        = MakeColor32(242, 232, 210, 255);
+constexpr UiColor32 kColTextMuted          = MakeColor32(158, 146, 125, 255);
+constexpr UiColor32 kColTextDisabled       = MakeColor32(104, 96, 84, 255);
 constexpr UiColor32 kColStatusWarn         = MakeColor32(228, 172, 66, 255);
 constexpr UiColor32 kColStatusDanger       = MakeColor32(216, 78, 72, 255);
 constexpr UiColor32 kColStatusOk           = MakeColor32(104, 186, 118, 255);
+
+constexpr UiColor32 kColSlateButton        = MakeColor32(34, 37, 40, 255);
+constexpr UiColor32 kColSlateButtonHover   = MakeColor32(50, 54, 58, 255);
+constexpr UiColor32 kColSlateButtonActive  = MakeColor32(25, 27, 30, 255);
+constexpr UiColor32 kColBronzeBorder       = MakeColor32(122, 102, 64, 235);
+constexpr UiColor32 kColBronzeInner        = MakeColor32(72, 62, 46, 200);
+constexpr UiColor32 kColGoldHighlight      = MakeColor32(215, 181, 109, 255);
+constexpr UiColor32 kColGoldBright         = MakeColor32(229, 199, 132, 255);
+constexpr UiColor32 kColLightGoldText      = MakeColor32(242, 232, 210, 255);
+constexpr UiColor32 kColTabActiveBg        = MakeColor32(34, 30, 24, 255);
+constexpr UiColor32 kColTabInactiveBg      = MakeColor32(18, 17, 16, 235);
+constexpr UiColor32 kColTabInactiveText    = MakeColor32(158, 146, 125, 255);
+constexpr UiColor32 kColDividerRule        = MakeColor32(148, 122, 70, 220);
+constexpr UiColor32 kColDangerBg           = MakeColor32(62, 24, 22, 255);
+constexpr UiColor32 kColDangerHover        = MakeColor32(84, 32, 28, 255);
+constexpr UiColor32 kColDangerBorder       = MakeColor32(168, 72, 58, 235);
 
 // Function pointers follow the MSVC x64 ImGui 1.77 ABI (non-POD UiVec2 returns use hidden sret).
 struct SettingsUiImGui {
@@ -877,9 +893,29 @@ struct ThemeScope {
 	int pushedVars   = 0;
 };
 
+enum class D2rButtonVariant : uint8_t {
+	Standard,
+	Primary,
+	Danger,
+	ToggleActive,
+	Disabled,
+};
+
 [[nodiscard]] ThemeScope PushOpenLoaderTheme(const SettingsUiImGui& ui) noexcept;
 void                     PopOpenLoaderTheme(const SettingsUiImGui& ui, const ThemeScope& scope) noexcept;
 void                     DrawSectionHeader(const SettingsUiImGui& ui, const char* title) noexcept;
+[[nodiscard]] bool       DrawD2rButton(const SettingsUiImGui& ui, const char* labelWithId, UiVec2 size = {0.0f, 0.0f},
+                                       D2rButtonVariant variant = D2rButtonVariant::Standard) noexcept;
+[[nodiscard]] bool       DrawD2rTab(const SettingsUiImGui& ui, const char* labelWithId, bool active, float width,
+                                    float height) noexcept;
+[[nodiscard]] bool       DrawD2rDiamondArrow(const SettingsUiImGui& ui, const char* id, bool pointsRight,
+                                             float size = 22.0f, bool disabled = false) noexcept;
+[[nodiscard]] int        DrawD2rCycler(const SettingsUiImGui& ui, int rowId, float controlX, float controlWidth,
+                                       const char* currentText) noexcept;
+bool                     DrawD2rCheckbox(const SettingsUiImGui& ui, int rowId, float controlX, bool& value) noexcept;
+void                     DrawD2rSliderStepper(const SettingsUiImGui& ui, int rowId, float controlX, float controlWidth,
+                                              int& value, int minValue, int maxValue) noexcept;
+void                     DrawD2rModalFrame(const SettingsUiImGui& ui, UiVec2 windowPos, UiVec2 windowSize) noexcept;
 
 void RenderGeneralTab(const SettingsUiImGui& ui, SettingsDraftState& state, const SettingsUiRuntimeContext& ctx) noexcept;
 void RenderGameplayTab(const SettingsUiImGui& ui, SettingsDraftState& state, const SettingsUiRuntimeContext& ctx) noexcept;
