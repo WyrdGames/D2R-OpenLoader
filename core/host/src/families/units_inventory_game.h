@@ -9,13 +9,18 @@
 #include <memory>
 #include <string>
 
+namespace openloader::internal {
+class ThreadQueues;
+}
+
 namespace openloader::core {
 
 struct GameSymbols;
 
 // Each factory returns null when a game symbol does not resolve and sets missing to the first one that did not.
 std::unique_ptr<gamedata::GameUnits>     CreateGameUnits(const GameSymbols& symbols, const gamedata::GameData& game, std::string& missing);
-std::unique_ptr<gamedata::InventoryGame> CreateInventoryGame(const GameSymbols& symbols, std::string& missing);
+std::unique_ptr<gamedata::InventoryGame> CreateInventoryGame(const GameSymbols& symbols, gamedata::InventoryProvider& pages,
+                                                             internal::ThreadQueues& threads, std::string& missing);
 
 // The input source and modifiers of the grid event being dispatched on this thread are the host's own reading.
 class GridEventInteractionGame final : public gamedata::ItemInteractionGame {

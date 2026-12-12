@@ -102,6 +102,12 @@ target_compile_options(ol_core_toml_patch_tests PRIVATE /W4 /permissive- /utf-8)
 add_test(NAME ol_core_toml_patch COMMAND ol_core_toml_patch_tests)
 set_tests_properties(ol_core_toml_patch PROPERTIES TIMEOUT 60)
 
+add_executable(ol_core_inventory_game_tests tests/inventory_game_tests.cpp tests/test_support.cpp)
+target_link_libraries(ol_core_inventory_game_tests PRIVATE ol_core)
+target_compile_options(ol_core_inventory_game_tests PRIVATE /W4 /permissive- /utf-8)
+add_test(NAME ol_core_inventory_game COMMAND ol_core_inventory_game_tests)
+set_tests_properties(ol_core_inventory_game PROPERTIES TIMEOUT 60)
+
 # The crash dump helper and the faulting side that launches it.
 add_executable(ol_core_crash_dump_tests tests/crash_dump_tests.cpp tests/test_support.cpp)
 target_link_libraries(ol_core_crash_dump_tests PRIVATE ol_core)
