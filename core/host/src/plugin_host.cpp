@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstring>
+#include <unordered_map>
 
 namespace openloader::core {
 
@@ -116,6 +117,91 @@ private:
 	CoreEventHub& events_;
 };
 
+struct HostVirtualResourceStore {
+	std::mutex                                  mutex;
+	std::unordered_map<std::string, std::string> entries;
+};
+
+HostVirtualResourceStore& VirtualResourceStore() noexcept {
+	static HostVirtualResourceStore store;
+	return store;
+}
+
+std::string NormalizeVirtualResourcePath(std::string_view raw) {
+	std::string out;
+	out.reserve(raw.size());
+	for (char c : raw) {
+		if (c == '\\') {
+			c = '/';
+		} else if (c >= 'A' && c <= 'Z') {
+			c = static_cast<char>(c - 'A' + 'a');
+		}
+		out.push_back(c);
+	}
+	const size_t first = out.find_first_not_of('/');
+	if (first == std::string::npos) {
+		return {};
+	}
+	if (first > 0) {
+		out.erase(0, first);
+	}
+	return out;
+}
+
+}
+
+void RegisterHostVirtualResource(std::string virtualPath, std::string content) {
+	std::string key = NormalizeVirtualResourcePath(virtualPath);
+	if (key.empty()) {
+		return;
+	}
+	auto& store = VirtualResourceStore();
+	std::lock_guard<std::mutex> lock(store.mutex);
+	store.entries.insert_or_assign(std::move(key), std::move(content));
+}
+
+void UnregisterHostVirtualResource(std::string_view virtualPath) {
+	const std::string key = NormalizeVirtualResourcePath(virtualPath);
+	if (key.empty()) {
+		return;
+	}
+	auto& store = VirtualResourceStore();
+	std::lock_guard<std::mutex> lock(store.mutex);
+	store.entries.erase(key);
+}
+
+int32_t TryReadHostVirtualResource(const char* virtualPath, void* buffer, size_t bufferCapacity,
+                                   size_t* outBytesRead) noexcept {
+	if (outBytesRead == nullptr) {
+		return OL_ERR_INVALID_ARG;
+	}
+	*outBytesRead = 0;
+	if (virtualPath == nullptr || (buffer == nullptr && bufferCapacity != 0)) {
+		return OL_ERR_INVALID_ARG;
+	}
+	try {
+		const std::string key = NormalizeVirtualResourcePath(virtualPath);
+		if (key.empty()) {
+			return OL_ERR_NOT_FOUND;
+		}
+		auto& store = VirtualResourceStore();
+		std::lock_guard<std::mutex> lock(store.mutex);
+		const auto it = store.entries.find(key);
+		if (it == store.entries.end()) {
+			return OL_ERR_NOT_FOUND;
+		}
+		const std::string& content = it->second;
+		*outBytesRead              = content.size();
+		if (content.size() > bufferCapacity) {
+			return OL_ERR_BUFFER_TOO_SMALL;
+		}
+		if (!content.empty()) {
+			std::memcpy(buffer, content.data(), content.size());
+		}
+		return OL_OK;
+	} catch (...) {
+		return OL_ERR_INTERNAL;
+	}
 }
 
 void HostLogSink::Write(LogLevel level, std::string_view message) noexcept {
@@ -349,6 +435,14 @@ size_t HostSession::loadedCount() const noexcept {
 	}
 }
 
+void HostSession::registerHostVirtualResource(std::string virtualPath, std::string content) {
+	RegisterHostVirtualResource(std::move(virtualPath), std::move(content));
+}
+
+void HostSession::unregisterHostVirtualResource(std::string_view virtualPath) {
+	UnregisterHostVirtualResource(virtualPath);
+}
+
 int32_t HostSession::readPluginResource(const char* virtualPath, void* buffer, size_t bufferCapacity,
                                         size_t* outBytesRead) noexcept {
 	if (outBytesRead == nullptr) {
@@ -359,6 +453,10 @@ int32_t HostSession::readPluginResource(const char* virtualPath, void* buffer, s
 		return OL_ERR_INVALID_ARG;
 	}
 	try {
+		const int32_t hostStatus = TryReadHostVirtualResource(virtualPath, buffer, bufferCapacity, outBytesRead);
+		if (hostStatus != OL_ERR_NOT_FOUND) {
+			return hostStatus;
+		}
 		runtime::RuntimeServices* services = runtime::ActiveRuntimeServices();
 		if (services == nullptr) {
 			return OL_ERR_UNAVAILABLE;

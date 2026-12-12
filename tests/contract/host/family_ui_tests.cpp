@@ -7,7 +7,9 @@
 
 #include <openloader/core/core_event_hub.h>
 #include <openloader/core/host_session.h>
+#include <openloader/core/native_ui_helpers.h>
 #include <openloader/core/settings_ui.h>
+#include <openloader/core/settings_ui_layout.h>
 #include <openloader/frontend/input.h>
 #include <openloader/runtime/runtime_services.h>
 
@@ -79,6 +81,8 @@ struct Widget {
 	int32_t             width, height, cellWidth, cellHeight, pageIndex, pageKind, columns, rows;
 	const void*         page;
 	uint32_t            refreshState;
+	uint8_t             disabled;
+	uint8_t             textBoxPlaceholder;
 	int                 setVisibleCalls;
 	int                 setEnabledCalls;
 };
@@ -93,17 +97,22 @@ Type    g_baseType {nullptr}, g_inputType {&g_baseType}, g_plainType {&g_baseTyp
 Widget  g_root {}, g_panel {}, g_main {}, g_child {}, g_overlay {}, g_grid {};
 Widget  g_charSelect {}, g_charSelectBg {}, g_charSelectCover {}, g_charSelectTabs {};
 Widget  g_charList {}, g_createBtn {}, g_deleteBtn {}, g_convertBtn {};
-Widget  g_onlineSettings {}, g_optionsTabs {}, g_settingsBg {}, g_onlineOptions {};
+Widget  g_onlineSettings {}, g_optionsTabs {}, g_actionButtonsTable {}, g_settingsBg {}, g_onlineOptions {};
+Widget  g_olSettingsPanel {}, g_olTabsContainer {}, g_olTabActive[6] {}, g_olTabInactive[6] {};
+Widget  g_olGeneralTab {}, g_olGameplayTab {}, g_olExtensionsTab {}, g_olBackupTab {}, g_olAboutTab {};
+Widget  g_olFooterBar {}, g_olAcceptBtn {}, g_olStatusBanner {};
 bool    g_charSelectPresent = false;
 bool    g_charSelectDirectTabs = false;
 bool    g_onlineSettingsPresent = false;
+bool    g_olSettingsPanelPresent = false;
 Widget* g_rootPointer = &g_root;
 Widget* g_panelChildren[2] {&g_child, &g_grid};
-Widget* g_onlineSettingsChildren[3] {&g_optionsTabs, &g_settingsBg, &g_onlineOptions};
+Widget* g_onlineSettingsChildren[4] {&g_optionsTabs, &g_actionButtonsTable, &g_settingsBg, &g_onlineOptions};
 int32_t g_pageRecord[4] {};
 uintptr_t g_vtable[4], g_gridVtable[1];
 Posted  g_posted;
 std::vector<Posted> g_postedHistory;
+std::map<const void*, std::string> g_textBoxTexts;
 int     g_setVisible = 0, g_setEnabled = 0, g_released = 0, g_refreshes = 0;
 int     g_onlineSettingsFindChildCalls = 0;
 bool    g_gridBroken = false;
@@ -121,6 +130,21 @@ void SetEnabled(void* widget, bool value) {
 	w->active = value;
 	++w->setEnabledCalls;
 	++g_setEnabled;
+}
+void SetTextBoxText(void* textBox, const core::NativeUiStringView* view) {
+	if (textBox != nullptr && view != nullptr) {
+		g_textBoxTexts[textBox] = view->data != nullptr ? std::string(view->data, view->size) : std::string();
+	}
+}
+void EnableButton(void* button) {
+	if (button != nullptr) {
+		static_cast<Widget*>(button)->disabled = 0;
+	}
+}
+void DisableButton(void* button) {
+	if (button != nullptr) {
+		static_cast<Widget*>(button)->disabled = 1;
+	}
 }
 void* TypeOf(void* widget) { return widget == &g_child ? static_cast<void*>(&g_inputType) : static_cast<void*>(&g_plainType); }
 void* InputType() { return &g_inputType; }
@@ -140,6 +164,9 @@ void* FindPanel(void* root, const char* name) {
 	}
 	if (g_onlineSettingsPresent && std::strcmp(name, "OnlineGameSettingsPanel") == 0) {
 		return &g_onlineSettings;
+	}
+	if (g_olSettingsPanelPresent && std::strcmp(name, core::kSettingsPanelName) == 0) {
+		return &g_olSettingsPanel;
 	}
 	return std::strcmp(name, "ControllerOverlay") == 0 ? &g_overlay : nullptr;
 }
@@ -186,11 +213,60 @@ void* FindChild(void* widget, const char* name) {
 		if (std::strcmp(name, "OptionsTabs") == 0) {
 			return &g_optionsTabs;
 		}
+		if (std::strcmp(name, "ActionButtonsTable") == 0) {
+			return &g_actionButtonsTable;
+		}
 		if (std::strcmp(name, "SettingsBackground") == 0) {
 			return &g_settingsBg;
 		}
 		if (std::strcmp(name, "OnlineGameOptionsPanel") == 0) {
 			return &g_onlineOptions;
+		}
+		return nullptr;
+	}
+	if (widget == &g_olSettingsPanel) {
+		if (std::strcmp(name, "OlTabsContainer") == 0) {
+			return &g_olTabsContainer;
+		}
+		if (std::strcmp(name, "GeneralTabContent") == 0) {
+			return &g_olGeneralTab;
+		}
+		if (std::strcmp(name, "GameplayTabContent") == 0) {
+			return &g_olGameplayTab;
+		}
+		if (std::strcmp(name, "ExtensionsTabContent") == 0) {
+			return &g_olExtensionsTab;
+		}
+		if (std::strcmp(name, "BackupTabContent") == 0) {
+			return &g_olBackupTab;
+		}
+		if (std::strcmp(name, "AboutTabContent") == 0) {
+			return &g_olAboutTab;
+		}
+		if (std::strcmp(name, "OlFooterBar") == 0) {
+			return &g_olFooterBar;
+		}
+		if (std::strcmp(name, "OlStatusBanner") == 0) {
+			return &g_olStatusBanner;
+		}
+		return nullptr;
+	}
+	if (widget == &g_olTabsContainer) {
+		for (int i = 0; i < 6; ++i) {
+			const std::string activeName   = "Tab" + std::to_string(i) + "Active";
+			const std::string inactiveName = "Tab" + std::to_string(i) + "Inactive";
+			if (activeName == name) {
+				return &g_olTabActive[i];
+			}
+			if (inactiveName == name) {
+				return &g_olTabInactive[i];
+			}
+		}
+		return nullptr;
+	}
+	if (widget == &g_olFooterBar) {
+		if (std::strcmp(name, "OlAcceptButton") == 0) {
+			return &g_olAcceptBtn;
 		}
 		return nullptr;
 	}
@@ -262,11 +338,28 @@ void Reset() {
 	g_convertBtn = {};
 	g_onlineSettings = {};
 	g_optionsTabs = {};
+	g_actionButtonsTable = {};
 	g_settingsBg = {};
 	g_onlineOptions = {};
+	g_olSettingsPanel = {};
+	g_olTabsContainer = {};
+	for (int i = 0; i < 6; ++i) {
+		g_olTabActive[i]   = {};
+		g_olTabInactive[i] = {};
+	}
+	g_olGeneralTab = {};
+	g_olGameplayTab = {};
+	g_olExtensionsTab = {};
+	g_olBackupTab = {};
+	g_olAboutTab = {};
+	g_olFooterBar = {};
+	g_olAcceptBtn = {};
+	g_olStatusBanner = {};
 	g_charSelectPresent = false;
 	g_charSelectDirectTabs = false;
 	g_onlineSettingsPresent = false;
+	g_olSettingsPanelPresent = false;
+	g_textBoxTexts.clear();
 	g_rootPointer = &g_root;
 	g_vtable[1] = reinterpret_cast<uintptr_t>(&SetEnabled);
 	g_vtable[2] = reinterpret_cast<uintptr_t>(&SetVisible);
@@ -300,7 +393,7 @@ void Reset() {
 	g_onlineSettings.vtable     = g_vtable;
 	g_onlineSettings.name       = "OnlineGameSettingsPanel";
 	g_onlineSettings.children   = g_onlineSettingsChildren;
-	g_onlineSettings.childCount = 3;
+	g_onlineSettings.childCount = 4;
 	g_onlineSettings.rect       = {0, 0, 1440, 1800};
 	g_optionsTabs.vtable        = g_vtable;
 	g_optionsTabs.name          = "OptionsTabs";
@@ -308,6 +401,11 @@ void Reset() {
 	g_optionsTabs.rect          = {-700, 140, 1400, 90};
 	g_optionsTabs.visible       = 1;
 	g_optionsTabs.active        = 1;
+	g_actionButtonsTable.vtable = g_vtable;
+	g_actionButtonsTable.name   = "ActionButtonsTable";
+	g_actionButtonsTable.parent = &g_onlineSettings;
+	g_actionButtonsTable.visible = 1;
+	g_actionButtonsTable.active  = 1;
 	g_settingsBg.vtable         = g_vtable;
 	g_settingsBg.name           = "SettingsBackground";
 	g_settingsBg.parent         = &g_onlineSettings;
@@ -320,6 +418,23 @@ void Reset() {
 	g_onlineOptions.rect        = {-680, 270, 1360, 1560};
 	g_onlineOptions.visible     = 1;
 	g_onlineOptions.active      = 1;
+	g_olSettingsPanel.vtable    = g_vtable;
+	g_olSettingsPanel.name      = core::kSettingsPanelName;
+	g_olTabsContainer.vtable    = g_vtable;
+	g_olTabsContainer.parent    = &g_olSettingsPanel;
+	for (int i = 0; i < 6; ++i) {
+		g_olTabActive[i].vtable   = g_vtable;
+		g_olTabActive[i].parent   = &g_olTabsContainer;
+		g_olTabInactive[i].vtable = g_vtable;
+		g_olTabInactive[i].parent = &g_olTabsContainer;
+	}
+	for (Widget* w : {&g_olGeneralTab, &g_olGameplayTab, &g_olExtensionsTab, &g_olBackupTab, &g_olAboutTab,
+	                  &g_olFooterBar, &g_olStatusBanner}) {
+		w->vtable = g_vtable;
+		w->parent = &g_olSettingsPanel;
+	}
+	g_olAcceptBtn.vtable = g_vtable;
+	g_olAcceptBtn.parent = &g_olFooterBar;
 	g_pageRecord[0]     = 7;
 	g_pageRecord[2]     = 3;
 	g_posted            = {};
@@ -336,6 +451,9 @@ void Bind(std::map<std::string, uint64_t>& symbols) {
 	symbols["game.var.root_ui"]                       = address(&g_rootPointer);
 	symbols["game.fn.ui_find_panel"]                  = address(&FindPanel);
 	symbols["game.fn.widget_find_child"]              = address(&FindChild);
+	symbols["game.fn.textbox_set_text"]               = address(&SetTextBoxText);
+	symbols["game.fn.button_widget_enable"]           = address(&EnableButton);
+	symbols["game.fn.button_widget_disable"]          = address(&DisableButton);
 	symbols["game.fn.input_text_box_type"]            = address(&InputType);
 	symbols["game.fn.ui_message_make_key"]            = address(&MakeKey);
 	symbols["game.fn.ui_message_make"]                = address(&Make);
@@ -369,6 +487,8 @@ void Bind(std::map<std::string, uint64_t>& symbols) {
 	symbols["game.field.widget.parent"]               = offsetof(Widget, parent);
 	symbols["game.field.widget.width"]                = offsetof(Widget, width);
 	symbols["game.field.widget.height"]               = offsetof(Widget, height);
+	symbols["game.field.button_widget.text_box"]      = offsetof(Widget, textBoxPlaceholder);
+	symbols["game.field.button_widget.disabled"]      = offsetof(Widget, disabled);
 	symbols["game.field.controller_overlay.refresh_arg"] = offsetof(Widget, refreshState);
 	symbols["game.field.grid_widget.cell_width"]      = offsetof(Widget, cellWidth);
 	symbols["game.field.grid_widget.cell_height"]     = offsetof(Widget, cellHeight);
@@ -419,15 +539,6 @@ void Reset() {
 	g_pendingClickLabel.clear();
 	g_pendingClickWindow.clear();
 	ClearFrame();
-}
-
-void QueueButtonClick(std::string label, std::string window = "##ol_settings_tabs") {
-	g_pendingClickLabel  = std::move(label);
-	g_pendingClickWindow = std::move(window);
-}
-
-bool WasWindowBegun(std::string_view name) {
-	return std::find(g_begunWindows.begin(), g_begunWindows.end(), name) != g_begunWindows.end();
 }
 
 bool MatchesPendingClick(const char* label) {
@@ -706,6 +817,12 @@ struct Session {
 	}
 
 	[[nodiscard]] core::HostSession& Host() const { return *static_cast<core::HostSession*>(plugins); }
+
+	void UiFrame(uint64_t i) {
+		for (auto* sink : hub.sinks) {
+			sink->onUiFrame(i);
+		}
+	}
 
 	[[nodiscard]] const D2RL::PluginContext* PluginContext() const {
 		const auto loaded = openloader::test::FindLoaded(Host().CoreRef().LoadedPlugins(), "fx.input");
@@ -1101,116 +1218,145 @@ void CharSelectTabsFaultLatch() {
 }
 
 void SettingsUiGearOpensGameCreation() {
-	Session s("settings_ui_gear_opens_game_creation", SessionOptions {.bindUi = true, .bindImGui = true});
+	Session s("settings_ui_gear_opens_game_creation", SessionOptions {.bindUi = true, .bindImGui = false});
 	s.Attach();
-	fake_game::g_charSelectPresent     = true;
-	fake_game::g_onlineSettingsPresent = true;
 
-	fake_imgui::ClearFrame();
-	s.Host().Events().onOverlayFrame();
-	CHECK(!fake_imgui::WasWindowBegun("##ol_settings_tabs"));
-	CHECK(!fake_imgui::WasWindowBegun("##ol_settings_content"));
+	size_t layoutSize = 0;
+	CHECK_EQ(s.Host().readPluginResource(core::kSettingsPanelVirtualPath, nullptr, 0, &layoutSize),
+	         static_cast<int32_t>(OL_ERR_BUFFER_TOO_SMALL));
+	CHECK(layoutSize > 0);
+	std::string layoutJson(layoutSize, '\0');
+	size_t      bytesRead = 0;
+	CHECK_EQ(s.Host().readPluginResource(core::kSettingsPanelVirtualPath, layoutJson.data(), layoutJson.size(), &bytesRead),
+	         static_cast<int32_t>(OL_OK));
+	CHECK_EQ(bytesRead, layoutSize);
+	CHECK(layoutJson.find(core::kSettingsPanelName) != std::string::npos);
+
+	fake_game::g_charSelectPresent      = true;
+	fake_game::g_onlineSettingsPresent  = true;
+	fake_game::g_olSettingsPanelPresent = true;
+
+	s.UiFrame(1);
+	CHECK_EQ(fake_game::g_posted.count, 0);
 	CHECK_EQ(int {fake_game::g_optionsTabs.visible}, 1);
 	CHECK_EQ(int {fake_game::g_optionsTabs.active}, 1);
+	CHECK_EQ(int {fake_game::g_actionButtonsTable.visible}, 1);
 	CHECK_EQ(int {fake_game::g_onlineOptions.visible}, 1);
 	CHECK_EQ(int {fake_game::g_onlineOptions.active}, 1);
 
 	fake_game::g_onlineSettings.visible = 1;
 	fake_game::g_onlineSettings.active  = 1;
-	fake_imgui::ClearFrame();
-	s.Host().Events().onOverlayFrame();
-	CHECK(fake_imgui::WasWindowBegun("##ol_settings_tabs"));
-	CHECK(!fake_imgui::WasWindowBegun("##ol_settings_content"));
+	s.UiFrame(2);
+	CHECK_EQ(fake_game::g_posted.count, 1);
+	CHECK(fake_game::g_posted.target == "PanelManager");
+	CHECK(fake_game::g_posted.command == "OpenPanel");
+	CHECK(fake_game::g_posted.hasText && fake_game::g_posted.text == core::kSettingsPanelName);
+
+	fake_game::g_olSettingsPanel.visible = 1;
+	fake_game::g_olSettingsPanel.active  = 1;
+	s.UiFrame(3);
 	CHECK_EQ(int {fake_game::g_optionsTabs.visible}, 0);
 	CHECK_EQ(int {fake_game::g_optionsTabs.active}, 0);
+	CHECK_EQ(int {fake_game::g_actionButtonsTable.visible}, 1);
+	CHECK_EQ(int {fake_game::g_actionButtonsTable.active}, 1);
 	CHECK_EQ(int {fake_game::g_onlineOptions.visible}, 1);
 	CHECK_EQ(int {fake_game::g_onlineOptions.active}, 1);
+	CHECK_EQ(int {fake_game::g_olTabActive[0].visible}, 1);
+	CHECK_EQ(int {fake_game::g_olTabInactive[0].visible}, 0);
+	CHECK_EQ(int {fake_game::g_olTabActive[1].visible}, 0);
+	CHECK_EQ(int {fake_game::g_olTabInactive[1].visible}, 1);
+	CHECK_EQ(int {fake_game::g_olGeneralTab.visible}, 0);
+	CHECK_EQ(int {fake_game::g_olFooterBar.visible}, 0);
 
 	fake_game::g_onlineSettings.visible = 0;
 	fake_game::g_onlineSettings.active  = 0;
-	fake_imgui::ClearFrame();
-	s.Host().Events().onOverlayFrame();
-	CHECK(!fake_imgui::WasWindowBegun("##ol_settings_tabs"));
-	CHECK(!fake_imgui::WasWindowBegun("##ol_settings_content"));
+	s.UiFrame(4);
+	CHECK_EQ(fake_game::g_posted.count, 2);
+	CHECK(fake_game::g_posted.target == "PanelManager");
+	CHECK(fake_game::g_posted.command == "ClosePanel");
+	CHECK(fake_game::g_posted.hasText && fake_game::g_posted.text == core::kSettingsPanelName);
 	CHECK_EQ(int {fake_game::g_optionsTabs.visible}, 1);
 	CHECK_EQ(int {fake_game::g_optionsTabs.active}, 1);
+	CHECK_EQ(int {fake_game::g_actionButtonsTable.visible}, 1);
+	CHECK_EQ(int {fake_game::g_actionButtonsTable.active}, 1);
 	CHECK_EQ(int {fake_game::g_onlineOptions.visible}, 1);
 	CHECK_EQ(int {fake_game::g_onlineOptions.active}, 1);
 }
 
 void SettingsUiTabSwitchHidesAndRestoresNative() {
-	Session s("settings_ui_tab_switch_hides_and_restores_native", SessionOptions {.bindUi = true, .bindImGui = true});
+	Session s("settings_ui_tab_switch_hides_and_restores_native", SessionOptions {.bindUi = true, .bindImGui = false});
 	s.Attach();
-	fake_game::g_charSelectPresent      = true;
-	fake_game::g_onlineSettingsPresent  = true;
-	fake_game::g_onlineSettings.visible = 1;
-	fake_game::g_onlineSettings.active  = 1;
+	fake_game::g_charSelectPresent       = true;
+	fake_game::g_onlineSettingsPresent   = true;
+	fake_game::g_olSettingsPanelPresent  = true;
+	fake_game::g_onlineSettings.visible  = 1;
+	fake_game::g_onlineSettings.active   = 1;
+	fake_game::g_olSettingsPanel.visible = 1;
+	fake_game::g_olSettingsPanel.active  = 1;
 
-	fake_imgui::ClearFrame();
-	s.Host().Events().onOverlayFrame();
-	CHECK(fake_imgui::WasWindowBegun("##ol_settings_tabs"));
-	CHECK(!fake_imgui::WasWindowBegun("##ol_settings_content"));
+	s.UiFrame(1);
 	CHECK_EQ(int {fake_game::g_optionsTabs.visible}, 0);
+	CHECK_EQ(int {fake_game::g_actionButtonsTable.visible}, 1);
 	CHECK_EQ(int {fake_game::g_onlineOptions.visible}, 1);
 	CHECK_EQ(int {fake_game::g_onlineOptions.active}, 1);
+	CHECK_EQ(int {fake_game::g_olGeneralTab.visible}, 0);
+	CHECK_EQ(int {fake_game::g_olFooterBar.visible}, 0);
 
-	fake_imgui::ClearFrame();
-	fake_imgui::QueueButtonClick("GENERAL", "##ol_settings_tabs");
-	s.Host().Events().onOverlayFrame();
-	CHECK_EQ(fake_imgui::g_clickedCount, 1);
-
-	fake_imgui::ClearFrame();
-	s.Host().Events().onOverlayFrame();
-	CHECK(fake_imgui::WasWindowBegun("##ol_settings_tabs"));
-	CHECK(fake_imgui::WasWindowBegun("##ol_settings_content"));
+	auto toGeneral = NativeMessage("OpenLoaderSettings", "Tab1", nullptr);
+	CHECK(s.Host().Events().onUiMessage(&toGeneral));
+	s.UiFrame(2);
 	CHECK_EQ(int {fake_game::g_optionsTabs.visible}, 0);
+	CHECK_EQ(int {fake_game::g_actionButtonsTable.visible}, 0);
+	CHECK_EQ(int {fake_game::g_actionButtonsTable.active}, 0);
 	CHECK_EQ(int {fake_game::g_onlineOptions.visible}, 0);
 	CHECK_EQ(int {fake_game::g_onlineOptions.active}, 0);
+	CHECK_EQ(int {fake_game::g_olTabActive[1].visible}, 1);
+	CHECK_EQ(int {fake_game::g_olTabActive[0].visible}, 0);
+	CHECK_EQ(int {fake_game::g_olGeneralTab.visible}, 1);
+	CHECK_EQ(int {fake_game::g_olFooterBar.visible}, 1);
+	CHECK_EQ(int {fake_game::g_olAcceptBtn.disabled}, 1);
 
-	fake_imgui::ClearFrame();
-	fake_imgui::QueueButtonClick("GAME CREATION", "##ol_settings_tabs");
-	s.Host().Events().onOverlayFrame();
-	CHECK_EQ(fake_imgui::g_clickedCount, 1);
-
-	fake_imgui::ClearFrame();
-	s.Host().Events().onOverlayFrame();
-	CHECK(fake_imgui::WasWindowBegun("##ol_settings_tabs"));
-	CHECK(!fake_imgui::WasWindowBegun("##ol_settings_content"));
+	auto toGameCreation = NativeMessage("OpenLoaderSettings", "Tab", "0");
+	CHECK(s.Host().Events().onUiMessage(&toGameCreation));
+	s.UiFrame(3);
 	CHECK_EQ(int {fake_game::g_optionsTabs.visible}, 0);
+	CHECK_EQ(int {fake_game::g_actionButtonsTable.visible}, 1);
+	CHECK_EQ(int {fake_game::g_actionButtonsTable.active}, 1);
 	CHECK_EQ(int {fake_game::g_onlineOptions.visible}, 1);
 	CHECK_EQ(int {fake_game::g_onlineOptions.active}, 1);
+	CHECK_EQ(int {fake_game::g_olTabActive[0].visible}, 1);
+	CHECK_EQ(int {fake_game::g_olTabActive[1].visible}, 0);
+	CHECK_EQ(int {fake_game::g_olGeneralTab.visible}, 0);
+	CHECK_EQ(int {fake_game::g_olFooterBar.visible}, 0);
 
-	fake_imgui::ClearFrame();
-	fake_imgui::QueueButtonClick("GENERAL", "##ol_settings_tabs");
-	s.Host().Events().onOverlayFrame();
-	CHECK_EQ(fake_imgui::g_clickedCount, 1);
-
-	fake_imgui::ClearFrame();
-	s.Host().Events().onOverlayFrame();
-	CHECK(fake_imgui::WasWindowBegun("##ol_settings_content"));
+	CHECK(s.Host().Events().onUiMessage(&toGeneral));
+	s.UiFrame(4);
+	CHECK_EQ(int {fake_game::g_olGeneralTab.visible}, 1);
 	CHECK_EQ(int {fake_game::g_onlineOptions.visible}, 0);
 
 	fake_game::g_onlineSettings.visible = 0;
 	fake_game::g_onlineSettings.active  = 0;
-	fake_imgui::ClearFrame();
-	s.Host().Events().onOverlayFrame();
-	CHECK(!fake_imgui::WasWindowBegun("##ol_settings_tabs"));
-	CHECK(!fake_imgui::WasWindowBegun("##ol_settings_content"));
+	s.UiFrame(5);
+	CHECK(fake_game::g_posted.target == "PanelManager");
+	CHECK(fake_game::g_posted.command == "ClosePanel");
+	CHECK(fake_game::g_posted.hasText && fake_game::g_posted.text == core::kSettingsPanelName);
 	CHECK_EQ(int {fake_game::g_onlineOptions.visible}, 1);
 	CHECK_EQ(int {fake_game::g_onlineOptions.active}, 1);
+	CHECK_EQ(int {fake_game::g_actionButtonsTable.visible}, 1);
+	CHECK_EQ(int {fake_game::g_actionButtonsTable.active}, 1);
 	CHECK_EQ(int {fake_game::g_optionsTabs.visible}, 1);
 	CHECK_EQ(int {fake_game::g_optionsTabs.active}, 1);
 }
 
 void SettingsUiF10CharSelectToggle() {
-	Session s("settings_ui_f10_charselect_toggle", SessionOptions {.bindUi = true, .bindImGui = true});
+	Session s("settings_ui_f10_charselect_toggle", SessionOptions {.bindUi = true, .bindImGui = false});
 	s.Attach();
-	fake_game::g_charSelectPresent     = true;
-	fake_game::g_onlineSettingsPresent = true;
+	fake_game::g_charSelectPresent      = true;
+	fake_game::g_onlineSettingsPresent  = true;
+	fake_game::g_olSettingsPanelPresent = true;
 
 	CHECK(s.Host().Events().onKeyEvent(VK_F10, true));
-	fake_imgui::ClearFrame();
-	s.Host().Events().onOverlayFrame();
+	s.UiFrame(1);
 	CHECK_EQ(fake_game::g_posted.count, 1);
 	CHECK(fake_game::g_posted.target == "PanelManager");
 	CHECK(fake_game::g_posted.command == "OpenPanel");
@@ -1218,48 +1364,65 @@ void SettingsUiF10CharSelectToggle() {
 
 	fake_game::g_onlineSettings.visible = 1;
 	fake_game::g_onlineSettings.active  = 1;
-	fake_imgui::ClearFrame();
-	s.Host().Events().onOverlayFrame();
-	CHECK(fake_imgui::WasWindowBegun("##ol_settings_tabs"));
-	CHECK(fake_imgui::WasWindowBegun("##ol_settings_content"));
+	s.UiFrame(2);
+	CHECK_EQ(fake_game::g_posted.count, 2);
+	CHECK(fake_game::g_posted.target == "PanelManager");
+	CHECK(fake_game::g_posted.command == "OpenPanel");
+	CHECK(fake_game::g_posted.hasText && fake_game::g_posted.text == core::kSettingsPanelName);
+
+	fake_game::g_olSettingsPanel.visible = 1;
+	fake_game::g_olSettingsPanel.active  = 1;
+	s.UiFrame(3);
 	CHECK_EQ(int {fake_game::g_optionsTabs.visible}, 0);
 	CHECK_EQ(int {fake_game::g_optionsTabs.active}, 0);
+	CHECK_EQ(int {fake_game::g_actionButtonsTable.visible}, 0);
+	CHECK_EQ(int {fake_game::g_actionButtonsTable.active}, 0);
 	CHECK_EQ(int {fake_game::g_onlineOptions.visible}, 0);
 	CHECK_EQ(int {fake_game::g_onlineOptions.active}, 0);
+	CHECK_EQ(int {fake_game::g_olTabActive[1].visible}, 1);
+	CHECK_EQ(int {fake_game::g_olGeneralTab.visible}, 1);
+	CHECK_EQ(int {fake_game::g_olFooterBar.visible}, 1);
 
 	CHECK(s.Host().Events().onKeyEvent(VK_F10, true));
-	fake_imgui::ClearFrame();
-	s.Host().Events().onOverlayFrame();
-	CHECK_EQ(fake_game::g_posted.count, 2);
+	s.UiFrame(4);
+	CHECK_EQ(fake_game::g_posted.count, 3);
 	CHECK(fake_game::g_posted.target == "PanelManager");
 	CHECK(fake_game::g_posted.command == "ClosePanel");
 	CHECK(fake_game::g_posted.hasText && fake_game::g_posted.text == "OnlineGameSettingsPanel");
 
 	fake_game::g_onlineSettings.visible = 0;
 	fake_game::g_onlineSettings.active  = 0;
-	fake_imgui::ClearFrame();
-	s.Host().Events().onOverlayFrame();
+	s.UiFrame(5);
+	CHECK_EQ(fake_game::g_posted.count, 4);
+	CHECK(fake_game::g_posted.target == "PanelManager");
+	CHECK(fake_game::g_posted.command == "ClosePanel");
+	CHECK(fake_game::g_posted.hasText && fake_game::g_posted.text == core::kSettingsPanelName);
 	CHECK_EQ(int {fake_game::g_optionsTabs.visible}, 1);
+	CHECK_EQ(int {fake_game::g_actionButtonsTable.visible}, 1);
 	CHECK_EQ(int {fake_game::g_onlineOptions.visible}, 1);
+
+	fake_game::g_olSettingsPanel.visible = 0;
+	fake_game::g_olSettingsPanel.active  = 0;
 
 	s.hub.gameCreate(1);
 	CHECK(!s.Host().Events().onKeyEvent(VK_F10, true));
-	fake_imgui::ClearFrame();
-	s.Host().Events().onOverlayFrame();
-	CHECK_EQ(fake_game::g_posted.count, 2);
+	s.UiFrame(6);
+	CHECK_EQ(fake_game::g_posted.count, 4);
 }
 
 void SettingsUiNativeFaultLatch() {
-	Session s("settings_ui_native_fault_latch", SessionOptions {.bindUi = true, .bindImGui = true});
+	Session s("settings_ui_native_fault_latch", SessionOptions {.bindUi = true, .bindImGui = false});
 	s.Attach();
-	fake_game::g_charSelectPresent      = true;
-	fake_game::g_onlineSettingsPresent  = true;
-	fake_game::g_onlineSettings.visible = 1;
-	fake_game::g_onlineSettings.active  = 1;
-	fake_game::g_optionsTabs.vtable     = reinterpret_cast<const uintptr_t*>(uintptr_t {0x1000});
+	fake_game::g_charSelectPresent       = true;
+	fake_game::g_onlineSettingsPresent   = true;
+	fake_game::g_olSettingsPanelPresent  = true;
+	fake_game::g_onlineSettings.visible  = 1;
+	fake_game::g_onlineSettings.active   = 1;
+	fake_game::g_olSettingsPanel.visible = 1;
+	fake_game::g_olSettingsPanel.active  = 1;
+	fake_game::g_optionsTabs.vtable      = reinterpret_cast<const uintptr_t*>(uintptr_t {0x1000});
 
-	fake_imgui::ClearFrame();
-	s.Host().Events().onOverlayFrame();
+	s.UiFrame(1);
 	CHECK_EQ(s.host.Count("native widget access faulted"), size_t {1});
 	CHECK_EQ(fake_game::g_optionsTabs.setVisibleCalls, 0);
 	CHECK_EQ(fake_game::g_optionsTabs.setEnabledCalls, 0);
@@ -1271,13 +1434,11 @@ void SettingsUiNativeFaultLatch() {
 	fake_game::g_onlineSettingsFindChildCalls = 0;
 	fake_game::g_onlineSettings.visible       = 0;
 	fake_game::g_onlineSettings.active        = 0;
-	fake_imgui::ClearFrame();
-	s.Host().Events().onOverlayFrame();
+	s.UiFrame(2);
 
 	fake_game::g_onlineSettings.visible = 1;
 	fake_game::g_onlineSettings.active  = 1;
-	fake_imgui::ClearFrame();
-	s.Host().Events().onOverlayFrame();
+	s.UiFrame(3);
 	CHECK_EQ(s.host.Count("native widget access faulted"), size_t {1});
 	CHECK_EQ(fake_game::g_onlineSettingsFindChildCalls, 0);
 	CHECK_EQ(fake_game::g_optionsTabs.setVisibleCalls, 0);
@@ -1286,8 +1447,9 @@ void SettingsUiNativeFaultLatch() {
 	CHECK_EQ(fake_game::g_onlineOptions.setEnabledCalls, 0);
 	CHECK_EQ(int {fake_game::g_optionsTabs.visible}, 1);
 	CHECK_EQ(int {fake_game::g_optionsTabs.active}, 1);
-	CHECK(!fake_imgui::WasWindowBegun("##ol_settings_tabs"));
-	CHECK(!fake_imgui::WasWindowBegun("##ol_settings_content"));
+
+	auto toGeneral = NativeMessage("OpenLoaderSettings", "Tab", "1");
+	CHECK(!s.Host().Events().onUiMessage(&toGeneral));
 }
 
 }
