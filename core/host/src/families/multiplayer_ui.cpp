@@ -495,7 +495,7 @@ public:
 			events_.Unsubscribe(*this);
 			eventsSubscribed_ = false;
 		}
-		CloseModal();
+		CloseModal(multiplayer_ui::ShouldCancelJoinOnModalClose(multiplayer_ui::ModalCloseReason::Shutdown));
 		RestoreNativeMultiplayerButton();
 		if (virtualResourceRegistered_) {
 			try {
@@ -507,7 +507,7 @@ public:
 	}
 
 	void onShutdown() noexcept override {
-		CloseModal();
+		CloseModal(multiplayer_ui::ShouldCancelJoinOnModalClose(multiplayer_ui::ModalCloseReason::Shutdown));
 		RestoreNativeMultiplayerButton();
 		if (virtualResourceRegistered_) {
 			try {
@@ -521,7 +521,8 @@ public:
 	void onUiFrame(uint64_t) noexcept override {
 		if (!settings_ui::IsCharacterSelectVisible()) {
 			if (modalOpen_.load(std::memory_order_acquire)) {
-				CloseModal();
+				CloseModal(
+					multiplayer_ui::ShouldCancelJoinOnModalClose(multiplayer_ui::ModalCloseReason::LeftCharacterSelect));
 			}
 			wasOnCharSelect_              = false;
 			nativeSync_.lastLabeledButton = nullptr;
@@ -557,7 +558,7 @@ public:
 		}
 
 		if (pendingCloseModal_.exchange(false, std::memory_order_acq_rel)) {
-			CloseModal();
+			CloseModal(multiplayer_ui::ShouldCancelJoinOnModalClose(multiplayer_ui::ModalCloseReason::UserDismiss));
 			return;
 		}
 
@@ -656,7 +657,6 @@ public:
 
 	bool onKeyEvent(uint32_t virtualKey, bool down) noexcept override {
 		if (!settings_ui::IsCharacterSelectVisible()) {
-			pendingCloseModal_.store(modalOpen_.load(std::memory_order_acquire), std::memory_order_release);
 			return false;
 		}
 		if (!modalOpen_.load(std::memory_order_acquire)) {
@@ -838,8 +838,8 @@ private:
 		modalUiDirty_ = true;
 	}
 
-	void CloseModal() noexcept {
-		if (connecting_.load(std::memory_order_acquire)) {
+	void CloseModal(bool cancelIfConnecting = true) noexcept {
+		if (cancelIfConnecting && connecting_.load(std::memory_order_acquire)) {
 			CancelJoinAttempt("Connection cancelled.");
 		}
 		pendingCancelConnect_.store(false, std::memory_order_release);
@@ -879,7 +879,7 @@ private:
 		}
 		if (status == tcpip::kClientSessionConnected) {
 			connecting_.store(false, std::memory_order_release);
-			CloseModal();
+			CloseModal(multiplayer_ui::ShouldCancelJoinOnModalClose(multiplayer_ui::ModalCloseReason::Connected));
 			return;
 		}
 		if (status == tcpip::kClientSessionPending) {
@@ -952,7 +952,7 @@ private:
 		}
 		tcpipLaunchDirty_ = true;
 		statusBanner_.clear();
-		CloseModal();
+		CloseModal(false);
 	}
 
 	void StartJoinGame(const multiplayer_ui::ParsedEndpoint& ep) noexcept {
@@ -990,7 +990,7 @@ private:
 
 	void HandleMultiplayerMessage(std::string_view command, std::string_view arg) noexcept {
 		if (command == "Close") {
-			CloseModal();
+			CloseModal(multiplayer_ui::ShouldCancelJoinOnModalClose(multiplayer_ui::ModalCloseReason::UserDismiss));
 			return;
 		}
 		if (command == "CancelConnect") {
