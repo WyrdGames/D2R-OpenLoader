@@ -152,14 +152,12 @@ constexpr int32_t kSecondaryPosY   = 1865;
 constexpr size_t  kRecentUiRows    = 5u;
 
 struct NativeButtonSyncState {
-	void* lastLabeledButton = nullptr;
-	bool  wasShown          = false;
+	void* lastPanel          = nullptr;
+	void* lastLabeledButton  = nullptr;
+	bool  lastControllerMode = false;
+	bool  hasControllerMode  = false;
+	bool  wasShown           = false;
 };
-
-template <class T>
-void WriteNativeWidgetField(void* object, size_t offset, const T& value) noexcept {
-	std::memcpy(static_cast<uint8_t*>(object) + offset, &value, sizeof(value));
-}
 
 void SyncNativeMultiplayerButtonUnchecked(const NativeUiWidgetBindings& b, NativeButtonSyncState& state,
                                           bool showButton, bool hasChar) noexcept {
@@ -168,6 +166,9 @@ void SyncNativeMultiplayerButtonUnchecked(const NativeUiWidgetBindings& b, Nativ
 	}
 	void* panel = FindPanel(b, "MainMenuPanel");
 	if (panel == nullptr || !IsWidgetVisible(b, panel)) {
+		state.lastPanel         = nullptr;
+		state.lastLabeledButton = nullptr;
+		state.hasControllerMode = false;
 		return;
 	}
 
@@ -184,8 +185,9 @@ void SyncNativeMultiplayerButtonUnchecked(const NativeUiWidgetBindings& b, Nativ
 			if (rect.x != kOfflinePlayPosX || rect.y != kPlayPosY) {
 				rect.x = kOfflinePlayPosX;
 				rect.y = kPlayPosY;
-				WriteNativeWidgetField(playButton, b.rectOffset, rect);
+				detail::WriteNativeWidgetField(playButton, b.rectOffset, rect);
 			}
+			SetNavRightPanelBoundary(b, playButton, true);
 		}
 		if (divider != nullptr) {
 			SetWidgetVisible(b, divider, false);
@@ -196,7 +198,9 @@ void SyncNativeMultiplayerButtonUnchecked(const NativeUiWidgetBindings& b, Nativ
 			SetWidgetEnabled(b, secondary, false);
 		}
 		state.wasShown          = false;
+		state.lastPanel         = nullptr;
 		state.lastLabeledButton = nullptr;
+		state.hasControllerMode = false;
 		return;
 	}
 
@@ -205,8 +209,9 @@ void SyncNativeMultiplayerButtonUnchecked(const NativeUiWidgetBindings& b, Nativ
 		if (rect.x != kOnlinePlayPosX || rect.y != kPlayPosY) {
 			rect.x = kOnlinePlayPosX;
 			rect.y = kPlayPosY;
-			WriteNativeWidgetField(playButton, b.rectOffset, rect);
+			detail::WriteNativeWidgetField(playButton, b.rectOffset, rect);
 		}
+		SetNavRightPanelBoundary(b, playButton, !showButton);
 	}
 
 	if (divider != nullptr) {
@@ -214,7 +219,7 @@ void SyncNativeMultiplayerButtonUnchecked(const NativeUiWidgetBindings& b, Nativ
 		if (rect.x != kDividerPosX || rect.y != kDividerPosY) {
 			rect.x = kDividerPosX;
 			rect.y = kDividerPosY;
-			WriteNativeWidgetField(divider, b.rectOffset, rect);
+			detail::WriteNativeWidgetField(divider, b.rectOffset, rect);
 		}
 		SetWidgetVisible(b, divider, true);
 		SetWidgetEnabled(b, divider, true);
@@ -225,13 +230,18 @@ void SyncNativeMultiplayerButtonUnchecked(const NativeUiWidgetBindings& b, Nativ
 		if (rect.x != kSecondaryPosX || rect.y != kSecondaryPosY) {
 			rect.x = kSecondaryPosX;
 			rect.y = kSecondaryPosY;
-			WriteNativeWidgetField(secondary, b.rectOffset, rect);
+			detail::WriteNativeWidgetField(secondary, b.rectOffset, rect);
 		}
 		SetWidgetVisible(b, secondary, true);
 		SetWidgetEnabled(b, secondary, true);
-		if (secondary != state.lastLabeledButton) {
+		const bool controllerMode = IsControllerInputActive(b);
+		if (!state.wasShown || panel != state.lastPanel || secondary != state.lastLabeledButton
+		    || !state.hasControllerMode || controllerMode != state.lastControllerMode) {
 			SetButtonText(b, secondary, "MULTIPLAYER");
-			state.lastLabeledButton = secondary;
+			state.lastPanel          = panel;
+			state.lastLabeledButton  = secondary;
+			state.lastControllerMode = controllerMode;
+			state.hasControllerMode  = true;
 		}
 		SetButtonEnabled(b, secondary, hasChar);
 	}
@@ -391,7 +401,8 @@ public:
 	[[nodiscard]] bool IsOpen() const noexcept { return modalOpen_.load(std::memory_order_acquire); }
 
 	bool Start() {
-		RegisterHostVirtualResource(kMultiplayerPanelVirtualPath, BuildOpenLoaderMultiplayerPanelJson());
+		RegisterHostVirtualResource(kMultiplayerPanelVirtualPath, BuildOpenLoaderMultiplayerPanelJson(false));
+		RegisterHostVirtualResource(kMultiplayerPanelControllerVirtualPath, BuildOpenLoaderMultiplayerPanelJson(true));
 		virtualResourceRegistered_ = true;
 		if (!events_.Subscribe(*this)) {
 			Stop();
@@ -406,6 +417,21 @@ public:
 			lifecycleSubscribed_ = true;
 		}
 		return true;
+	}
+
+	void UnregisterVirtualResources() noexcept {
+		if (!virtualResourceRegistered_) {
+			return;
+		}
+		try {
+			UnregisterHostVirtualResource(kMultiplayerPanelVirtualPath);
+		} catch (...) {
+		}
+		try {
+			UnregisterHostVirtualResource(kMultiplayerPanelControllerVirtualPath);
+		} catch (...) {
+		}
+		virtualResourceRegistered_ = false;
 	}
 
 	void RestoreNativeMultiplayerButton() noexcept {
@@ -431,25 +457,13 @@ public:
 		}
 		CloseModal(multiplayer_ui::ShouldCancelJoinOnModalClose(multiplayer_ui::ModalCloseReason::Shutdown));
 		RestoreNativeMultiplayerButton();
-		if (virtualResourceRegistered_) {
-			try {
-				UnregisterHostVirtualResource(kMultiplayerPanelVirtualPath);
-			} catch (...) {
-			}
-			virtualResourceRegistered_ = false;
-		}
+		UnregisterVirtualResources();
 	}
 
 	void onShutdown() noexcept override {
 		CloseModal(multiplayer_ui::ShouldCancelJoinOnModalClose(multiplayer_ui::ModalCloseReason::Shutdown));
 		RestoreNativeMultiplayerButton();
-		if (virtualResourceRegistered_) {
-			try {
-				UnregisterHostVirtualResource(kMultiplayerPanelVirtualPath);
-			} catch (...) {
-			}
-			virtualResourceRegistered_ = false;
-		}
+		UnregisterVirtualResources();
 	}
 
 	void onUiFrame(uint64_t) noexcept override {
@@ -458,9 +472,8 @@ public:
 				CloseModal(
 					multiplayer_ui::ShouldCancelJoinOnModalClose(multiplayer_ui::ModalCloseReason::LeftCharacterSelect));
 			}
-			wasOnCharSelect_              = false;
-			nativeSync_.lastLabeledButton = nullptr;
-			nativeSync_.wasShown          = false;
+			wasOnCharSelect_ = false;
+			nativeSync_      = {};
 			pendingOpenModal_.store(false, std::memory_order_relaxed);
 			pendingCloseModal_.store(false, std::memory_order_relaxed);
 			pendingEnterAction_.store(false, std::memory_order_relaxed);
@@ -763,9 +776,13 @@ private:
 		pendingCancelConnect_.store(false, std::memory_order_release);
 		pendingCloseModal_.store(false, std::memory_order_release);
 		pendingEnterAction_.store(false, std::memory_order_release);
-		sawPendingStatus_ = false;
-		focusedField_     = activeTab_ == MultiplayerTab::Host ? FocusField::Port : FocusField::JoinIp;
-		lastSyncedPanel_  = nullptr;
+		sawPendingStatus_       = false;
+		focusedField_           = activeTab_ == MultiplayerTab::Host ? FocusField::Port : FocusField::JoinIp;
+		lastSyncedPanel_        = nullptr;
+		lastSyncedTabIndex_     = -1;
+		pendingFocusSync_       = true;
+		pendingFocusWidgetName_.clear();
+		hiddenPanelFrames_      = 0;
 		ClearPendingKeyEdits();
 
 		if (!messageSender_.Send("PanelManager", "OpenPanel", kMultiplayerPanelName)) {
@@ -790,8 +807,12 @@ private:
 		if (wasOpen) {
 			(void)messageSender_.Send("PanelManager", "ClosePanel", kMultiplayerPanelName);
 		}
-		lastSyncedPanel_ = nullptr;
-		modalUiDirty_    = false;
+		lastSyncedPanel_    = nullptr;
+		lastSyncedTabIndex_ = -1;
+		pendingFocusSync_   = false;
+		pendingFocusWidgetName_.clear();
+		hiddenPanelFrames_  = 0;
+		modalUiDirty_       = false;
 	}
 
 	void CancelJoinAttempt(const char* bannerText) noexcept {
@@ -801,6 +822,8 @@ private:
 		pendingCancelConnect_.store(false, std::memory_order_release);
 		sawPendingStatus_ = false;
 		statusBanner_     = bannerText != nullptr ? bannerText : "Connection cancelled.";
+		pendingFocusSync_ = true;
+		pendingFocusWidgetName_.clear();
 		modalUiDirty_     = true;
 	}
 
@@ -830,8 +853,10 @@ private:
 			if (sawPendingStatus_ || elapsed >= std::chrono::milliseconds(2000)) {
 				connecting_.store(false, std::memory_order_release);
 				tcpip::ResetLaunchStateToSinglePlayer(symbols_);
-				statusBanner_  = "Failed to connect to " + connectingEndpoint_ + ".";
-				modalUiDirty_  = true;
+				statusBanner_     = "Failed to connect to " + connectingEndpoint_ + ".";
+				pendingFocusSync_ = true;
+				pendingFocusWidgetName_.clear();
+				modalUiDirty_     = true;
 			}
 		}
 	}
@@ -924,7 +949,9 @@ private:
 		statusBanner_.clear();
 		connecting_.store(true, std::memory_order_release);
 		ClearPendingKeyEdits();
-		modalUiDirty_ = true;
+		pendingFocusSync_ = true;
+		pendingFocusWidgetName_.clear();
+		modalUiDirty_     = true;
 	}
 
 	void HandleMultiplayerMessage(std::string_view command, std::string_view arg) noexcept {
@@ -939,20 +966,32 @@ private:
 			return;
 		}
 		if (connecting_.load(std::memory_order_acquire)) {
+			if (command == "TabHost" || command == "TabJoin" || command == "Tab") {
+				lastSyncedTabIndex_ = -1;
+				modalUiDirty_       = true;
+			}
 			return;
 		}
 		if (command == "TabHost" || (command == "Tab" && arg == "Host")) {
-			activeTab_    = MultiplayerTab::Host;
-			focusedField_ = FocusField::Port;
-			statusBanner_.clear();
-			ClearPendingKeyEdits();
-			modalUiDirty_ = true;
+			if (activeTab_ != MultiplayerTab::Host) {
+				activeTab_        = MultiplayerTab::Host;
+				focusedField_     = FocusField::Port;
+				statusBanner_.clear();
+				ClearPendingKeyEdits();
+				pendingFocusSync_ = true;
+				pendingFocusWidgetName_.clear();
+				modalUiDirty_     = true;
+			}
 		} else if (command == "TabJoin" || (command == "Tab" && arg == "Join")) {
-			activeTab_    = MultiplayerTab::Join;
-			focusedField_ = FocusField::JoinIp;
-			statusBanner_.clear();
-			ClearPendingKeyEdits();
-			modalUiDirty_ = true;
+			if (activeTab_ != MultiplayerTab::Join) {
+				activeTab_        = MultiplayerTab::Join;
+				focusedField_     = FocusField::JoinIp;
+				statusBanner_.clear();
+				ClearPendingKeyEdits();
+				pendingFocusSync_ = true;
+				pendingFocusWidgetName_.clear();
+				modalUiDirty_     = true;
+			}
 		} else if (command == "DiffDec" || command == "DiffInc" || command == "Diff") {
 			const int delta = (command == "DiffDec" || (command == "Diff" && arg == "-1"))
 			                      ? -1
@@ -968,12 +1007,29 @@ private:
 					}
 				}
 			}
+		} else if (command == "PortDec" || command == "PortInc") {
+			if (multiplayer_ui::ApplyPortStepperCommand(portBuf_, command)) {
+				focusedField_ = FocusField::Port;
+				ClearPendingKeyEdits();
+				modalUiDirty_ = true;
+			}
 		} else if (command == "FocusPort" || (command == "Focus" && arg == "Port")) {
 			focusedField_ = FocusField::Port;
 			modalUiDirty_ = true;
 		} else if (command == "FocusJoinIp" || (command == "Focus" && arg == "JoinIp")) {
 			focusedField_ = FocusField::JoinIp;
 			modalUiDirty_ = true;
+		} else if (command == "PasteJoinIp") {
+			const std::string            clip = ReadTextFromClipboard();
+			std::array<char, 64>         nextBuf {};
+			const std::array<KeyEdit, 1> pasteEdit {{{KeyEdit::Kind::Paste, '\0'}}};
+			if (multiplayer_ui::ApplyKeyEditsToBuffer(nextBuf, pasteEdit, false, multiplayer_ui::kMaxEndpointInputLen,
+			                                          [&]() { return clip; })) {
+				joinBuf_      = nextBuf;
+				focusedField_ = FocusField::JoinIp;
+				ClearPendingKeyEdits();
+				modalUiDirty_ = true;
+			}
 		} else if (command == "CopyLan") {
 			uint16_t          parsedPort  = tcpip::kDefaultPort;
 			const uint16_t    displayPort = multiplayer_ui::ParsePort(portBuf_.data(), parsedPort) ? parsedPort : tcpip::kDefaultPort;
@@ -1009,11 +1065,22 @@ private:
 						if (isSelect) {
 							CopyStringToBuf(joinBuf_, recentIps_[idx]);
 							focusedField_ = FocusField::JoinIp;
+							if (QueryControllerInputActive()) {
+								pendingFocusSync_       = true;
+								pendingFocusWidgetName_ = "MpJoinActionBtn";
+							}
 							modalUiDirty_ = true;
 						} else {
 							const std::string target = recentIps_[idx];
 							if (multiplayer_ui::RemoveRecentIp(recentIps_, target)) {
 								PersistTomlEdit("multiplayer", "recent_ips", multiplayer_ui::SerializeRecentIps(recentIps_));
+								pendingFocusSync_ = true;
+								if (recentIps_.empty()) {
+									pendingFocusWidgetName_.clear();
+								} else {
+									const size_t nextIdx = std::min(idx, recentIps_.size() - 1u);
+									pendingFocusWidgetName_ = "MpRecentBtn" + std::to_string(nextIdx);
+								}
 								modalUiDirty_ = true;
 							}
 						}
@@ -1023,13 +1090,34 @@ private:
 		}
 	}
 
+	[[nodiscard]] bool QueryControllerInputActive() noexcept {
+		if (modalPanelFaulted_ || nativeWidgetFaulted_) {
+			return false;
+		}
+		bool active = false;
+		if (!TryRunSeh(modalPanelFaulted_, [&]() { active = IsControllerInputActive(widgetBindings_); })) {
+			log_.Write(LogLevel::Warn,
+			           "Native OpenLoaderMultiplayerPanel controller input query faulted; disabling panel updates for "
+			           "this session.");
+			return false;
+		}
+		return active;
+	}
+
 	void SyncMultiplayerPanelUnchecked() {
 		const NativeUiWidgetBindings& b     = widgetBindings_;
 		void*                         panel = FindPanel(b, kMultiplayerPanelName);
-		if (panel == nullptr) {
+		if (panel == nullptr || !IsWidgetVisible(b, panel)) {
+			// Guard against native Modal self-dismissal leaving C++ modal state stale.
+			if (lastSyncedPanel_ != nullptr && ++hiddenPanelFrames_ >= 3u) {
+				pendingCloseModal_.store(true, std::memory_order_release);
+			}
 			return;
 		}
-		if (!modalUiDirty_ && panel == lastSyncedPanel_) {
+		hiddenPanelFrames_ = 0;
+
+		const bool panelChanged = (panel != lastSyncedPanel_);
+		if (!modalUiDirty_ && !panelChanged && !pendingFocusSync_) {
 			return;
 		}
 		void* frame = FindChild(b, panel, "Frame");
@@ -1043,16 +1131,16 @@ private:
 		              multiplayer_ui::CharacterClassName(selectedChar_.classId));
 		SetTextBoxText(b, FindChild(b, frame, "CharSummary"), charSummary);
 
-		const bool isConnecting = connecting_.load(std::memory_order_acquire);
-		const bool showHost     = activeTab_ == MultiplayerTab::Host;
+		const bool    isConnecting    = connecting_.load(std::memory_order_acquire);
+		const bool    showHost        = activeTab_ == MultiplayerTab::Host;
+		const int32_t desiredTabIndex = showHost ? 0 : 1;
 
-		if (void* modeTabs = FindChild(b, frame, "ModeTabs"); modeTabs != nullptr) {
-			SetTabPairState(b, modeTabs, "MpTabHost", showHost, "HOST GAME");
-			SetTabPairState(b, modeTabs, "MpTabJoin", !showHost, "JOIN GAME");
-			SetButtonEnabled(b, FindChild(b, modeTabs, "MpTabHostActive"), !isConnecting);
-			SetButtonEnabled(b, FindChild(b, modeTabs, "MpTabHostInactive"), !isConnecting);
-			SetButtonEnabled(b, FindChild(b, modeTabs, "MpTabJoinActive"), !isConnecting);
-			SetButtonEnabled(b, FindChild(b, modeTabs, "MpTabJoinInactive"), !isConnecting);
+		if (void* modeTabs = FindChild(b, frame, "MpModeTabs"); modeTabs != nullptr) {
+			if (panelChanged || desiredTabIndex != lastSyncedTabIndex_) {
+				SelectTabBarIndex(b, modeTabs, desiredTabIndex, false);
+				lastSyncedTabIndex_ = desiredTabIndex;
+			}
+			SetWidgetEnabled(b, modeTabs, !isConnecting);
 		}
 
 		void* hostTab = FindChild(b, frame, "HostTabContent");
@@ -1061,6 +1149,11 @@ private:
 		SetWidgetEnabled(b, hostTab, showHost);
 		SetWidgetVisible(b, joinTab, !showHost);
 		SetWidgetEnabled(b, joinTab, !showHost);
+
+		bool  hostPortValid = false;
+		bool  joinEpValid   = false;
+		void* joinIdle      = nullptr;
+		void* joinConn      = nullptr;
 
 		if (showHost && hostTab != nullptr) {
 			uint32_t unlockedCount = 0;
@@ -1085,6 +1178,7 @@ private:
 
 			uint16_t       parsedPort  = tcpip::kDefaultPort;
 			const bool     portValid   = multiplayer_ui::ParsePort(portBuf_.data(), parsedPort);
+			hostPortValid              = portValid;
 			const uint16_t displayPort = portValid ? parsedPort : tcpip::kDefaultPort;
 			const std::string lanAddress = lanIpv4_ + ":" + std::to_string(displayPort);
 			SetTextBoxText(b, FindChild(b, hostTab, "MpLanAddressText"), lanAddress);
@@ -1098,8 +1192,8 @@ private:
 		}
 
 		if (!showHost && joinTab != nullptr) {
-			void* joinIdle = FindChild(b, joinTab, "JoinIdleContent");
-			void* joinConn = FindChild(b, joinTab, "JoinConnectingContent");
+			joinIdle = FindChild(b, joinTab, "JoinIdleContent");
+			joinConn = FindChild(b, joinTab, "JoinConnectingContent");
 			SetWidgetVisible(b, joinIdle, !isConnecting);
 			SetWidgetEnabled(b, joinIdle, !isConnecting);
 			SetWidgetVisible(b, joinConn, isConnecting);
@@ -1115,6 +1209,7 @@ private:
 				multiplayer_ui::ParsedEndpoint ep {};
 				const bool                     hasInput = joinBuf_[0] != '\0';
 				const bool                     validEp  = hasInput && multiplayer_ui::ParseTcpIpEndpoint(joinBuf_.data(), ep);
+				joinEpValid                             = validEp;
 
 				const char* joinHint = "Default port is 4000 when omitted.";
 				if (hasInput && !validEp) {
@@ -1148,6 +1243,32 @@ private:
 		}
 
 		SetTextBoxText(b, FindChild(b, frame, "MpStatusBanner"), statusBanner_);
+
+		if (panelChanged || pendingFocusSync_) {
+			FocusPanel(b, panel);
+			void* focusTarget = nullptr;
+			if (!pendingFocusWidgetName_.empty()) {
+				void* scope = showHost ? hostTab : (isConnecting ? joinConn : joinIdle);
+				if (scope != nullptr) {
+					focusTarget = FindChild(b, scope, pendingFocusWidgetName_.c_str());
+				}
+			}
+			if (focusTarget == nullptr) {
+				if (showHost && hostTab != nullptr) {
+					focusTarget = FindChild(b, hostTab, hostPortValid ? "MpHostActionBtn" : "MpPortFocusBtn");
+				} else if (isConnecting && joinConn != nullptr) {
+					focusTarget = FindChild(b, joinConn, "MpCancelConnectBtn");
+				} else if (!isConnecting && joinIdle != nullptr) {
+					focusTarget = FindChild(b, joinIdle, joinEpValid ? "MpJoinActionBtn" : "MpJoinIpFocusBtn");
+				}
+			}
+			if (focusTarget != nullptr) {
+				FocusWidget(b, focusTarget);
+			}
+			pendingFocusSync_ = false;
+			pendingFocusWidgetName_.clear();
+		}
+
 		lastSyncedPanel_ = panel;
 		modalUiDirty_    = false;
 	}
@@ -1189,8 +1310,12 @@ private:
 	NativeUiWidgetBindings                widgetBindings_ {};
 	NativeUiMessageFieldOffsets           messageBindings_ {};
 	NativeButtonSyncState                 nativeSync_ {};
-	void*                                 lastSyncedPanel_  = nullptr;
-	bool                                  modalUiDirty_     = false;
+	void*                                 lastSyncedPanel_    = nullptr;
+	int32_t                               lastSyncedTabIndex_ = -1;
+	bool                                  pendingFocusSync_   = false;
+	std::string                           pendingFocusWidgetName_;
+	uint32_t                              hiddenPanelFrames_  = 0;
+	bool                                  modalUiDirty_       = false;
 	bool                                  sawPendingStatus_ = false;
 	bool                                  wasOnCharSelect_  = false;
 	bool                                  tcpipLaunchDirty_ = false;

@@ -27,6 +27,7 @@
 #include <filesystem>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -40,20 +41,20 @@ using ActiveSaveDirFn = const char* (*)();
 
 struct SettingsTabDescriptor {
 	settings_ui::SettingsTab tab;
-	const char*              widgetBase;
 	const char*              label;
-	const char*              dirtyLabel;
 	const char*              contentContainer;
-	bool                     canBeDirty;
+	const char*              firstFocusWidget;
+	const char*              fallbackFocusWidget;
 };
 
 constexpr SettingsTabDescriptor kSettingsTabs[] = {
-	{settings_ui::SettingsTab::GameCreation, "Tab0", "GAME CREATION", nullptr, nullptr, false},
-	{settings_ui::SettingsTab::General, "Tab1", "GENERAL", "GENERAL *", "GeneralTabContent", true},
-	{settings_ui::SettingsTab::Gameplay, "Tab2", "GAMEPLAY", "GAMEPLAY *", "GameplayTabContent", true},
-	{settings_ui::SettingsTab::Extensions, "Tab3", "EXTENSIONS", nullptr, "ExtensionsTabContent", false},
-	{settings_ui::SettingsTab::Backup, "Tab4", "BACKUP", "BACKUP *", "BackupTabContent", true},
-	{settings_ui::SettingsTab::About, "Tab5", "ABOUT", nullptr, "AboutTabContent", false},
+	{settings_ui::SettingsTab::GameCreation, "GAME CREATION", nullptr, nullptr, nullptr},
+	{settings_ui::SettingsTab::General, "GENERAL", "GeneralTabContent", "GenOpenModsBtn", "GenAllowGlobalExt"},
+	{settings_ui::SettingsTab::Gameplay, "GAMEPLAY", "GameplayTabContent", "GpGroundSockets", nullptr},
+	{settings_ui::SettingsTab::Extensions, "EXTENSIONS", "ExtensionsTabContent", "ExtOpenModPluginsBtn",
+	 "ExtOpenGlobalPluginsBtn"},
+	{settings_ui::SettingsTab::Backup, "BACKUP", "BackupTabContent", "BkAutoEnabled", nullptr},
+	{settings_ui::SettingsTab::About, "ABOUT", "AboutTabContent", "AbGitHubBtn", nullptr},
 };
 
 std::wstring ReadEnvWide(const wchar_t* name) {
@@ -163,9 +164,15 @@ public:
 
 	bool Start() {
 		try {
-			RegisterHostVirtualResource(kSettingsPanelVirtualPath, BuildOpenLoaderSettingsPanelJson());
+			RegisterHostVirtualResource(kSettingsPanelVirtualPath, BuildOpenLoaderSettingsPanelJson(false));
+			RegisterHostVirtualResource(kSettingsPanelControllerVirtualPath, BuildOpenLoaderSettingsPanelJson(true));
 			virtualResourceRegistered_ = true;
 		} catch (...) {
+			try {
+				UnregisterHostVirtualResource(kSettingsPanelVirtualPath);
+				UnregisterHostVirtualResource(kSettingsPanelControllerVirtualPath);
+			} catch (...) {
+			}
 			log_.Write(LogLevel::Error, "Settings UI failed to register virtual layout resource.");
 			return false;
 		}
@@ -265,13 +272,15 @@ public:
 			if (actions.restoreNativeOptions || actions.restoreNativeTabs || nativeChildrenHidden_) {
 				RestoreNativeSettingsChildren();
 			}
-			openPanelSent_     = false;
-			olPanelWasVisible_ = false;
+			ResetPanelSyncState();
 			return;
 		}
 
-		const bool olVisible = IsPanelVisible(kSettingsPanelName);
-		if (!olVisible) {
+		void* olPanel = FindVisiblePanel(kSettingsPanelName);
+		if (olPanel == nullptr) {
+			if (olPanelWasVisible_) {
+				ResetPanelSyncState();
+			}
 			if (!openPanelSent_) {
 				if (SendUiMessage("PanelManager", "OpenPanel", kSettingsPanelName)) {
 					openPanelSent_ = true;
@@ -280,9 +289,19 @@ public:
 			return;
 		}
 
-		if (!olPanelWasVisible_) {
+		const bool controllerActive = QueryControllerInputActive();
+		if (controllerActive != lastControllerInputActive_) {
+			lastControllerInputActive_ = controllerActive;
+			if (controllerActive) {
+				focusDirty_ = true;
+			}
+		}
+
+		if (!olPanelWasVisible_ || olPanel != lastSyncedOlPanel_) {
 			olPanelWasVisible_ = true;
+			lastSyncedTabBarIndex_.reset();
 			uiDirty_.store(true, std::memory_order_release);
+			focusDirty_ = true;
 		}
 
 		const bool showNativeGameCreation = panelState_.activeTab == settings_ui::SettingsTab::GameCreation;
@@ -300,11 +319,14 @@ public:
 		if (uiDirty_.exchange(false, std::memory_order_acq_rel)) {
 			SyncOpenLoaderSettingsPanel();
 		}
+
+		if (focusDirty_ || !lastFocusedTab_.has_value() || *lastFocusedTab_ != panelState_.activeTab) {
+			SyncOpenLoaderFocus();
+		}
 	}
 
 	bool onUiMessage(void* nativeMessage) noexcept override {
-		if (nativeWidgetFaulted_.load(std::memory_order_acquire) || !messageFields_.bound
-		    || !messageFields_.hasTextBound || nativeMessage == nullptr) {
+		if (nativeWidgetFaulted_.load(std::memory_order_acquire) || !messageFields_.bound || nativeMessage == nullptr) {
 			return false;
 		}
 		UiMessage msg;
@@ -313,12 +335,32 @@ public:
 			    parsed = ReadNativeUiMessageFields(
 					messageFields_, nativeMessage, msg.target, msg.command, msg.text,
 					[](std::string_view target, std::string_view command) noexcept {
-						return (target == "PanelManager" && command == "OpenPanel") || target == "OpenLoaderSettings";
+						return (target == "PanelManager" && command == "OpenPanel") || target == "OpenLoaderSettings"
+						       || (target == "OptionsPanelMessage"
+						           && (command == "AcceptChanges" || command == "ResetToDefaults"));
 					});
 		    })) {
 			return false;
 		}
 		if (!parsed) {
+			return false;
+		}
+
+		const settings_ui::OptionsPanelAction optionsAction = settings_ui::RouteOptionsPanelMessage(
+			olPanelWasVisible_, panelState_.activeTab, msg.target, msg.command);
+		if (optionsAction != settings_ui::OptionsPanelAction::None) {
+			if (optionsAction == settings_ui::OptionsPanelAction::ApplyChanges) {
+				if (state_.IsAnyDirty()) {
+					ApplyChanges();
+				}
+			} else if (optionsAction == settings_ui::OptionsPanelAction::ResetToDefaults) {
+				ResetCurrentTabToDefaults();
+			}
+			uiDirty_.store(true, std::memory_order_release);
+			return true;
+		}
+
+		if (!messageFields_.hasTextBound) {
 			return false;
 		}
 		constexpr std::string_view kOpenPanelPrefix = "OLSettings:";
@@ -337,7 +379,9 @@ public:
 		}
 		const settings_ui::SettingsTab prevTab = panelState_.activeTab;
 		HandleOpenLoaderSettingsMessage(command, arg);
+		const bool isTabCommand = (command == "Tab" || (command.starts_with("Tab") && command.size() > 3));
 		if (panelState_.activeTab != prevTab) {
+			focusDirty_ = true;
 			try {
 				const size_t idx   = static_cast<size_t>(panelState_.activeTab);
 				const char*  label = idx < std::size(kSettingsTabs) ? kSettingsTabs[idx].label : "unknown";
@@ -345,7 +389,9 @@ public:
 			} catch (...) {
 			}
 		}
-		uiDirty_.store(true, std::memory_order_release);
+		if (!isTabCommand || panelState_.activeTab != prevTab) {
+			uiDirty_.store(true, std::memory_order_release);
+		}
 		return true;
 	}
 
@@ -412,15 +458,44 @@ private:
 		return messageSender_.Send(target, command, text);
 	}
 
-	[[nodiscard]] bool IsPanelVisible(const char* name) noexcept {
-		bool visible = false;
+	void ResetPanelSyncState() noexcept {
+		openPanelSent_             = false;
+		olPanelWasVisible_         = false;
+		lastSyncedOlPanel_         = nullptr;
+		lastSyncedTabBarIndex_.reset();
+		lastFocusedTab_.reset();
+		focusDirty_                = false;
+		lastControllerInputActive_ = false;
+		pendingFocusWidget_        = nullptr;
+	}
+
+	void ResetCurrentTabToDefaults() noexcept {
+		state_.ResetTabToDefaults(panelState_.activeTab);
+		state_.statusBanner.clear();
+		state_.statusIsError = false;
+	}
+
+	[[nodiscard]] void* FindVisiblePanel(const char* name) noexcept {
+		void* visiblePanel = nullptr;
 		if (!RunSeh([&]() {
 			    void* panel = FindPanel(nativeWidgets_, name);
-			    visible     = IsWidgetVisible(nativeWidgets_, panel);
+			    if (panel != nullptr && IsWidgetVisible(nativeWidgets_, panel)) {
+				    visiblePanel = panel;
+			    }
 		    })) {
-			return false;
+			return nullptr;
 		}
-		return visible;
+		return visiblePanel;
+	}
+
+	[[nodiscard]] bool QueryControllerInputActive() noexcept {
+		bool active = false;
+		(void)RunSeh([&]() { active = IsControllerInputActive(nativeWidgets_); });
+		return active;
+	}
+
+	[[nodiscard]] bool IsPanelVisible(const char* name) noexcept {
+		return FindVisiblePanel(name) != nullptr;
 	}
 
 	[[nodiscard]] bool IsPanelVisibleAndActive(const char* name) noexcept {
@@ -497,12 +572,12 @@ private:
 		if (virtualResourceRegistered_) {
 			try {
 				UnregisterHostVirtualResource(kSettingsPanelVirtualPath);
+				UnregisterHostVirtualResource(kSettingsPanelControllerVirtualPath);
 			} catch (...) {
 			}
 			virtualResourceRegistered_ = false;
 		}
-		openPanelSent_     = false;
-		olPanelWasVisible_ = false;
+		ResetPanelSyncState();
 		panelOpenAtomic_.store(false, std::memory_order_release);
 		activeTabAtomic_.store(settings_ui::SettingsTab::GameCreation, std::memory_order_release);
 	}
@@ -685,13 +760,13 @@ private:
 			if (panel == nullptr) {
 				return;
 			}
+			const bool panelRecreated = panel != lastSyncedOlPanel_;
+			lastSyncedOlPanel_        = panel;
 
-			if (void* tabsContainer = FindChild(nativeWidgets_, panel, "OlTabsContainer"); tabsContainer != nullptr) {
-				for (const SettingsTabDescriptor& desc : kSettingsTabs) {
-					const bool dirty =
-						desc.canBeDirty && desc.dirtyLabel != nullptr && state_.HasTabChanges(desc.tab);
-					const char* label = dirty ? desc.dirtyLabel : desc.label;
-					SetTabPairState(nativeWidgets_, tabsContainer, desc.widgetBase, activeTab == desc.tab, label);
+			if (panelRecreated || !lastSyncedTabBarIndex_.has_value() || *lastSyncedTabBarIndex_ != activeTab) {
+				if (void* tabsBar = FindChild(nativeWidgets_, panel, "OlTabsBar"); tabsBar != nullptr) {
+					(void)SelectTabBarIndex(nativeWidgets_, tabsBar, static_cast<int32_t>(activeTab), false);
+					lastSyncedTabBarIndex_ = activeTab;
 				}
 			}
 
@@ -775,6 +850,70 @@ private:
 		}
 	}
 
+	void SyncOpenLoaderFocus() noexcept {
+		const settings_ui::SettingsTab activeTab = panelState_.activeTab;
+		bool                           applied   = false;
+		const bool                     ok        = RunSeh([&]() {
+			if (activeTab == settings_ui::SettingsTab::GameCreation) {
+				void* optionsPanel = FindPanel(nativeWidgets_, "OnlineGameOptionsPanel");
+				if (optionsPanel == nullptr) {
+					if (void* settingsPanel = FindPanel(nativeWidgets_, "OnlineGameSettingsPanel");
+					    settingsPanel != nullptr) {
+						optionsPanel = FindChild(nativeWidgets_, settingsPanel, "OnlineGameOptionsPanel");
+					}
+				}
+				if (optionsPanel != nullptr && IsWidgetVisible(nativeWidgets_, optionsPanel)) {
+					(void)FocusPanel(nativeWidgets_, optionsPanel);
+					applied = true;
+				} else if (nativeWidgets_.panelFocusFn == nullptr) {
+					applied = true;
+				}
+				return;
+			}
+
+			void* olPanel = FindPanel(nativeWidgets_, kSettingsPanelName);
+			if (olPanel == nullptr || !IsWidgetVisible(nativeWidgets_, olPanel)) {
+				return;
+			}
+			(void)FocusPanel(nativeWidgets_, olPanel);
+
+			const size_t idx = static_cast<size_t>(activeTab);
+			if (idx < std::size(kSettingsTabs) && kSettingsTabs[idx].contentContainer != nullptr) {
+				if (void* container = FindChild(nativeWidgets_, olPanel, kSettingsTabs[idx].contentContainer);
+				    container != nullptr) {
+					void* target = nullptr;
+					if (pendingFocusWidget_ != nullptr) {
+						if (void* w = FindChild(nativeWidgets_, container, pendingFocusWidget_);
+						    w != nullptr && IsWidgetVisible(nativeWidgets_, w)) {
+							target = w;
+						}
+					}
+					if (target == nullptr && kSettingsTabs[idx].firstFocusWidget != nullptr) {
+						if (void* w = FindChild(nativeWidgets_, container, kSettingsTabs[idx].firstFocusWidget);
+						    w != nullptr && IsWidgetVisible(nativeWidgets_, w)) {
+							target = w;
+						}
+					}
+					if (target == nullptr && kSettingsTabs[idx].fallbackFocusWidget != nullptr) {
+						if (void* w = FindChild(nativeWidgets_, container, kSettingsTabs[idx].fallbackFocusWidget);
+						    w != nullptr && IsWidgetVisible(nativeWidgets_, w)) {
+							target = w;
+						}
+					}
+					if (target != nullptr) {
+						(void)FocusWidget(nativeWidgets_, target);
+					}
+				}
+			}
+			applied = true;
+		});
+		if (ok && applied) {
+			lastFocusedTab_     = activeTab;
+			focusDirty_         = false;
+			pendingFocusWidget_ = nullptr;
+		}
+	}
+
 	void HandleOpenLoaderSettingsMessage(std::string_view command, std::string_view arg) noexcept {
 		constexpr std::string_view kTabPrefix    = "Tab";
 		constexpr std::string_view kTogglePrefix = "Toggle_";
@@ -855,9 +994,7 @@ private:
 				return;
 			}
 			if (actionKey == "Default") {
-				state_.ResetTabToDefaults(panelState_.activeTab);
-				state_.statusBanner.clear();
-				state_.statusIsError = false;
+				ResetCurrentTabToDefaults();
 				return;
 			}
 			if (actionKey == "Discard") {
@@ -877,6 +1014,10 @@ private:
 			}
 			if (settings_ui::HandleAboutAction(ctx, actionKey)) {
 				return;
+			}
+			if (actionKey == "CancelBackupConfirm") {
+				pendingFocusWidget_ = "BkDeleteBtn";
+				focusDirty_         = true;
 			}
 			std::lock_guard<std::mutex> lock(backupMutex_);
 			(void)settings_ui::HandleBackupAction(state_, backupBrowser_, ResolveActiveSaveDirectory(), InActiveGame(),
@@ -899,10 +1040,16 @@ private:
 	UiMessageSender             messageSender_;
 	std::atomic<bool>           nativeWidgetFaulted_ {false};
 	bool                        loggedUnboundMessageSender_ = false;
-	bool                        openPanelSent_              = false;
-	bool                        olPanelWasVisible_          = false;
-	bool                        nativeChildrenHidden_       = false;
-	std::atomic<bool>           uiDirty_ {true};
+	bool                                    openPanelSent_              = false;
+	bool                                    olPanelWasVisible_          = false;
+	bool                                    nativeChildrenHidden_       = false;
+	void*                                   lastSyncedOlPanel_          = nullptr;
+	std::optional<settings_ui::SettingsTab> lastSyncedTabBarIndex_;
+	std::optional<settings_ui::SettingsTab> lastFocusedTab_;
+	bool                                    focusDirty_                 = false;
+	bool                                    lastControllerInputActive_  = false;
+	const char*                             pendingFocusWidget_         = nullptr;
+	std::atomic<bool>                       uiDirty_ {true};
 	RefreshModFn                refreshModSettings_ = nullptr;
 	ActiveSaveDirFn             activeSaveDirFn_    = nullptr;
 

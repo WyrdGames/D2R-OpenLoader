@@ -96,6 +96,7 @@ struct Mock {
     FLaunch launch;
     int32_t local_player_index = 3;
     std::map<int32_t, void*> players_by_index;
+    int player_by_index_calls = 0;
     std::map<void*, void*> selected;
 
     int orig_calls = 0;
@@ -141,6 +142,7 @@ void* f_panel_selected_tab(void* p) {
 }
 int32_t f_local_player_index() { return M.local_player_index; }
 void* f_player_by_index(int32_t idx) {
+    ++M.player_by_index_calls;
     auto it = M.players_by_index.find(idx);
     return it == M.players_by_index.end() ? nullptr : it->second;
 }
@@ -1161,6 +1163,91 @@ void v286_placeholder_json_has_unit_root_component() {
     CR_CHECK(body.find("\"models\": []") != std::string::npos);
 }
 
+void v287_135_invalid_local_player_index_noop() {
+    for (int32_t bad_idx : {static_cast<int32_t>(~0u), -5, 8}) {
+        setup();
+        Tabs t;
+        FPanel panel = t.make_panel();
+        panel.active_tab_index = 2;
+
+        ItemWorld w;
+        FInv inv2, inv3;
+        inv2.owner = &t.bodies[2];
+        inv3.owner = &t.bodies[3];
+        M.in_state.insert(&t.bodies[2]);
+        M.in_state.insert(&t.bodies[3]);
+
+        M.local_player_index = bad_idx;
+        M.players_by_index[bad_idx] = &t.local_player;
+
+        M.player_by_index_calls = 0;
+        const int select_before_none = M.orig_calls;
+        exp<StepFn>(135)(&panel, true, false);
+        CR_CHECK_EQ(panel.active_tab_index, uint64_t{2});
+        CR_CHECK_EQ(M.player_by_index_calls, 0);
+        CR_CHECK_EQ(M.orig_calls, select_before_none);
+        CR_CHECK(M.selected.empty());
+        w.reset(&w.inv_hero, 4);
+        CR_CHECK(w.translate());
+
+        exp<SelectFn>(138)(&panel, &t.local_player);
+        for (bool wrap : {false, true}) {
+            M.player_by_index_calls = 0;
+            const int select_before = M.orig_calls;
+            exp<StepFn>(135)(&panel, true, wrap);
+            CR_CHECK_EQ(panel.active_tab_index, uint64_t{2});
+            CR_CHECK_EQ(M.player_by_index_calls, 0);
+            CR_CHECK_EQ(M.orig_calls, select_before);
+            w.reset(&inv2, 0);
+            CR_CHECK(!w.translate());
+            w.reset(&inv3, 0);
+            CR_CHECK(w.translate());
+        }
+    }
+}
+
+void v288_135_null_local_player_noop() {
+    for (bool wrap : {false, true}) {
+        setup();
+        Tabs t;
+        FPanel panel = t.make_panel();
+        panel.active_tab_index = 2;
+
+        ItemWorld w;
+        FInv inv2, inv3;
+        inv2.owner = &t.bodies[2];
+        inv3.owner = &t.bodies[3];
+        M.in_state.insert(&t.bodies[2]);
+        M.in_state.insert(&t.bodies[3]);
+
+        M.local_player_index = 0;
+        M.players_by_index.clear();
+        M.players_by_index[0] = nullptr;
+
+        M.player_by_index_calls = 0;
+        const int select_before_none = M.orig_calls;
+        exp<StepFn>(135)(&panel, true, wrap);
+        CR_CHECK_EQ(panel.active_tab_index, uint64_t{2});
+        CR_CHECK_EQ(M.player_by_index_calls, 1);
+        CR_CHECK_EQ(M.orig_calls, select_before_none);
+        CR_CHECK(M.selected.empty());
+        w.reset(&w.inv_hero, 4);
+        CR_CHECK(w.translate());
+
+        exp<SelectFn>(138)(&panel, &t.local_player);
+        M.player_by_index_calls = 0;
+        const int select_before = M.orig_calls;
+        exp<StepFn>(135)(&panel, true, wrap);
+        CR_CHECK_EQ(panel.active_tab_index, uint64_t{2});
+        CR_CHECK_EQ(M.player_by_index_calls, 1);
+        CR_CHECK_EQ(M.orig_calls, select_before);
+        w.reset(&inv2, 0);
+        CR_CHECK(!w.translate());
+        w.reset(&inv3, 0);
+        CR_CHECK(w.translate());
+    }
+}
+
 } // namespace
 
 int main() {
@@ -1224,6 +1311,8 @@ int main() {
     v279_139_argument_widths();
     v280_140_argument_widths();
     v286_placeholder_json_has_unit_root_component();
+    v287_135_invalid_local_player_index_noop();
+    v288_135_null_local_player_noop();
     delete g_exports;
     std::printf("stash: %d checks, %d failed\n", cr_test::g_tests_run, cr_test::g_tests_failed);
     return cr_test::g_tests_failed == 0 ? 0 : 1;

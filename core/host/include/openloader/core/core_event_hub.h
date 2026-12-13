@@ -275,6 +275,28 @@ public:
 		return handled;
 	}
 
+	bool onPanelVisitControllerRoutes(bool clearDirty, ol_panel_controller_route_visitor_fn visitor, void* visitorUserData) noexcept override {
+		std::shared_lock lock(mutex_);
+		bool handled = false;
+		for (internal::GameEventSink* sink : sinks_) {
+			if (sink->onPanelVisitControllerRoutes(clearDirty, visitor, visitorUserData)) {
+				handled = true;
+			}
+		}
+		return handled;
+	}
+
+	bool onPanelSetControllerRouteActive(bool active) noexcept override {
+		std::shared_lock lock(mutex_);
+		bool handled = false;
+		for (internal::GameEventSink* sink : sinks_) {
+			if (sink->onPanelSetControllerRouteActive(active)) {
+				handled = true;
+			}
+		}
+		return handled;
+	}
+
 	uint32_t onKeybindEnumActions(ol_keybind_action_visitor_fn visitor, void* visitorUserData) noexcept override {
 		std::shared_lock lock(mutex_);
 		uint32_t total = 0u;

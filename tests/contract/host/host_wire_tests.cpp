@@ -144,6 +144,151 @@ void test_event_hub_fan_out() {
     hub.Unsubscribe(second);
     CHECK(!hub.onUiMessage(&message));
     CHECK((seen == std::vector<std::string>{"a message", "c message"}));
+
+    struct RouteSink final : GameEventSink {
+        RouteSink(std::string tag, std::vector<std::string>& log, bool handles, const char* panel, const char* label)
+            : tag_(std::move(tag)), log_(log), handles_(handles), panel_(panel), label_(label) {}
+
+        bool onPanelVisitControllerRoutes(bool clearDirty, ol_panel_controller_route_visitor_fn visitor,
+                                          void* visitorUserData) noexcept override {
+            log_.push_back(tag_ + " visit " + (clearDirty ? "clear" : "peek") +
+                           (visitor != nullptr ? " fn" : " null"));
+            if (!handles_) {
+                return false;
+            }
+            if (visitor != nullptr) {
+                ol_panel_controller_route route{};
+                route.structSize = sizeof(route);
+                route.placement  = 1u;
+                route.flags      = 1u;
+                route.panelName  = panel_;
+                route.labelKey   = label_;
+                route.dirty      = dirty_ ? 1u : 0u;
+                route.applied    = applied_ ? 1u : 0u;
+                route.active     = active_ ? 1u : 0u;
+                visitor(&route, visitorUserData);
+            }
+            if (clearDirty) {
+                dirty_ = false;
+            }
+            return true;
+        }
+
+        bool onPanelSetControllerRouteActive(bool active) noexcept override {
+            log_.push_back(tag_ + " active " + (active ? "1" : "0"));
+            if (!handles_) {
+                return false;
+            }
+            active_ = active;
+            return true;
+        }
+
+        std::string               tag_;
+        std::vector<std::string>& log_;
+        bool                      handles_ = false;
+        const char*               panel_   = nullptr;
+        const char*               label_   = nullptr;
+        bool                      dirty_   = true;
+        bool                      applied_ = true;
+        bool                      active_  = false;
+    };
+
+    struct RouteCapture {
+        struct Entry {
+            uint32_t    structSize = 0;
+            uint32_t    placement  = 0;
+            uint32_t    flags      = 0;
+            std::string panelName;
+            std::string labelKey;
+            uint8_t     dirty   = 0;
+            uint8_t     applied = 0;
+            uint8_t     active  = 0;
+        };
+        std::vector<Entry> entries;
+    };
+
+    auto routeVisitor = [](const ol_panel_controller_route* route, void* userData) {
+        auto* cap = static_cast<RouteCapture*>(userData);
+        cap->entries.push_back({
+            route->structSize,
+            route->placement,
+            route->flags,
+            route->panelName != nullptr ? route->panelName : "",
+            route->labelKey != nullptr ? route->labelKey : "",
+            route->dirty,
+            route->applied,
+            route->active,
+        });
+    };
+
+    CoreEventHub             routeHub;
+    RouteCapture             capture;
+    std::vector<std::string> routeLog;
+    CHECK(!routeHub.onPanelVisitControllerRoutes(false, routeVisitor, &capture));
+    CHECK(!routeHub.onPanelVisitControllerRoutes(true, routeVisitor, &capture));
+    CHECK(!routeHub.onPanelVisitControllerRoutes(true, nullptr, nullptr));
+    CHECK(!routeHub.onPanelSetControllerRouteActive(false));
+    CHECK(!routeHub.onPanelSetControllerRouteActive(true));
+    CHECK(capture.entries.empty());
+
+    RouteSink ignored("r0", routeLog, false, "ignored/panel", "@ignored");
+    RouteSink primary("r1", routeLog, true, "p1/panel", "@p1:tab");
+    RouteSink secondary("r2", routeLog, true, "p2/panel", "@p2:tab");
+    CHECK(routeHub.Subscribe(ignored));
+    CHECK(!routeHub.onPanelVisitControllerRoutes(false, routeVisitor, &capture));
+    CHECK(!routeHub.onPanelVisitControllerRoutes(true, nullptr, nullptr));
+    CHECK(!routeHub.onPanelSetControllerRouteActive(true));
+    CHECK(capture.entries.empty());
+    CHECK((routeLog == std::vector<std::string>{"r0 visit peek fn", "r0 visit clear null", "r0 active 1"}));
+
+    CHECK(routeHub.Subscribe(primary) && routeHub.Subscribe(secondary));
+    routeLog.clear();
+    capture.entries.clear();
+    CHECK(routeHub.onPanelVisitControllerRoutes(false, routeVisitor, &capture));
+    CHECK((routeLog == std::vector<std::string>{"r0 visit peek fn", "r1 visit peek fn", "r2 visit peek fn"}));
+    CHECK(capture.entries.size() == 2u);
+    CHECK(capture.entries[0].structSize == sizeof(ol_panel_controller_route) &&
+          capture.entries[0].placement == 1u && capture.entries[0].flags == 1u &&
+          capture.entries[0].panelName == "p1/panel" && capture.entries[0].labelKey == "@p1:tab" &&
+          capture.entries[0].dirty == 1u && capture.entries[0].applied == 1u && capture.entries[0].active == 0u);
+    CHECK(capture.entries[1].panelName == "p2/panel" && capture.entries[1].labelKey == "@p2:tab" &&
+          capture.entries[1].dirty == 1u && capture.entries[1].active == 0u);
+    CHECK(primary.dirty_ && secondary.dirty_);
+
+    routeLog.clear();
+    CHECK(routeHub.onPanelSetControllerRouteActive(true));
+    CHECK((routeLog == std::vector<std::string>{"r0 active 1", "r1 active 1", "r2 active 1"}));
+    CHECK(primary.active_ && secondary.active_);
+
+    routeLog.clear();
+    capture.entries.clear();
+    CHECK(routeHub.onPanelVisitControllerRoutes(true, routeVisitor, &capture));
+    CHECK((routeLog == std::vector<std::string>{"r0 visit clear fn", "r1 visit clear fn", "r2 visit clear fn"}));
+    CHECK(capture.entries.size() == 2u);
+    CHECK(capture.entries[0].dirty == 1u && capture.entries[0].active == 1u);
+    CHECK(capture.entries[1].dirty == 1u && capture.entries[1].active == 1u);
+    CHECK(!primary.dirty_ && !secondary.dirty_);
+
+    primary.dirty_   = true;
+    secondary.dirty_ = true;
+    routeLog.clear();
+    capture.entries.clear();
+    CHECK(routeHub.onPanelVisitControllerRoutes(true, nullptr, nullptr));
+    CHECK((routeLog == std::vector<std::string>{"r0 visit clear null", "r1 visit clear null", "r2 visit clear null"}));
+    CHECK(capture.entries.empty());
+    CHECK(!primary.dirty_ && !secondary.dirty_);
+
+    routeLog.clear();
+    CHECK(routeHub.onPanelSetControllerRouteActive(false));
+    CHECK((routeLog == std::vector<std::string>{"r0 active 0", "r1 active 0", "r2 active 0"}));
+    CHECK(!primary.active_ && !secondary.active_);
+
+    routeHub.Unsubscribe(primary);
+    routeHub.Unsubscribe(secondary);
+    routeLog.clear();
+    CHECK(!routeHub.onPanelVisitControllerRoutes(false, routeVisitor, &capture));
+    CHECK(!routeHub.onPanelSetControllerRouteActive(true));
+    CHECK((routeLog == std::vector<std::string>{"r0 visit peek fn", "r0 active 1"}));
 }
 
 struct FakeNativeUiMessage {

@@ -173,6 +173,8 @@ public:
     virtual const char* onKeybindKeyText(int32_t /*actionId*/, int32_t /*slot*/) noexcept { return nullptr; }
     virtual bool onKeybindIsBound(int32_t /*actionId*/, int32_t /*slot*/) noexcept { return false; }
     virtual void onKeybindPanelEvent(uint32_t /*eventKind*/, uint32_t /*arg*/) noexcept {}
+    virtual bool onPanelVisitControllerRoutes(bool /*clearDirty*/, ol_panel_controller_route_visitor_fn /*visitor*/, void* /*visitorUserData*/) noexcept { return false; }
+    virtual bool onPanelSetControllerRouteActive(bool /*active*/) noexcept { return false; }
 };
 
 template <class T>

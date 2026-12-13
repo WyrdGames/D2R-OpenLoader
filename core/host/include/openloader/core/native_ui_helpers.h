@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
@@ -35,31 +36,43 @@ struct NativeUiRect {
 };
 
 struct NativeUiWidgetBindings {
-	using FindPanelFn      = void* (*)(void* root, const char* name);
-	using FindChildFn      = void* (*)(void* widget, const char* name);
-	using SetFlagFn        = void (*)(void* widget, bool value);
-	using TextBoxSetTextFn = void (*)(void* textBox, const NativeUiStringView* text);
-	using ButtonStateFn    = void (*)(void* button);
+	using FindPanelFn            = void* (*)(void* root, const char* name);
+	using FindChildFn            = void* (*)(void* widget, const char* name);
+	using SetFlagFn              = void (*)(void* widget, bool value);
+	using TextBoxSetTextFn       = void (*)(void* textBox, const NativeUiStringView* text);
+	using ButtonStateFn          = void (*)(void* button);
+	using PanelFocusFn           = void(OL_CALL*)(void* panel);
+	using FocusableWidgetFocusFn = bool(OL_CALL*)(void* widget);
+	using TabBarSelectTabFn      = void(OL_CALL*)(void* tabBar, int32_t tabIndex, bool playSound);
 
-	void**           rootUi         = nullptr;
-	FindPanelFn      findPanel      = nullptr;
-	FindChildFn      findChild      = nullptr;
-	TextBoxSetTextFn setText        = nullptr;
-	ButtonStateFn    enableButton   = nullptr;
-	ButtonStateFn    disableButton  = nullptr;
-	size_t           visibleOffset  = 0;
-	size_t           activeOffset   = 0;
-	size_t           rectOffset     = 0;
-	size_t           textBoxOffset  = 0;
-	size_t           disabledOffset = 0;
-	size_t           setVisibleSlot = 0;
-	size_t           setEnabledSlot = 0;
-	bool             hasVisible     = false;
-	bool             hasActive      = false;
-	bool             hasRect        = false;
-	bool             hasTextBox     = false;
-	bool             hasDisabled    = false;
-	bool             widgetsBound   = false;
+	void**                 rootUi                         = nullptr;
+	FindPanelFn            findPanel                      = nullptr;
+	FindChildFn            findChild                      = nullptr;
+	TextBoxSetTextFn       setText                        = nullptr;
+	ButtonStateFn          enableButton                   = nullptr;
+	ButtonStateFn          disableButton                  = nullptr;
+	PanelFocusFn           panelFocusFn                   = nullptr;
+	FocusableWidgetFocusFn widgetFocusFn                  = nullptr;
+	TabBarSelectTabFn      tabBarSelectTabFn              = nullptr;
+	size_t                 visibleOffset                  = 0;
+	size_t                 activeOffset                   = 0;
+	size_t                 rectOffset                     = 0;
+	size_t                 textBoxOffset                  = 0;
+	size_t                 disabledOffset                 = 0;
+	size_t                 setVisibleSlot                 = 0;
+	size_t                 setEnabledSlot                 = 0;
+	uint32_t               rootUiInputSourceOffset        = 0;
+	uint32_t               inputSourceController          = 0;
+	uint32_t               navRightPanelBoundaryOffset    = 0;
+	bool                   hasVisible                     = false;
+	bool                   hasActive                      = false;
+	bool                   hasRect                        = false;
+	bool                   hasTextBox                     = false;
+	bool                   hasDisabled                    = false;
+	bool                   hasRootUiInputSourceOffset     = false;
+	bool                   hasInputSourceController       = false;
+	bool                   hasNavRightPanelBoundaryOffset = false;
+	bool                   widgetsBound                   = false;
 };
 
 struct NativeUiMessageFieldOffsets {
@@ -79,6 +92,11 @@ template <class T>
 	T value {};
 	std::memcpy(&value, static_cast<const uint8_t*>(object) + offset, sizeof(value));
 	return value;
+}
+
+template <class T>
+inline void WriteNativeWidgetField(void* object, size_t offset, T value) noexcept {
+	std::memcpy(static_cast<uint8_t*>(object) + offset, &value, sizeof(value));
 }
 
 inline bool CallNativeVirtualSetter(void* widget, size_t slotOffset, bool value) noexcept {
@@ -130,12 +148,15 @@ inline bool InvokeSehTrampoline(void (*fn)(void*) noexcept, void* ctx) noexcept 
 
 [[nodiscard]] inline NativeUiWidgetBindings ResolveNativeUiWidgetBindings(const GameSymbols& symbols) noexcept {
 	NativeUiWidgetBindings b {};
-	b.rootUi        = static_cast<void**>(symbols.Var("game.var.root_ui"));
-	b.findPanel     = symbols.Fn<NativeUiWidgetBindings::FindPanelFn>("game.fn.ui_find_panel");
-	b.findChild     = symbols.Fn<NativeUiWidgetBindings::FindChildFn>("game.fn.widget_find_child");
-	b.setText       = symbols.Fn<NativeUiWidgetBindings::TextBoxSetTextFn>("game.fn.textbox_set_text");
-	b.enableButton  = symbols.Fn<NativeUiWidgetBindings::ButtonStateFn>("game.fn.button_widget_enable");
-	b.disableButton = symbols.Fn<NativeUiWidgetBindings::ButtonStateFn>("game.fn.button_widget_disable");
+	b.rootUi            = static_cast<void**>(symbols.Var("game.var.root_ui"));
+	b.findPanel         = symbols.Fn<NativeUiWidgetBindings::FindPanelFn>("game.fn.ui_find_panel");
+	b.findChild         = symbols.Fn<NativeUiWidgetBindings::FindChildFn>("game.fn.widget_find_child");
+	b.setText           = symbols.Fn<NativeUiWidgetBindings::TextBoxSetTextFn>("game.fn.textbox_set_text");
+	b.enableButton      = symbols.Fn<NativeUiWidgetBindings::ButtonStateFn>("game.fn.button_widget_enable");
+	b.disableButton     = symbols.Fn<NativeUiWidgetBindings::ButtonStateFn>("game.fn.button_widget_disable");
+	b.panelFocusFn      = symbols.Fn<NativeUiWidgetBindings::PanelFocusFn>("game.fn.panel_focus");
+	b.widgetFocusFn     = symbols.Fn<NativeUiWidgetBindings::FocusableWidgetFocusFn>("game.fn.focusable_widget_focus");
+	b.tabBarSelectTabFn = symbols.Fn<NativeUiWidgetBindings::TabBarSelectTabFn>("game.fn.tab_bar_select_tab");
 
 	if (const auto off = symbols.Field("game.field.widget.visible")) {
 		b.hasVisible    = true;
@@ -164,6 +185,21 @@ inline bool InvokeSehTrampoline(void (*fn)(void*) noexcept, void* ctx) noexcept 
 	if (const auto slot = symbols.Const("game.const.widget_vtable_set_enabled");
 	    slot && *slot > 0 && *slot <= kNativeUiMaxVtableOffset) {
 		b.setEnabledSlot = static_cast<size_t>(*slot);
+	}
+	if (const auto off = symbols.Field("game.field.root_ui.input_source");
+	    off && *off <= (std::numeric_limits<uint32_t>::max)()) {
+		b.hasRootUiInputSourceOffset = true;
+		b.rootUiInputSourceOffset    = static_cast<uint32_t>(*off);
+	}
+	if (const auto val = symbols.Const("game.const.input_source_controller");
+	    val && *val <= (std::numeric_limits<uint32_t>::max)()) {
+		b.hasInputSourceController = true;
+		b.inputSourceController    = static_cast<uint32_t>(*val);
+	}
+	if (const auto off = symbols.Field("game.field.focusable_widget.nav_right_panel_boundary");
+	    off && *off <= (std::numeric_limits<uint32_t>::max)()) {
+		b.hasNavRightPanelBoundaryOffset = true;
+		b.navRightPanelBoundaryOffset    = static_cast<uint32_t>(*off);
 	}
 
 	b.widgetsBound = b.rootUi != nullptr && b.findPanel != nullptr && b.findChild != nullptr && b.setText != nullptr
@@ -256,6 +292,50 @@ inline bool SetButtonText(const NativeUiWidgetBindings& b, void* button, std::st
 	return SetTextBoxText(b, textBox, text);
 }
 
+inline bool FocusPanel(const NativeUiWidgetBindings& b, void* panel) noexcept {
+	if (panel == nullptr || b.panelFocusFn == nullptr) {
+		return false;
+	}
+	b.panelFocusFn(panel);
+	return true;
+}
+
+inline bool FocusWidget(const NativeUiWidgetBindings& b, void* widget) noexcept {
+	if (widget == nullptr || b.widgetFocusFn == nullptr) {
+		return false;
+	}
+	return b.widgetFocusFn(widget);
+}
+
+inline bool SelectTabBarIndex(const NativeUiWidgetBindings& b, void* tabBar, int32_t tabIndex,
+                              bool playSound = false) noexcept {
+	if (tabBar == nullptr || b.tabBarSelectTabFn == nullptr) {
+		return false;
+	}
+	b.tabBarSelectTabFn(tabBar, tabIndex, playSound);
+	return true;
+}
+
+[[nodiscard]] inline bool IsControllerInputActive(const NativeUiWidgetBindings& b) noexcept {
+	if (b.rootUi == nullptr || !b.hasRootUiInputSourceOffset || !b.hasInputSourceController) {
+		return false;
+	}
+	void* root = *b.rootUi;
+	if (root == nullptr) {
+		return false;
+	}
+	return detail::ReadNativeWidgetField<uint32_t>(root, b.rootUiInputSourceOffset) == b.inputSourceController;
+}
+
+inline bool SetNavRightPanelBoundary(const NativeUiWidgetBindings& b, void* widget, bool isBoundary) noexcept {
+	if (widget == nullptr || !b.hasNavRightPanelBoundaryOffset) {
+		return false;
+	}
+	detail::WriteNativeWidgetField<uint8_t>(widget, b.navRightPanelBoundaryOffset,
+	                                        isBoundary ? uint8_t {1} : uint8_t {0});
+	return true;
+}
+
 inline bool SetCheckboxPairState(const NativeUiWidgetBindings& b, void* container, const char* baseName, bool checked,
                                  bool enabled) noexcept {
 	if (container == nullptr || baseName == nullptr) {
@@ -266,6 +346,27 @@ inline bool SetCheckboxPairState(const NativeUiWidgetBindings& b, void* containe
 	if (!detail::FormatChildName(checkedName, sizeof(checkedName), baseName, "Checked")
 	    || !detail::FormatChildName(uncheckedName, sizeof(uncheckedName), baseName, "Unchecked")) {
 		return false;
+	}
+	if (void* checkboxBtn = FindChild(b, container, baseName); checkboxBtn != nullptr) {
+		SetWidgetVisible(b, checkboxBtn, true);
+		// Keep widget active so controller focus does not dead-end on disabled rows.
+		SetWidgetEnabled(b, checkboxBtn, true);
+		SetButtonEnabled(b, checkboxBtn, enabled);
+		void* checkedWidget = FindChild(b, checkboxBtn, checkedName);
+		if (checkedWidget == nullptr) {
+			checkedWidget = FindChild(b, container, checkedName);
+		}
+		void* uncheckedWidget = FindChild(b, checkboxBtn, uncheckedName);
+		if (uncheckedWidget == nullptr) {
+			uncheckedWidget = FindChild(b, container, uncheckedName);
+		}
+		if (checkedWidget != nullptr) {
+			SetWidgetVisible(b, checkedWidget, checked && enabled);
+		}
+		if (uncheckedWidget != nullptr) {
+			SetWidgetVisible(b, uncheckedWidget, !checked && enabled);
+		}
+		return true;
 	}
 	void* checkedWidget   = FindChild(b, container, checkedName);
 	void* uncheckedWidget = FindChild(b, container, uncheckedName);

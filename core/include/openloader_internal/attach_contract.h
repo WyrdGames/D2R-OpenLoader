@@ -189,6 +189,8 @@ inline void writeCallbacks(ol_core_callbacks& out, const ol_core_callbacks& core
     OL_WRITE_FIELD(onKeybindKeyText, core.onKeybindKeyText)
     OL_WRITE_FIELD(onKeybindIsBound, core.onKeybindIsBound)
     OL_WRITE_FIELD(onKeybindPanelEvent, core.onKeybindPanelEvent)
+    OL_WRITE_FIELD(onPanelVisitControllerRoutes, core.onPanelVisitControllerRoutes)
+    OL_WRITE_FIELD(onPanelSetControllerRouteActive, core.onPanelSetControllerRouteActive)
 #undef OL_WRITE_FIELD
     out.structSize = end;
 }
@@ -248,6 +250,8 @@ inline void clearCallbacks(ol_core_callbacks* out) noexcept {
     OL_CLEAR_FIELD(onKeybindKeyText)
     OL_CLEAR_FIELD(onKeybindIsBound)
     OL_CLEAR_FIELD(onKeybindPanelEvent)
+    OL_CLEAR_FIELD(onPanelVisitControllerRoutes)
+    OL_CLEAR_FIELD(onPanelSetControllerRouteActive)
 #undef OL_CLEAR_FIELD
 }
 

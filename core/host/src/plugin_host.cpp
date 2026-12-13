@@ -104,6 +104,10 @@ public:
 					wire.reserved   = 0;
 					wire.text       = entry.text.c_str();
 					wire.anchor     = TooltipAnchorName(entry.anchor);
+					wire.region     = static_cast<uint32_t>(entry.region);
+					wire.anchorId   = static_cast<uint32_t>(entry.anchor);
+					wire.fallback   = static_cast<uint32_t>(entry.fallback);
+					wire.slot       = entry.slot;
 					visitor(&wire, userData);
 				}
 			}

@@ -507,9 +507,13 @@ void StepSharedStashTab(void* panel, bool direction, bool wrap) {
         }
         if (next == cur) return;
 
+        const int32_t local_idx = g_b.client_local_player_index();
+        if (local_idx < 0 || local_idx >= 8) return;
+        void* local_player = g_b.client_player_by_index(local_idx);
+        if (!local_player) return;
+
         wr<uint64_t>(panel, idx_field, next);
         update_shown_from_panel(kName, panel);
-        void* local_player = g_b.client_player_by_index(g_b.client_local_player_index());
         g_b.select_stash_panel_unit(panel, local_player);
     } catch (...) {}
 }

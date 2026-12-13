@@ -66,6 +66,8 @@ int32_t ol_cr_set_plugin_string_sources(const struct ol_plugin_string_source *so
 
 const char *ol_cr_string_lookup_by_key(const char *ns, const char *key, bool platform);
 void ol_cr_sync_display_item_levels(void);
+void ol_cr_items_tick_controller_legend(void);
+void ol_cr_noname_set_overlay_tick(void (*tick)(void));
 
 #ifdef __cplusplus
 }

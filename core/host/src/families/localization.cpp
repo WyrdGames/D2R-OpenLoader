@@ -2,6 +2,7 @@
 #include <openloader/core/host_session.h>
 #include <openloader/core/log.h>
 #include <openloader/core/service_family.h>
+#include <openloader/gamedata/gamedata.h>
 #include <openloader/runtime/runtime_services.h>
 
 #include <openloader_internal/plugin_strings.h>
@@ -41,8 +42,8 @@ struct CompatStrings {
 // Compat applies the controller key suffix itself, so UseControllerStrings stays false.
 class CompatStringHooks final : public runtime::GameHooks {
 public:
-	CompatStringHooks(const CompatStrings& compat, runtime::ResourceServiceProvider& resources, LogSink& log) noexcept
-		: compat_(compat), resources_(resources), log_(log) {}
+	CompatStringHooks(Core& core, const CompatStrings& compat, runtime::ResourceServiceProvider& resources, LogSink& log) noexcept
+		: core_(core), compat_(compat), resources_(resources), log_(log) {}
 
 	const char* StringById(uint32_t id) noexcept override { return Found(compat_.byId(id)); }
 
@@ -60,6 +61,34 @@ public:
 	void RefreshStringsAfterRemoval() noexcept override {
 		if (!PushPluginStrings()) {
 			log_.Write(LogLevel::Error, "The string store rejected the plugin strings left after a removal.");
+		}
+	}
+
+	D2RL::ItemHandle ItemHandleFor(const OwnerKey& owner, const void* item) noexcept override {
+		if (item == nullptr) {
+			return D2RL::InvalidItemHandle;
+		}
+		try {
+			gamedata::GameDataServices* gs = gamedata::GameDataServices::For(core_);
+			if (gs == nullptr) {
+				return D2RL::InvalidItemHandle;
+			}
+			const gamedata::GameData game = gs->Game();
+			if (game.units == nullptr) {
+				return D2RL::InvalidItemHandle;
+			}
+			gamedata::ItemIdentity id {};
+			if (!game.units->ReadItemIdentity(const_cast<void*>(item), id)) {
+				return D2RL::InvalidItemHandle;
+			}
+			if (id.ownerUnitId == 0) {
+				if (void* lp = game.units->LocalPlayer(); lp != nullptr) {
+					id.ownerUnitId = game.units->PlayerUnitId(lp);
+				}
+			}
+			return gs->Handles().AcquireItem(owner, id.unitId, id.seed0, id.seed1, id.ownerUnitId);
+		} catch (...) {
+			return D2RL::InvalidItemHandle;
 		}
 	}
 
@@ -95,6 +124,7 @@ private:
 		}
 	}
 
+	Core&                             core_;
 	CompatStrings                     compat_;
 	runtime::ResourceServiceProvider& resources_;
 	LogSink&                          log_;
@@ -104,7 +134,7 @@ private:
 class LocalizationFamily final : public ServiceFamily {
 public:
 	LocalizationFamily(ServiceFamilyContext& context, runtime::RuntimeServices& services, const CompatStrings& compat)
-		: tables_(context.tables), services_(services), hooks_(compat, services.resource, context.log) {}
+		: tables_(context.tables), services_(services), hooks_(context.core, compat, services.resource, context.log) {}
 
 	~LocalizationFamily() override {
 		tables_.Disable(D2RL::ServiceId::Localization);

@@ -7,11 +7,17 @@
 
 #include <openloader/core/core.h>
 #include <openloader/core/game_symbols.h>
+#include <openloader/core/host_session.h>
+#include <openloader/core/log.h>
+#include <openloader/core/service_family.h>
 #include <openloader/gamedata/gamedata.h>
 #include <openloader/gamedata/inventory.h>
 #include <openloader/runtime/lifecycle_service.h>
+#include <openloader/runtime/runtime_services.h>
 #include <openloader_internal/registry.h>
 #include <openloader_internal/thread_queue.h>
+
+#include <D2RLPlugin/shared_events.h>
 
 #include <atomic>
 #include <chrono>
@@ -153,6 +159,8 @@ struct FakeItemRecord {
 struct FakeItemData {
 	void*    ownerInventory = nullptr;
 	void*    nextItem       = nullptr;
+	uint32_t seed0          = 0xaaa1u;
+	uint32_t seed1          = 0xbbb2u;
 	uint32_t itemSeed       = 0x1111u;
 	uint8_t  pageByte       = 0xff;
 };
@@ -186,6 +194,7 @@ struct FakeUnit {
 	uint16_t locX          = 0;
 	uint16_t locY          = 0;
 	uint8_t  bodyLocation  = 0;
+	bool     hasSharedStashState = false;
 };
 
 struct MarkChangedCall {
@@ -222,6 +231,7 @@ struct FakeWorld {
 	FakeClientSession  clientSession {};
 	FakeClient         client {};
 	FakeUnit           clientPlayer {};
+	FakeInventory      clientInv {};
 	FakeUnit           serverPlayer {};
 	FakeInventory      serverInv {};
 	FakeInventoryGrid  gridEntries[10] {};
@@ -230,6 +240,9 @@ struct FakeWorld {
 	FakeItemTypeRow    itemTypeRow {};
 	FakeItemTypeTables itemTypeTables {};
 	FakeItemRecord     itemRecord {};
+	std::unordered_map<uint64_t, void*>    clientUnits;
+	std::unordered_map<uint64_t, void*>    serverUnits;
+	std::unordered_map<const void*, void*> firstStashTabs;
 
 	int                gameToken                = 1;
 	void*              serverGame               = nullptr;
@@ -256,6 +269,9 @@ struct FakeWorld {
 		clientPlayer.kind          = kKindPlayer;
 		clientPlayer.id            = 100;
 		clientPlayer.dataSet       = 1;
+		clientPlayer.inventory     = &clientInv;
+		clientInv.tag              = kInventoryTag;
+		clientInv.owner            = &clientPlayer;
 		serverPlayer.kind          = kKindPlayer;
 		serverPlayer.id            = 100;
 		serverPlayer.dataSet       = 1;
@@ -304,6 +320,26 @@ struct FakeWorld {
 		syncPlayerCalls.clear();
 		itemActionCalls.clear();
 		cursorClearedCalls.clear();
+	}
+
+	void RegisterClientUnit(uint32_t kind, uint32_t id, void* unit) {
+		const uint64_t key = (static_cast<uint64_t>(kind) << 32) | id;
+		clientUnits[key]   = unit;
+	}
+
+	void UnregisterClientUnit(uint32_t kind, uint32_t id) {
+		const uint64_t key = (static_cast<uint64_t>(kind) << 32) | id;
+		clientUnits.erase(key);
+	}
+
+	void RegisterServerUnit(uint32_t kind, uint32_t id, void* unit) {
+		const uint64_t key = (static_cast<uint64_t>(kind) << 32) | id;
+		serverUnits[key]   = unit;
+	}
+
+	void UnregisterServerUnit(uint32_t kind, uint32_t id) {
+		const uint64_t key = (static_cast<uint64_t>(kind) << 32) | id;
+		serverUnits.erase(key);
 	}
 
 	void MakeItem(FakeUnit& item, FakeItemData& data, uint32_t id, uint8_t w, uint8_t h, uint32_t mode, uint8_t page,
@@ -400,7 +436,10 @@ uint8_t* FnFakeItemRecord(uint8_t, uint32_t) {
 	return gWorld != nullptr ? reinterpret_cast<uint8_t*>(&gWorld->itemRecord) : nullptr;
 }
 
-int32_t FakeHasState(void*, int32_t) {
+int32_t FakeHasState(void* unit, int32_t state) {
+	if (unit != nullptr && state == static_cast<int32_t>(kStateSharedStash)) {
+		return static_cast<const FakeUnit*>(unit)->hasSharedStashState ? 1 : 0;
+	}
 	return 0;
 }
 
@@ -428,8 +467,31 @@ uint32_t FakeStashTabCount() {
 	return 0;
 }
 
-void* FakeFirstStashTab(void*) {
-	return nullptr;
+void* FakeFirstStashTab(void* inventory) {
+	if (gWorld == nullptr) {
+		return nullptr;
+	}
+	const auto it = gWorld->firstStashTabs.find(inventory);
+	return it != gWorld->firstStashTabs.end() ? it->second : nullptr;
+}
+
+void* FakeFindClientUnit(uint32_t id, int32_t type) {
+	if (gWorld == nullptr) {
+		return nullptr;
+	}
+	const uint64_t key = (static_cast<uint64_t>(static_cast<uint32_t>(type)) << 32) | id;
+	const auto     it  = gWorld->clientUnits.find(key);
+	return it != gWorld->clientUnits.end() ? it->second : nullptr;
+}
+
+const char* gFakeMissingText = "<missing>";
+
+const char* FakeStringById(uint32_t) {
+	return gFakeMissingText;
+}
+
+const char* FakeStringByKey(const void*) {
+	return gFakeMissingText;
 }
 
 uint32_t FakeLocalPlayerIndex() {
@@ -529,8 +591,14 @@ void* FakeCurrentServerGame() {
 }
 
 void* FakeFindServerUnit(void* game, int32_t type, uint32_t id) {
-	if (gWorld != nullptr && game == gWorld->serverGame && type == static_cast<int32_t>(kKindPlayer) &&
-	    gWorld->serverPlayer.id == id) {
+	if (gWorld == nullptr || game != gWorld->serverGame) {
+		return nullptr;
+	}
+	const uint64_t key = (static_cast<uint64_t>(static_cast<uint32_t>(type)) << 32) | id;
+	if (const auto it = gWorld->serverUnits.find(key); it != gWorld->serverUnits.end()) {
+		return it->second;
+	}
+	if (type == static_cast<int32_t>(kKindPlayer) && gWorld->serverPlayer.id == id) {
 		return &gWorld->serverPlayer;
 	}
 	return nullptr;
@@ -690,6 +758,7 @@ public:
 		SetFn("game.fn.inventory_place_in_grid", reinterpret_cast<uintptr_t>(&FakePlaceInGrid));
 		SetFn("host.fn.current_server_game", reinterpret_cast<uintptr_t>(&FakeCurrentServerGame));
 		SetFn("game.fn.server_find_unit", reinterpret_cast<uintptr_t>(&FakeFindServerUnit));
+		SetFn("game.fn.client_find_unit", reinterpret_cast<uintptr_t>(&FakeFindClientUnit));
 		SetFn("game.fn.unit_game", reinterpret_cast<uintptr_t>(&FakeUnitGame));
 		SetFn("game.fn.UnitClient", reinterpret_cast<uintptr_t>(&FakeUnitClient));
 		SetFn("game.fn.inventory_set_cursor_item", reinterpret_cast<uintptr_t>(&FakeSetCursorItem));
@@ -717,6 +786,8 @@ public:
 		SetField("game.field.unit.flags2", offsetof(FakeUnit, flags2));
 		SetField("game.field.item_data.owner_inventory", offsetof(FakeItemData, ownerInventory));
 		SetField("game.field.item_data.next_item", offsetof(FakeItemData, nextItem));
+		SetField("game.field.item_data.seed", offsetof(FakeItemData, seed0));
+		SetField("game.field.item_data.seed_secondary", offsetof(FakeItemData, seed1));
 		SetField("game.field.item_data.item_seed", offsetof(FakeItemData, itemSeed));
 		SetField("game.field.item_data.page_byte", offsetof(FakeItemData, pageByte));
 		SetField("game.field.Inventory.tag", offsetof(FakeInventory, tag));
@@ -780,6 +851,14 @@ public:
 		SetConst("game.const.stat_quantity", 70u);
 		SetConst("game.const.stat_durability", 72u);
 		SetConst("game.const.stat_num_sockets", 194u);
+	}
+
+	void PopulateLocalizationSymbols() {
+		SetFn("compat.fn.get_namespaced_string_by_id", reinterpret_cast<uintptr_t>(&FakeStringById));
+		SetFn("compat.fn.resolve_namespaced_string_key", reinterpret_cast<uintptr_t>(&FakeStringByKey));
+		SetField("game.field.str_view.data", 0);
+		SetField("game.field.str_view.length", sizeof(const char*));
+		SetVar("game.var.missing_text", &gFakeMissingText);
 	}
 
 private:
@@ -1686,6 +1765,538 @@ void TestHostGameRuntimeScheduledGame() {
 	gWorld = nullptr;
 }
 
+class FakeGameRuntime final : public GameRuntime {
+public:
+	bool     uiThread      = true;
+	bool     gameThread    = false;
+	void*    scheduledGame = nullptr;
+	uint64_t sessionToken  = 1;
+
+	[[nodiscard]] bool OnUiThread() const noexcept override { return uiThread; }
+	[[nodiscard]] bool OnGameThread() const noexcept override { return gameThread; }
+	[[nodiscard]] void* ScheduledGame() const noexcept override { return scheduledGame; }
+	[[nodiscard]] uint64_t SessionToken() const noexcept override { return sessionToken; }
+};
+
+struct CaptureLogSink final : LogSink {
+	std::mutex                                  mutex;
+	std::vector<std::pair<LogLevel, std::string>> entries;
+
+	void Write(LogLevel level, std::string_view message) noexcept override {
+		try {
+			std::lock_guard lock(mutex);
+			entries.emplace_back(level, std::string(message));
+		} catch (...) {
+		}
+	}
+
+	bool HasAll(LogLevel level, const std::vector<std::string_view>& needles) {
+		std::lock_guard lock(mutex);
+		for (const auto& [entryLevel, text] : entries) {
+			if (entryLevel != level) {
+				continue;
+			}
+			bool all = true;
+			for (const std::string_view needle : needles) {
+				if (text.find(needle) == std::string::npos) {
+					all = false;
+					break;
+				}
+			}
+			if (all) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	void Clear() {
+		std::lock_guard lock(mutex);
+		entries.clear();
+	}
+
+	size_t Count() {
+		std::lock_guard lock(mutex);
+		return entries.size();
+	}
+};
+
+class FakeLifecycleHub final : public openloader::internal::LifecycleHub {
+public:
+	bool addSink(openloader::internal::LifecycleSink&) noexcept override { return true; }
+	void removeSink(openloader::internal::LifecycleSink&) noexcept override {}
+	[[nodiscard]] bool shutdownRequested() const noexcept override { return false; }
+};
+
+void InitClientItem(FakeUnit& item, FakeItemData& data, FakeInventory* ownerInv, uint32_t id, uint32_t seed0, uint32_t seed1) {
+	data                = {};
+	data.ownerInventory = ownerInv;
+	data.seed0          = seed0;
+	data.seed1          = seed1;
+	item                = {};
+	item.kind           = kKindItem;
+	item.id             = id;
+	item.mode           = kModeStored;
+	item.data           = &data;
+	item.dataSet        = 1;
+}
+
+void TestSymbolUnitsFindItemFastPathAndFallbacks() {
+	GuardPage        guard;
+	CaptureLogSink   log;
+	CoreOptions      opts {};
+	opts.log = &log;
+	Core             core(opts);
+	FakeWorld        world;
+	gWorld = &world;
+	FakeHostServices host;
+	host.PopulateAll(world);
+	GameSymbols      symbols(host);
+	FakeGameRuntime  runtime;
+	GameData         game {};
+	game.runtime = &runtime;
+
+	std::string missing;
+	auto        units = CreateGameUnits(symbols, game, missing);
+	CHECK(units != nullptr);
+	CHECK(missing.empty());
+
+	// 1. Fast path hit through client_find_unit.
+	FakeUnit     fastItem {};
+	FakeItemData fastData {};
+	InitClientItem(fastItem, fastData, &world.clientInv, 501, 0x1001u, 0x2001u);
+	world.RegisterClientUnit(kKindItem, fastItem.id, &fastItem);
+	CHECK(units->FindItem({501, 0x1001u, 0x2001u, 100}) == &fastItem);
+
+	// 2. Fallback hit in local player's inventory when client_find_unit returns nullptr.
+	FakeUnit     invItem1 {};
+	FakeItemData invData1 {};
+	FakeUnit     invItem2 {};
+	FakeItemData invData2 {};
+	InitClientItem(invItem1, invData1, &world.clientInv, 502, 0x1002u, 0x2002u);
+	InitClientItem(invItem2, invData2, &world.clientInv, 503, 0x1003u, 0x2003u);
+	invData1.nextItem         = &invItem2;
+	world.clientInv.firstItem = &invItem1;
+	CHECK(units->FindItem({503, 0x1003u, 0x2003u, 100}) == &invItem2);
+
+	// 3. Fallback hit on local player's cursor item when not in client_find_unit or first_item chain.
+	FakeUnit     cursorItem {};
+	FakeItemData cursorData {};
+	InitClientItem(cursorItem, cursorData, &world.clientInv, 504, 0x1004u, 0x2004u);
+	cursorItem.mode            = kModeCursor;
+	world.clientInv.cursorItem = &cursorItem;
+	CHECK(units->FindItem({504, 0x1004u, 0x2004u, 100}) == &cursorItem);
+
+	// 4. Fallback hit in local player's shared-stash tab when client_find_unit returns nullptr.
+	FakeUnit      stashBody0 {};
+	FakeInventory stashInv0 {};
+	FakeUnit      stashBody1 {};
+	FakeInventory stashInv1 {};
+	stashBody0.kind                = kKindPlayer;
+	stashBody0.id                  = 200;
+	stashBody0.hasSharedStashState = true;
+	stashBody0.inventory           = &stashInv0;
+	stashInv0.tag                  = kInventoryTag;
+	stashInv0.owner                = &stashBody0;
+	stashBody1.kind                = kKindPlayer;
+	stashBody1.id                  = 201;
+	stashBody1.hasSharedStashState = true;
+	stashBody1.inventory           = &stashInv1;
+	stashInv1.tag                  = kInventoryTag;
+	stashInv1.owner                = &stashBody1;
+	world.RegisterClientUnit(kKindPlayer, stashBody0.id, &stashBody0);
+	world.RegisterClientUnit(kKindPlayer, stashBody1.id, &stashBody1);
+
+	FakeUnit     stashItem0 {};
+	FakeItemData stashData0 {};
+	FakeUnit     stashItem1 {};
+	FakeItemData stashData1 {};
+	InitClientItem(stashItem0, stashData0, &stashInv0, 601, 0x3001u, 0x4001u);
+	InitClientItem(stashItem1, stashData1, &stashInv1, 602, 0x3002u, 0x4002u);
+	stashInv0.firstItem = &stashItem0;
+	stashInv1.firstItem = &stashItem1;
+
+	FakeStashTab tab0 {200, 0, 0, nullptr};
+	FakeStashTab tab1 {201, 0, 0, nullptr};
+	tab0.next                               = &tab1;
+	world.firstStashTabs[&world.clientInv]  = &tab0;
+	CHECK(units->FindItem({602, 0x3002u, 0x4002u, 100}) == &stashItem1);
+
+	// 5. Fallback hit in shared-stash tab when client_find_unit returns an item with wrong seeds.
+	FakeUnit     decoyItem {};
+	FakeItemData decoyData {};
+	InitClientItem(decoyItem, decoyData, &world.clientInv, 602, 0xdeadbeefu, 0xbad00001u);
+	world.RegisterClientUnit(kKindItem, decoyItem.id, &decoyItem);
+	CHECK(units->FindItem({602, 0x3002u, 0x4002u, 100}) == &stashItem1);
+	world.UnregisterClientUnit(kKindItem, decoyItem.id);
+
+	// 6. Cycle guards on malformed next_item (2-node cycle, self-loop, guard page).
+	invData2.nextItem = &invItem1;
+	CHECK(units->FindItem({9901, 0x1u, 0x2u, 100}) == nullptr);
+	invData1.nextItem = &invItem1;
+	CHECK(units->FindItem({9902, 0x1u, 0x2u, 100}) == nullptr);
+	invData1.nextItem = guard.ptr;
+	CHECK(units->FindItem({9903, 0x1u, 0x2u, 100}) == nullptr);
+	invData1.nextItem = &invItem2;
+	invData2.nextItem = nullptr;
+
+	// 7. Cycle guards on malformed stash_tab.next (2-node cycle, self-loop, guard page).
+	tab1.next = &tab0;
+	CHECK(units->FindItem({9904, 0x1u, 0x2u, 100}) == nullptr);
+	tab0.next = &tab0;
+	CHECK(units->FindItem({9905, 0x1u, 0x2u, 100}) == nullptr);
+	tab0.next = guard.ptr;
+	CHECK(units->FindItem({9906, 0x1u, 0x2u, 100}) == nullptr);
+	tab0.next = &tab1;
+	tab1.next = nullptr;
+
+	// 8. Length cap guard on very long next_item chain (> 512 items).
+	std::vector<FakeUnit>     longItems(520);
+	std::vector<FakeItemData> longData(520);
+	for (size_t i = 0; i < longItems.size(); ++i) {
+		InitClientItem(longItems[i], longData[i], &world.clientInv, static_cast<uint32_t>(7000 + i),
+		               static_cast<uint32_t>(0x50000 + i), static_cast<uint32_t>(0x60000 + i));
+	}
+	for (size_t i = 0; i + 1 < longItems.size(); ++i) {
+		longData[i].nextItem = &longItems[i + 1];
+	}
+	world.clientInv.firstItem = &longItems[0];
+	CHECK(units->FindItem({7511, 0x50000u + 511u, 0x60000u + 511u, 100}) == &longItems[511]);
+	CHECK(units->FindItem({7515, 0x50000u + 515u, 0x60000u + 515u, 100}) == nullptr);
+	world.clientInv.firstItem = &invItem1;
+
+	// 9. Miss returns nullptr and logs a diagnostic with unitId, seed0, seed1, and ownerUnitId.
+	log.Clear();
+	CHECK(units->FindItem({9876, 0x12345678u, 0x9abcdef0u, 100}) == nullptr);
+	CHECK(log.HasAll(LogLevel::Warn, {"9876", "12345678", "9abcdef0", "100"}));
+
+	// 10. Server scheduled-game path does not run client inventory fallback.
+	runtime.scheduledGame = world.serverGame;
+	runtime.uiThread      = false;
+	runtime.gameThread    = true;
+	CHECK(units->FindItem({503, 0x1003u, 0x2003u, 100}) == nullptr);
+
+	gWorld = nullptr;
+}
+
+void TestSymbolUnitsSinglePlayerClientToServerBridge() {
+	CaptureLogSink   log;
+	CoreOptions      opts {};
+	opts.log = &log;
+	Core             core(opts);
+	FakeWorld        world;
+	world.clientPlayer.id = 1;
+	world.serverPlayer.id = 1;
+	gWorld                = &world;
+	FakeHostServices host;
+	host.PopulateAll(world);
+	GameSymbols      symbols(host);
+	FakeGameRuntime  runtime;
+	runtime.scheduledGame = world.serverGame;
+	runtime.uiThread      = true;
+	runtime.gameThread    = true;
+	GameData game {};
+	game.runtime = &runtime;
+
+	std::string missing;
+	auto        units = CreateGameUnits(symbols, game, missing);
+	CHECK(units != nullptr);
+	CHECK(missing.empty());
+
+	// 1. Single-player client->server bridge via client_find_unit returns authoritative serverItem.
+	FakeUnit     serverItem {};
+	FakeItemData serverData {};
+	InitClientItem(serverItem, serverData, &world.serverInv, 810, 0xAAAAu, 0xBBBBu);
+	world.RegisterServerUnit(kKindItem, serverItem.id, &serverItem);
+
+	FakeUnit     clientItem {};
+	FakeItemData clientData {};
+	InitClientItem(clientItem, clientData, &world.clientInv, 810, 0x1111u, 0x2222u);
+	world.RegisterClientUnit(kKindItem, clientItem.id, &clientItem);
+
+	CHECK(units->FindItem({810, 0x1111u, 0x2222u, 1}) == &serverItem);
+	CHECK(units->FindItem({810, 0x1111u, 0x2222u, 0}) == &serverItem);
+	CHECK(units->FindItem({810, 0xAAAAu, 0xBBBBu, 1}) == &serverItem);
+
+	// 2. Single-player client->server bridge via FindInLocalInventories when client_find_unit misses.
+	FakeUnit     serverInvItem {};
+	FakeItemData serverInvData {};
+	InitClientItem(serverInvItem, serverInvData, &world.serverInv, 811, 0xAAA1u, 0xBBB1u);
+	world.RegisterServerUnit(kKindItem, serverInvItem.id, &serverInvItem);
+
+	FakeUnit     clientInvItem {};
+	FakeItemData clientInvData {};
+	InitClientItem(clientInvItem, clientInvData, &world.clientInv, 811, 0x1112u, 0x2223u);
+	world.clientInv.firstItem = &clientInvItem;
+	CHECK(units->FindItem({811, 0x1112u, 0x2223u, 1}) == &serverInvItem);
+
+	// 3. Shared-stash single-player bridge uses client-space FindClientPlayer rather than server FindPlayer.
+	FakeUnit      serverStashBody {};
+	FakeInventory serverStashInv {};
+	serverStashBody.kind                = kKindPlayer;
+	serverStashBody.id                  = 310;
+	serverStashBody.hasSharedStashState = true;
+	serverStashBody.inventory           = &serverStashInv;
+	serverStashInv.tag                  = kInventoryTag;
+	serverStashInv.owner                = &serverStashBody;
+	world.RegisterServerUnit(kKindPlayer, serverStashBody.id, &serverStashBody);
+
+	FakeUnit     serverStashItem {};
+	FakeItemData serverStashData {};
+	InitClientItem(serverStashItem, serverStashData, &serverStashInv, 812, 0xAAA2u, 0xBBB2u);
+	serverStashInv.firstItem = &serverStashItem;
+	world.RegisterServerUnit(kKindItem, serverStashItem.id, &serverStashItem);
+
+	ItemIdentity serverStashId {};
+	CHECK(units->ReadItemIdentity(&serverStashItem, serverStashId));
+	CHECK_EQ(serverStashId.ownerUnitId, 0u);
+
+	FakeUnit      clientStashBody {};
+	FakeInventory clientStashInv {};
+	clientStashBody.kind                = kKindPlayer;
+	clientStashBody.id                  = 310;
+	clientStashBody.hasSharedStashState = true;
+	clientStashBody.inventory           = &clientStashInv;
+	clientStashInv.tag                  = kInventoryTag;
+	clientStashInv.owner                = &clientStashBody;
+	world.RegisterClientUnit(kKindPlayer, clientStashBody.id, &clientStashBody);
+
+	FakeUnit     clientStashItem {};
+	FakeItemData clientStashData {};
+	InitClientItem(clientStashItem, clientStashData, &clientStashInv, 812, 0x1113u, 0x2224u);
+	clientStashInv.firstItem = &clientStashItem;
+
+	FakeStashTab tab {310, 0, 0, nullptr};
+	world.firstStashTabs[&world.clientInv] = &tab;
+	CHECK(units->FindItem({812, 0x1113u, 0x2224u, 1}) == &serverStashItem);
+
+	// 4. Stale/recycled handle rejection: missing client item, wrong client seed, wrong non-zero server owner, and off-UI thread.
+	FakeUnit     serverOnlyItem {};
+	FakeItemData serverOnlyData {};
+	InitClientItem(serverOnlyItem, serverOnlyData, &world.serverInv, 813, 0xAAA3u, 0xBBB3u);
+	world.RegisterServerUnit(kKindItem, serverOnlyItem.id, &serverOnlyItem);
+	CHECK(units->FindItem({813, 0x1114u, 0x2225u, 1}) == nullptr);
+
+	FakeUnit     serverRecycledItem {};
+	FakeItemData serverRecycledData {};
+	InitClientItem(serverRecycledItem, serverRecycledData, &world.serverInv, 814, 0xAAA4u, 0xBBB4u);
+	world.RegisterServerUnit(kKindItem, serverRecycledItem.id, &serverRecycledItem);
+	FakeUnit     clientDifferentSeed {};
+	FakeItemData clientDifferentSeedData {};
+	InitClientItem(clientDifferentSeed, clientDifferentSeedData, &world.clientInv, 814, 0x9991u, 0x9992u);
+	world.RegisterClientUnit(kKindItem, clientDifferentSeed.id, &clientDifferentSeed);
+	CHECK(units->FindItem({814, 0x1115u, 0x2226u, 1}) == nullptr);
+
+	FakeUnit      otherServerPlayer {};
+	FakeInventory otherServerInv {};
+	otherServerPlayer.kind      = kKindPlayer;
+	otherServerPlayer.id        = 202;
+	otherServerPlayer.inventory = &otherServerInv;
+	otherServerInv.tag          = kInventoryTag;
+	otherServerInv.owner        = &otherServerPlayer;
+
+	FakeUnit     otherOwnerServerItem {};
+	FakeItemData otherOwnerServerData {};
+	InitClientItem(otherOwnerServerItem, otherOwnerServerData, &otherServerInv, 815, 0xAAA5u, 0xBBB5u);
+	world.RegisterServerUnit(kKindItem, otherOwnerServerItem.id, &otherOwnerServerItem);
+	FakeUnit     otherOwnerClientItem {};
+	FakeItemData otherOwnerClientData {};
+	InitClientItem(otherOwnerClientItem, otherOwnerClientData, &world.clientInv, 815, 0x1116u, 0x2227u);
+	world.RegisterClientUnit(kKindItem, otherOwnerClientItem.id, &otherOwnerClientItem);
+	CHECK(units->FindItem({815, 0x1116u, 0x2227u, 1}) == nullptr);
+
+	runtime.uiThread = false;
+	CHECK(units->FindItem({810, 0x1111u, 0x2222u, 1}) == nullptr);
+	CHECK(units->FindItem({810, 0xAAAAu, 0xBBBBu, 1}) == &serverItem);
+	runtime.uiThread = true;
+
+	// 5. Client-only item fallback when server_find_unit returns nullptr and pure client mode when ScheduledGame() is null.
+	FakeUnit     clientOnlyItem {};
+	FakeItemData clientOnlyData {};
+	InitClientItem(clientOnlyItem, clientOnlyData, &world.clientInv, 816, 0x1117u, 0x2228u);
+	world.RegisterClientUnit(kKindItem, clientOnlyItem.id, &clientOnlyItem);
+	CHECK(units->FindItem({816, 0x1117u, 0x2228u, 1}) == &clientOnlyItem);
+
+	runtime.scheduledGame = nullptr;
+	runtime.gameThread    = false;
+	CHECK(units->FindItem({810, 0x1111u, 0x2222u, 1}) == &clientItem);
+	CHECK(units->FindItem({812, 0x1113u, 0x2224u, 1}) == &clientStashItem);
+
+	// 6. Identical consecutive miss diagnostics are rate-limited while distinct misses still log immediately.
+	log.Clear();
+	for (int i = 0; i < 5; ++i) {
+		CHECK(units->FindItem({9801, 0x1010u, 0x2020u, 1}) == nullptr);
+	}
+	CHECK_EQ(log.Count(), size_t {1});
+	CHECK(units->FindItem({9802, 0x1010u, 0x2020u, 1}) == nullptr);
+	CHECK_EQ(log.Count(), size_t {2});
+
+	gWorld = nullptr;
+}
+
+struct TooltipCapture {
+	int              calls = 0;
+	D2RL::ItemHandle item  = D2RL::InvalidItemHandle;
+};
+
+void __cdecl CaptureTooltipCallback(const D2RL::PluginContext*, D2RL::SharedEvents::ItemTooltipEvent* event, void* userData) noexcept {
+	auto* cap = static_cast<TooltipCapture*>(userData);
+	++cap->calls;
+	cap->item = event->item;
+	if (event->item != D2RL::InvalidItemHandle) {
+		const char* text = "Action Footer";
+		const uint32_t len = static_cast<uint32_t>(std::strlen(text));
+		if (len + 1 <= event->capacity) {
+			std::memcpy(event->text, text, len + 1);
+			event->length = len;
+		}
+	}
+}
+
+void TestLocalizationItemHandleForRegularAndSharedStash() {
+	CaptureLogSink   log;
+	CoreOptions      opts {};
+	opts.log = &log;
+	Core             core(opts);
+	ServiceTables    tables;
+	tables.Bind(&core);
+
+	FakeWorld        world;
+	gWorld = &world;
+	FakeHostServices host;
+	host.PopulateAll(world);
+	host.PopulateLocalizationSymbols();
+	GameSymbols      symbols(host);
+	FakeThreadQueues threads;
+	FakeLifecycleHub lifecycleHub;
+	FakeGameRuntime  runtime;
+
+	GameDataServices* services = GameDataServices::For(core);
+	CHECK(services != nullptr);
+
+	D2RL::PluginContext pluginCtx {};
+	pluginCtx.contextSize = sizeof(pluginCtx);
+	pluginCtx.abiVersion  = 4;
+	pluginCtx.loadScope   = D2RL::LoadScope::Mod;
+	pluginCtx.api         = &Core::Api();
+	pluginCtx.pluginId    = "test.localization.tooltip";
+	const auto keyOpt     = core.Owners().Register(&pluginCtx);
+	CHECK(keyOpt.has_value());
+	const OwnerKey ownerKey = *keyOpt;
+	CHECK(core.Owners().Publish(ownerKey));
+
+	GameData game {};
+	game.runtime = &runtime;
+	std::string missing;
+	auto        units = CreateGameUnits(symbols, game, missing);
+	CHECK(units != nullptr);
+	CHECK(missing.empty());
+	game.units = units.get();
+	services->Bind(game);
+
+	ServiceFamilyContext ctx {core, tables, game, &symbols, nullptr, log, host, threads, lifecycleHub};
+	auto                 locFamily = CreateLocalizationFamily(ctx);
+	CHECK(locFamily != nullptr);
+
+	openloader::runtime::RuntimeServices* rtServices = openloader::runtime::ActiveRuntimeServices();
+	CHECK(rtServices != nullptr);
+
+	// Null and non-item pointers yield InvalidItemHandle.
+	CHECK_EQ(rtServices->Hooks().ItemHandleFor(ownerKey, nullptr), D2RL::InvalidItemHandle);
+	CHECK_EQ(rtServices->Hooks().ItemHandleFor(ownerKey, &world.clientPlayer), D2RL::InvalidItemHandle);
+
+	// Regular local-player item: ownerUnitId comes from item_data.owner_inventory -> inventory.owner.
+	FakeUnit     playerItem {};
+	FakeItemData playerItemData {};
+	InitClientItem(playerItem, playerItemData, &world.clientInv, 801, 0x11110001u, 0x22220001u);
+	world.clientInv.firstItem = &playerItem;
+
+	ItemIdentity rawPlayerId {};
+	CHECK(units->ReadItemIdentity(&playerItem, rawPlayerId));
+	CHECK_EQ(rawPlayerId.ownerUnitId, 100u);
+
+	const D2RL::ItemHandle regularHandle = rtServices->Hooks().ItemHandleFor(ownerKey, &playerItem);
+	CHECK(regularHandle != D2RL::InvalidItemHandle);
+	HandleRegistry::Item resolvedRegular {};
+	CHECK(services->Handles().ResolveItem(ownerKey, regularHandle, resolvedRegular) == HandleRegistry::Status::Ok);
+	CHECK_EQ(resolvedRegular.unitId, 801u);
+	CHECK_EQ(resolvedRegular.seed0, 0x11110001u);
+	CHECK_EQ(resolvedRegular.seed1, 0x22220001u);
+	CHECK_EQ(resolvedRegular.ownerUnitId, 100u);
+	CHECK(units->FindItem({resolvedRegular.unitId, resolvedRegular.seed0, resolvedRegular.seed1, resolvedRegular.ownerUnitId}) ==
+	      &playerItem);
+
+	// Shared-stash item: ReadItemIdentity leaves ownerUnitId == 0, ItemHandleFor fills from LocalPlayer().
+	FakeUnit      stashBody {};
+	FakeInventory stashInv {};
+	stashBody.kind                = kKindPlayer;
+	stashBody.id                  = 300;
+	stashBody.hasSharedStashState = true;
+	stashBody.inventory           = &stashInv;
+	stashInv.tag                  = kInventoryTag;
+	stashInv.owner                = &stashBody;
+	world.RegisterClientUnit(kKindPlayer, stashBody.id, &stashBody);
+
+	FakeUnit     stashItem {};
+	FakeItemData stashItemData {};
+	InitClientItem(stashItem, stashItemData, &stashInv, 802, 0x33330002u, 0x44440002u);
+	stashInv.firstItem = &stashItem;
+
+	FakeStashTab tab {300, 0, 0, nullptr};
+	world.firstStashTabs[&world.clientInv] = &tab;
+
+	ItemIdentity rawStashId {};
+	CHECK(units->ReadItemIdentity(&stashItem, rawStashId));
+	CHECK_EQ(rawStashId.ownerUnitId, 0u);
+
+	const D2RL::ItemHandle stashHandle = rtServices->Hooks().ItemHandleFor(ownerKey, &stashItem);
+	CHECK(stashHandle != D2RL::InvalidItemHandle);
+	HandleRegistry::Item resolvedStash {};
+	CHECK(services->Handles().ResolveItem(ownerKey, stashHandle, resolvedStash) == HandleRegistry::Status::Ok);
+	CHECK_EQ(resolvedStash.unitId, 802u);
+	CHECK_EQ(resolvedStash.seed0, 0x33330002u);
+	CHECK_EQ(resolvedStash.seed1, 0x44440002u);
+	CHECK_EQ(resolvedStash.ownerUnitId, 100u);
+	CHECK(units->FindItem({resolvedStash.unitId, resolvedStash.seed0, resolvedStash.seed1, resolvedStash.ownerUnitId}) == &stashItem);
+
+	// End-to-end tooltip listener receives the minted non-zero handle for the hovered shared-stash item.
+	const void* rawSvc = nullptr;
+	CHECK(core.Services().Query(&pluginCtx, D2RL::ServiceId::SharedEvent, 1, &rawSvc) == D2RL::ServiceQueryResult::Success);
+	const auto* sharedEventSvc = static_cast<const D2RL::SharedEventService*>(rawSvc);
+	TooltipCapture capture {};
+	D2RL::SharedEvents::ItemTooltipListener listener {};
+	listener.structSize = D2RL::SharedEvents::ItemTooltipListenerSize;
+	listener.region     = D2RL::SharedEvents::ItemTooltipRegion::ActionFooter;
+	listener.position   = D2RL::SharedEvents::ItemTooltipPosition::Bottom;
+	listener.anchor     = D2RL::SharedEvents::ItemTooltipAnchor::None;
+	listener.fallback   = D2RL::SharedEvents::ItemTooltipFallback::Omit;
+	listener.callback   = &CaptureTooltipCallback;
+	listener.userData   = &capture;
+	D2RL::SharedEvents::ListenerHandle listenerHandle = D2RL::SharedEvents::InvalidHandle;
+	CHECK(sharedEventSvc->registerItemTooltipListener(&pluginCtx, &listener, &listenerHandle) == D2RL::SharedEvents::Result::Success);
+
+	const auto contributions = rtServices->sharedEvent.DispatchItemTooltip(&stashItem);
+	CHECK_EQ(capture.calls, 1);
+	CHECK_EQ(capture.item, stashHandle);
+	CHECK_EQ(contributions.size(), size_t {1});
+	CHECK(contributions[0].text.find("Action Footer") != std::string::npos);
+
+	CHECK(sharedEventSvc->unregisterItemTooltipListener(&pluginCtx, listenerHandle) == D2RL::SharedEvents::Result::Success);
+
+	// Unbound GameDataServices and torn-down LocalizationFamily both fall back safely to InvalidItemHandle.
+	services->Unbind();
+	CHECK_EQ(rtServices->Hooks().ItemHandleFor(ownerKey, &playerItem), D2RL::InvalidItemHandle);
+	locFamily.reset();
+	services->Bind(game);
+	CHECK_EQ(rtServices->Hooks().ItemHandleFor(ownerKey, &playerItem), D2RL::InvalidItemHandle);
+
+	services->Unbind();
+	core.Owners().Drain(ownerKey);
+	core.Owners().Finalize(ownerKey);
+	tables.Bind(nullptr);
+	gWorld = nullptr;
+}
+
 }
 
 int main() {
@@ -1707,6 +2318,9 @@ int main() {
 	TestPlaceInGridFailureRollback();
 	TestSehFaultContainment();
 	TestHostGameRuntimeScheduledGame();
+	TestSymbolUnitsFindItemFastPathAndFallbacks();
+	TestSymbolUnitsSinglePlayerClientToServerBridge();
+	TestLocalizationItemHandleForRegularAndSharedStash();
 	std::puts("ol_core inventory_game tests passed");
 	return 0;
 }
