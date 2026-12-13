@@ -1864,20 +1864,56 @@ void HostSessionOpenLifecycle() {
 		bool shutdownRequested() const noexcept override { return down; }
 	};
 	struct MiniQueues final : openloader::internal::ThreadQueues {
+		std::vector<openloader::internal::Task> game;
+		std::vector<openloader::internal::Task> ui;
+
+		~MiniQueues() override { shutdown(); }
 		bool isGameThread() const noexcept override { return true; }
 		bool isUiThread() const noexcept override { return true; }
-		openloader::internal::QueueStatus postToGame(const openloader::internal::Task&) noexcept override {
+		openloader::internal::QueueStatus postToGame(const openloader::internal::Task& task) noexcept override {
+			if (task.fn == nullptr) return openloader::internal::QueueStatus::InvalidArgument;
+			game.push_back(task);
 			return openloader::internal::QueueStatus::Accepted;
 		}
-		openloader::internal::QueueStatus postToUi(const openloader::internal::Task&) noexcept override {
+		openloader::internal::QueueStatus postToUi(const openloader::internal::Task& task) noexcept override {
+			if (task.fn == nullptr) return openloader::internal::QueueStatus::InvalidArgument;
+			ui.push_back(task);
 			return openloader::internal::QueueStatus::Accepted;
 		}
 		openloader::internal::ThreadRoleLatch::Result enterCallback(openloader::internal::ThreadRole) noexcept override {
 			return openloader::internal::ThreadRoleLatch::Result::Matched;
 		}
-		size_t drain(openloader::internal::ThreadRole) noexcept override { return 0; }
-		void cancelOwner(openloader::internal::OwnerToken) noexcept override {}
-		void shutdown() noexcept override {}
+		size_t drain(openloader::internal::ThreadRole role) noexcept override {
+			auto& queue = role == openloader::internal::ThreadRole::Game ? game : ui;
+			std::vector<openloader::internal::Task> batch;
+			batch.swap(queue);
+			for (const auto& task : batch) {
+				task.fn(task.context, openloader::internal::TaskDisposition::Run);
+			}
+			return batch.size();
+		}
+		void cancelOwner(openloader::internal::OwnerToken owner) noexcept override {
+			for (auto* queue : {&game, &ui}) {
+				std::vector<openloader::internal::Task> keep;
+				for (const auto& task : *queue) {
+					if (task.owner == owner) {
+						task.fn(task.context, openloader::internal::TaskDisposition::Cancelled);
+					} else {
+						keep.push_back(task);
+					}
+				}
+				*queue = std::move(keep);
+			}
+		}
+		void shutdown() noexcept override {
+			for (auto* queue : {&game, &ui}) {
+				std::vector<openloader::internal::Task> batch;
+				batch.swap(*queue);
+				for (const auto& task : batch) {
+					task.fn(task.context, openloader::internal::TaskDisposition::Cancelled);
+				}
+			}
+		}
 	};
 
 	Game game("host_session_open_lifecycle");
@@ -1898,44 +1934,132 @@ void HostSessionOpenLifecycle() {
 	HostSession session(registry, hostServices.snap, hostServices);
 	CHECK(session.Link());
 
-	struct SessionCreateProbe {
-		uint32_t sessionId    = 0;
-		bool     inActiveGame = false;
+	openloader::runtime::RuntimeServices* runtimeServices = openloader::runtime::ActiveRuntimeServices();
+	CHECK(runtimeServices != nullptr);
+
+	D2RL::PluginContext sdkContext {};
+	sdkContext.contextSize = D2RL::PluginContextSize;
+	sdkContext.abiVersion  = 4;
+	sdkContext.pluginId    = "host.lifecycle.probe";
+	const auto sdkKey = session.CoreRef().Owners().Register(&sdkContext);
+	CHECK(sdkKey.has_value());
+
+	struct LifecycleProbe {
+		HostSession*                          session                      = nullptr;
+		openloader::runtime::RuntimeServices* services                     = nullptr;
+		const D2RL::PluginContext*            sdkContext                   = nullptr;
+		std::vector<std::string>              order;
+		int                                   readyCount                   = 0;
+		int                                   shutdownCount                = 0;
+		int                                   dataTablesCount              = 0;
+		int                                   gameTasksRan                 = 0;
+		uint32_t                              createdSession               = 0;
+		uint32_t                              destroyedSession             = 0;
+		bool                                  sdkJoinInGame                = false;
+		bool                                  openCreateInGame             = false;
+		bool                                  sdkLeaveInGame               = false;
+		bool                                  openDestroyInGame            = false;
+		uint32_t                              shutdownPhase                = 0;
+		bool                                  shutdownWorkersClosed        = true;
+		bool                                  shutdownDataTablesDispatched = false;
+		D2RL::Threads::Result                 sdkJoinQueue                 = D2RL::Threads::Result::Unavailable;
+		D2RL::Threads::Result                 openCreateQueue              = D2RL::Threads::Result::Unavailable;
+		D2RL::Threads::Result                 sdkLeaveQueue                = D2RL::Threads::Result::Unavailable;
+		D2RL::Threads::Result                 openDestroyQueue             = D2RL::Threads::Result::Unavailable;
+		D2RL::Threads::Result                 shutdownUiQueue              = D2RL::Threads::Result::Unavailable;
+
+		static void __cdecl OnGameTask(const D2RL::PluginContext*, void* ud) noexcept {
+			++static_cast<LifecycleProbe*>(ud)->gameTasksRan;
+		}
+		static void __cdecl OnUiTask(const D2RL::PluginContext*, void*) noexcept {}
+		static void __cdecl OnDataTables(const D2RL::PluginContext*, const D2RL::Lifecycle::DataTablesLoadedEvent*,
+		                                 void* ud) noexcept {
+			++static_cast<LifecycleProbe*>(ud)->dataTablesCount;
+		}
+		static void __cdecl OnGameplay(const D2RL::PluginContext*, const D2RL::Lifecycle::GameplayEvent* ev,
+		                               void* ud) noexcept {
+			auto*      probe  = static_cast<LifecycleProbe*>(ud);
+			const bool inGame = probe->services != nullptr && probe->services->lifecycle.InActiveGame();
+			if (ev->kind == D2RL::Lifecycle::GameplayEventKind::GameJoined) {
+				probe->order.push_back("sdk:join");
+				probe->sdkJoinInGame = inGame;
+				probe->sdkJoinQueue  = probe->services->thread.Queue(probe->sdkContext, &OnGameTask, probe, true);
+			} else if (ev->kind == D2RL::Lifecycle::GameplayEventKind::GameLeft) {
+				probe->order.push_back("sdk:leave");
+				probe->sdkLeaveInGame = inGame;
+				probe->sdkLeaveQueue  = probe->services->thread.Queue(probe->sdkContext, &OnGameTask, probe, true);
+			}
+		}
 	};
-	int                readyCount = 0;
-	int                shutdownCount = 0;
-	SessionCreateProbe created {};
-	uint32_t           destroyedSession = 0;
+	LifecycleProbe probe;
+	probe.session    = &session;
+	probe.services   = runtimeServices;
+	probe.sdkContext = &sdkContext;
+
+	const auto* lifecycleTable = static_cast<const D2RL::LifecycleService*>(runtimeServices->lifecycle.Table());
+	CHECK(lifecycleTable != nullptr);
+	D2RL::Lifecycle::ListenerHandle listenerHandle = 0;
+	const D2RL::Lifecycle::DataTablesLoadedListener dtListener {
+	    D2RL::Lifecycle::DataTablesLoadedListenerSize, 0, &LifecycleProbe::OnDataTables, &probe};
+	CHECK(lifecycleTable->registerDataTablesLoadedListener(&sdkContext, &dtListener, &listenerHandle)
+	      == D2RL::Lifecycle::Result::Success);
+	for (auto kind : {D2RL::Lifecycle::GameplayEventKind::GameJoined, D2RL::Lifecycle::GameplayEventKind::GameLeft}) {
+		const D2RL::Lifecycle::GameplayEventListener gpListener {
+		    D2RL::Lifecycle::GameplayEventListenerSize, 0, kind, 0, &LifecycleProbe::OnGameplay, &probe};
+		CHECK(lifecycleTable->registerGameplayEventListener(&sdkContext, &gpListener, &listenerHandle)
+		      == D2RL::Lifecycle::Result::Success);
+	}
+	CHECK(session.CoreRef().Owners().Publish(*sdkKey));
+
 	const ol_plugin observer {90001};
 	ol_subscription sub {};
 	auto& events = session.CoreRef().OpenApi().Events();
 	CHECK(events.Subscribe(observer, OL_EVENT_READY, OL_THREAD_ANY, 0,
-	                       [](const ol_event*, void* ud) OL_NOEXCEPT { ++*static_cast<int*>(ud); }, &readyCount, &sub)
+	                       [](const ol_event*, void* ud) OL_NOEXCEPT { ++static_cast<LifecycleProbe*>(ud)->readyCount; },
+	                       &probe, &sub)
 	      == OL_OK);
 	CHECK(events.Subscribe(observer, OL_EVENT_SHUTDOWN, OL_THREAD_ANY, 0,
-	                       [](const ol_event*, void* ud) OL_NOEXCEPT { ++*static_cast<int*>(ud); }, &shutdownCount, &sub)
+	                       [](const ol_event*, void* ud) OL_NOEXCEPT {
+		                       auto* p = static_cast<LifecycleProbe*>(ud);
+		                       ++p->shutdownCount;
+		                       p->shutdownPhase         = p->session->CoreRef().OpenApi().Phase();
+		                       p->shutdownWorkersClosed = p->session->Workers().Closed();
+		                       p->shutdownUiQueue       = p->services->thread.Queue(p->sdkContext,
+		                                                                            &LifecycleProbe::OnUiTask, nullptr, false);
+		                       const int before         = p->dataTablesCount;
+		                       p->services->lifecycle.DispatchDataTablesLoaded();
+		                       p->shutdownDataTablesDispatched = p->dataTablesCount > before;
+	                       },
+	                       &probe, &sub)
 	      == OL_OK);
 	CHECK(events.Subscribe(observer, OL_EVENT_SESSION_CREATE, OL_THREAD_ANY, 0,
 	                       [](const ol_event* ev, void* ud) OL_NOEXCEPT {
-		                       auto* probe          = static_cast<SessionCreateProbe*>(ud);
-		                       probe->sessionId     = reinterpret_cast<const ol_event_session*>(ev)->sessionId;
-		                       const auto* services = openloader::runtime::ActiveRuntimeServices();
-		                       probe->inActiveGame  = services != nullptr && services->lifecycle.InActiveGame();
+		                       auto* p            = static_cast<LifecycleProbe*>(ud);
+		                       p->order.push_back("open:create");
+		                       p->createdSession   = reinterpret_cast<const ol_event_session*>(ev)->sessionId;
+		                       p->openCreateInGame = p->services->lifecycle.InActiveGame();
+		                       p->openCreateQueue  = p->services->thread.Queue(p->sdkContext, &LifecycleProbe::OnGameTask,
+		                                                                       p, true);
 	                       },
-	                       &created, &sub)
+	                       &probe, &sub)
 	      == OL_OK);
 	CHECK(events.Subscribe(observer, OL_EVENT_SESSION_DESTROY, OL_THREAD_ANY, 0,
 	                       [](const ol_event* ev, void* ud) OL_NOEXCEPT {
-		                       *static_cast<uint32_t*>(ud) = reinterpret_cast<const ol_event_session*>(ev)->sessionId;
+		                       auto* p              = static_cast<LifecycleProbe*>(ud);
+		                       p->order.push_back("open:destroy");
+		                       p->destroyedSession  = reinterpret_cast<const ol_event_session*>(ev)->sessionId;
+		                       p->openDestroyInGame = p->services->lifecycle.InActiveGame();
+		                       p->openDestroyQueue  = p->services->thread.Queue(p->sdkContext, &LifecycleProbe::OnGameTask,
+		                                                                        p, true);
 	                       },
-	                       &destroyedSession, &sub)
+	                       &probe, &sub)
 	      == OL_OK);
 
 	CHECK_EQ(session.loadAll(), OL_OK);
 	CHECK_EQ(session.loadedCount(), size_t {2});
 	session.attachEnded();
 	CHECK_EQ(session.CoreRef().OpenApi().Phase(), static_cast<uint32_t>(OL_PHASE_RUNNING));
-	CHECK_EQ(readyCount, 1);
+	CHECK_EQ(probe.readyCount, 1);
 
 	openloader::test::ClearRecords();
 	for (auto* s : hub.sinks) s->onFrame(42);
@@ -1948,21 +2072,46 @@ void HostSessionOpenLifecycle() {
 	CHECK(FindRecord("openframe:open.frame.fault:43") < 0);
 	CHECK(HasRecord("openframe:open.frame.ok:43"));
 
-	const auto* runtimeServices = openloader::runtime::ActiveRuntimeServices();
-	CHECK(runtimeServices != nullptr);
 	CHECK(!runtimeServices->lifecycle.InActiveGame());
 	for (auto* s : hub.sinks) s->onGameCreate(7);
-	CHECK_EQ(created.sessionId, uint32_t {7});
-	CHECK(created.inActiveGame);
+	CHECK_EQ(probe.createdSession, uint32_t {7});
+	CHECK(probe.sdkJoinInGame);
+	CHECK(probe.openCreateInGame);
+	CHECK(runtimeServices->lifecycle.InActiveGame());
+	CHECK(probe.sdkJoinQueue == D2RL::Threads::Result::Success);
+	CHECK(probe.openCreateQueue == D2RL::Threads::Result::Success);
+	CHECK((probe.order == std::vector<std::string> {"sdk:join", "open:create"}));
+
 	for (auto* s : hub.sinks) s->onGameDestroy(7);
-	CHECK_EQ(destroyedSession, uint32_t {7});
+	CHECK_EQ(probe.destroyedSession, uint32_t {7});
+	CHECK(probe.sdkLeaveInGame);
+	CHECK(probe.openDestroyInGame);
 	CHECK(!runtimeServices->lifecycle.InActiveGame());
+	CHECK(probe.sdkLeaveQueue == D2RL::Threads::Result::Success);
+	CHECK(probe.openDestroyQueue == D2RL::Threads::Result::Success);
+	CHECK((probe.order == std::vector<std::string> {"sdk:join", "open:create", "sdk:leave", "open:destroy"}));
+	// Game tasks queued in session create/destroy carry session 7 and drop once EndSession(7) clears it.
+	CHECK_EQ(queues.drain(openloader::internal::ThreadRole::Game), size_t {4});
+	CHECK_EQ(probe.gameTasksRan, 0);
 
 	hub.down = true;
 	for (auto* s : hub.sinks) s->onShutdown();
 	CHECK_EQ(session.CoreRef().OpenApi().Phase(), static_cast<uint32_t>(OL_PHASE_SHUTDOWN));
-	CHECK_EQ(shutdownCount, 1);
+	CHECK_EQ(probe.shutdownCount, 1);
+	CHECK_EQ(probe.shutdownPhase, static_cast<uint32_t>(OL_PHASE_SHUTDOWN));
+	CHECK(!probe.shutdownWorkersClosed);
+	CHECK(session.Workers().Closed());
+	CHECK(probe.shutdownUiQueue == D2RL::Threads::Result::Success);
+	CHECK(probe.shutdownDataTablesDispatched);
+	CHECK(runtimeServices->thread.Queue(&sdkContext, &LifecycleProbe::OnUiTask, nullptr, false)
+	      == D2RL::Threads::Result::Unavailable);
+	const int dataTablesAfterShutdown = probe.dataTablesCount;
+	runtimeServices->lifecycle.DispatchDataTablesLoaded();
+	CHECK_EQ(probe.dataTablesCount, dataTablesAfterShutdown);
 
+	queues.cancelOwner(sdkKey->generation);
+	CHECK(session.CoreRef().Owners().Drain(*sdkKey));
+	CHECK(session.CoreRef().Owners().Finalize(*sdkKey));
 	session.Unlink();
 }
 

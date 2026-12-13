@@ -835,7 +835,7 @@ private:
 				backupSnapshot    = backupBrowser_;
 				hasBackupSnapshot = true;
 			} catch (...) {
-				return;
+				hasBackupSnapshot = false;
 			}
 		}
 		(void)RunSeh([&]() {

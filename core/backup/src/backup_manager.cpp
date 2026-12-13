@@ -362,14 +362,18 @@ void FormatUtcTimestamps(std::string& outDirStamp, std::string& outIsoUtc) {
 	outIsoUtc   = isoBuf;
 }
 
-std::string AllocateSnapshotId(const std::filesystem::path& targetRoot, std::string_view dirStamp, BackupTrigger trigger) {
+std::string AllocateSnapshotId(const std::vector<std::filesystem::path>& targetRoots, std::string_view dirStamp,
+                               BackupTrigger trigger) {
 	const std::string base    = std::string(dirStamp) + "_" + BackupTriggerName(trigger);
 	bool              sawBase = false;
 	uint32_t          maxSeq  = 0;
-	std::error_code   ec;
 
-	if (std::filesystem::is_directory(targetRoot, ec)) {
-		for (const auto& entry : std::filesystem::directory_iterator(targetRoot, ec)) {
+	for (const auto& root : targetRoots) {
+		std::error_code ec;
+		if (!std::filesystem::is_directory(root, ec)) {
+			continue;
+		}
+		for (const auto& entry : std::filesystem::directory_iterator(root, ec)) {
 			if (ec) {
 				break;
 			}
@@ -1251,7 +1255,11 @@ BackupStatus BackupManager::CreateBackup(BackupTargetKind kind, std::string_view
 	bool createdStaging = false;
 	for (int attempt = 0; attempt < 8; ++attempt) {
 		FormatUtcTimestamps(dirStamp, isoUtc);
-		snapshotId = AllocateSnapshotId(targetRoot, dirStamp, trigger);
+		std::vector<std::filesystem::path> scanRoots = FindMatchingTargetDirs(kindRoot, targetName);
+		if (scanRoots.empty()) {
+			scanRoots.push_back(targetRoot);
+		}
+		snapshotId = AllocateSnapshotId(scanRoots, dirStamp, trigger);
 		stagingDir = targetRoot / PathFromUtf8(snapshotId + ".ol.tmp");
 		finalDir   = targetRoot / PathFromUtf8(snapshotId);
 		ec.clear();

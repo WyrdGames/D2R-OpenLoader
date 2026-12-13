@@ -657,7 +657,12 @@ bool resolve_disk_file(const char* dir, const std::string& file_name, std::files
     ec.clear();
     std::filesystem::directory_iterator it(dir_path, ec);
     for (std::filesystem::directory_iterator end; !ec && it != end; it.increment(ec)) {
-        const std::u8string entry_u8 = it->path().filename().u8string();
+        std::u8string entry_u8;
+        try {
+            entry_u8 = it->path().filename().u8string();
+        } catch (...) {
+            continue;
+        }
         const std::string entry_name(reinterpret_cast<const char*>(entry_u8.data()), entry_u8.size());
         if (!ascii_iequals(entry_name.c_str(), file_name.c_str())) continue;
         std::error_code file_ec;

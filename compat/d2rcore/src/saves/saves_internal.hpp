@@ -248,6 +248,14 @@ struct PendingD2sWrite {
 void note_d2s_write(const void* holder, const std::string& path, bool ok);
 bool take_d2s_write(const void* holder, PendingD2sWrite* out);
 
+class ScopedInflightSaveWrite {
+public:
+    ScopedInflightSaveWrite();
+    ~ScopedInflightSaveWrite();
+    ScopedInflightSaveWrite(const ScopedInflightSaveWrite&) = delete;
+    ScopedInflightSaveWrite& operator=(const ScopedInflightSaveWrite&) = delete;
+};
+
 /* ---- Game and host bindings (resolved at registration) --------------- */
 
 struct Bindings {
@@ -376,7 +384,5 @@ void ol_cr_register_saves(ol_cr_export_table_t* exports,
                           const ol_cr_bindings_t* bindings);
 
 } // namespace ol::cr::saves
-
-extern "C" bool ol_cr_saves_has_inflight_writes(void);
 
 #endif

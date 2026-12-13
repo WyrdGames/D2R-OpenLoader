@@ -548,6 +548,7 @@ static int32_t WriteStashItemList(void* game, void* body, uint8_t* buffer, uint3
 /* 1061: the game passes the buffer itself, not the pointer-to-pointer the spec describes. */
 static int32_t WriteD2sFileWithEnvironment(void* holder, const uint8_t* data, uint32_t requested,
                                            uint32_t* written) {
+    ScopedInflightSaveWrite inflight_guard;
     auto orig = need_original<int32_t(void*, const uint8_t*, uint32_t, uint32_t*)>(
         "WriteD2sFileWithEnvironment", "game.fn.WriteD2sFileWithEnvironment.original");
     int32_t r = orig ? orig(holder, data, requested, written) : static_cast<int32_t>(kNoOriginalError);
@@ -574,6 +575,7 @@ static int32_t WriteD2sFileWithEnvironment(void* holder, const uint8_t* data, ui
 
 /* 1062: the game's close returns nothing, so only a missing original can fail here. */
 static int32_t CloseD2sFileWithEnvironment(void* holder) {
+    ScopedInflightSaveWrite inflight_guard;
     auto orig = need_original<void(void*)>("CloseD2sFileWithEnvironment",
                                            "game.fn.CloseD2sFileWithEnvironment.original");
     LastWrite last;
