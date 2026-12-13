@@ -245,7 +245,7 @@ When any of them is missing, registration logs one ERROR naming the first: `"Sav
 Each thread keeps:
 
 - **Write context** (current pointer, may be null). Flags: *wide* and *failed*. With no write context open, the item and stat writers are wide.
-- **Read context** (current pointer, may be null). Flags: *wide* and *failed*, plus the header version 1219 accepted. With no read context open, readers behave as retail.
+- **Read context** (current pointer, may be null). Flags: *wide* and *failed*, plus the header version 1219 accepted. With no read context open, character and pet stat readers behave as retail, while standalone save-format item probes (1211, 1212) follow whether extended is enabled (§4.1), mirroring 1218 (§4.7).
 - **Item-read state**: *wide*, *failed*, and the flags dword last returned by 1207. 1211 and 1212 set it for one item and restore the previous value afterwards. The wide-stats export 1320 reads the same state when the game calls it from inside a decode.
 - **Item being written**: the item 1218 is serializing, so 1235 can check its runeword flag.
 - **Batch-failed**: two latches (§1.7). The character latch is set when 1058 fails and cleared at the start of the next 1058. The stash latch is set when 1216, 1217 or 1104 fails. 1221 aborts if either is set, then clears both.
@@ -354,7 +354,7 @@ Arguments: context, item bytes, byte length, from-save flag, an optional 32-bit 
 
 **Format probe.** The flags dword is at byte 0, or at byte 2 when the from-save flag is set and the version is below `0x61` (old records carry a two-byte prefix). Then:
 - bit 19 clear: a retail item;
-- bit 19 set: a wide item, allowed only when the version is at least `0x61`, the next byte is 5, and either the from-save flag is clear or the read context is wide.
+- bit 19 set: a wide item, allowed only when the version is at least `0x61`, the next byte is 5, and either the from-save flag is clear, an open read context is wide, or no read context is open and extended is enabled. This mirrors 1218 (§4.7) for standalone save-format item serialization outside an active save-file read context (such as infinite-stock vendor duplication, inactive-room storage, or UI item links), while an open retail read context still refuses wide items even when extended is enabled.
 
 A record too short for the dword, or a wide item that is not allowed, is refused without calling the game: the item-read *failed* flag is set, the error flag becomes 1, the 32-bit out value becomes 0, and the result is 0.
 
@@ -428,7 +428,7 @@ The list fails on: an id of 32768 or more, a missing ItemStatCost row, `Save Bit
 Arguments: item, buffer, 64-bit capacity, for-save flag, then two integer pass-through arguments and a pointer pass-through argument. All seven go to the original.
 
 1. While saving is disabled (§1.7), return 0 without calling original; with the for-save flag set, also fail the write.
-2. Open a write context. With the for-save flag clear (a packet item) it is wide. With the flag set it copies the outer *wide*, or, with no outer context, is wide exactly when extended is enabled. Its failure is copied outward only when the for-save flag is set.
+2. Open a write context. With the for-save flag clear (a packet item) it is wide. With the flag set it copies the outer *wide*, or, with no outer context, is wide exactly when extended is enabled (matching the standalone probe rule of 1211 and 1212, §4.1). Its failure is copied outward only when the for-save flag is set.
 3. Remember the item as the item being written (§2) and call original.
 4. A result of 0 or less marks the outer context failed. A failure inside the nested context makes the result 0.
 5. Restore the item being written and the outer context, and return the result.
@@ -708,6 +708,9 @@ The bindings every save write needs are listed in §1.7.
 | V-1211-3 | a wide item whose decoder calls 1320 | 1211 | 1320 reads wide; a truncated property list fails the decode |
 | V-1211-1 | flags with bit 19 set, next byte 4, version `0x69`, wide read context | 1211 | 0, error flag 1, the 32-bit out value 0 and nothing beside it written |
 | V-1211-2 | bit 19 set, next byte 5, version `0x60` | 1211 | 0, error flag 1 |
+| V-1211-4 | standalone `forSave=1` / `fromSave=1` round-trip, no read context, extended enabled | 1218, 1212, 1211 | wide serialized and decoded cleanly; bad marker or version `0x60` still refused |
+| V-1211-5 | standalone `fromSave=1`, no read context, extended disabled | 1212, 1211 | wide item refused; retail item accepted |
+| V-1211-6 | open retail read context, extended enabled, wide item with `fromSave=1` | 1212, 1211 | refused; read context marked failed by 1212 |
 | V-1207-1 | stream bytes `10 00 88 00 05` | 1207 | flags with bytes `10 00 80 00`; 40 bits read; no failure |
 | V-1207-2 | stream bytes `10 00 88 00 03` | 1207 | flags with bytes `10 00 80 00`; item failed |
 | V-1222-1 | wide, flags bytes `10 00 80 00` | 1222 | writes `10 00 88 00`, then 5 in 8 bits |

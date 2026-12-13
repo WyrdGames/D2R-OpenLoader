@@ -4660,6 +4660,361 @@ void test_V293_sidecar_cleanup() {
     }
 }
 
+struct StandaloneRoundTripState {
+    uint32_t flags = 0;
+    uint32_t affix = 0;
+    int32_t fileIndex = 0;
+    uint32_t rareName = 0;
+    uint32_t statId = 0;
+    int32_t statValue = 0;
+    std::vector<uint8_t> bytes;
+    uint32_t headerFlags = 0;
+    size_t headerBits = 0;
+    bool headerWide = false;
+    uint32_t decodedFlags = 0;
+    uint32_t decodedAffix = 0;
+    uint32_t decodedIdentity = 0;
+    uint32_t decodedRareName = 0;
+    uint32_t decodedStatId = 0;
+    uint32_t decodedStatVal = 0;
+    uint32_t decodedStatEnd = 0;
+    bool decodeWide = false;
+};
+
+StandaloneRoundTripState* g_standalone = nullptr;
+
+void body_standalone_serialize() {
+    auto* st = g_standalone;
+    CR_CHECK(st != nullptr);
+    if (!st) return;
+
+    FakeItemData itemData{};
+    itemData.flags = st->flags;
+    itemData.fileIndex = st->fileIndex;
+    FakeStatList statList{};
+    statList.set(st->statId, 0, st->statValue);
+    FakeUnit unit{};
+    unit.kind = kKindItem;
+    unit.data = &itemData;
+    unit.statList = &statList;
+
+    FakeStream out{};
+    ex<WriteFieldFn>(1222)(&out, st->flags, 32);
+    ex<WriteFieldFn>(1235)(&out, st->affix, 11);
+    call_1208(ex<SetUniqueFn>(1208), &unit, &out);
+    ex<WriteFieldFn>(1236)(&out, st->rareName, 8);
+    ex<void(void*, void*, void*)>(1224)(&unit, &out, &statList);
+    ex<void(void*)>(1225)(&out);
+
+    size_t usedBytes = (out.pos + 7) / 8;
+    st->bytes.assign(out.bytes, out.bytes + usedBytes);
+    g_orig_ret = out.error == 0 ? static_cast<int32_t>(usedBytes) : 0;
+}
+
+void body_standalone_header() {
+    auto* st = g_standalone;
+    CR_CHECK(st != nullptr);
+    if (!st) return;
+
+    FakeStream in{};
+    CR_CHECK(st->bytes.size() <= sizeof(in.bytes));
+    std::memcpy(in.bytes, st->bytes.data(), st->bytes.size());
+    in.limit = st->bytes.size() * 8;
+    st->headerWide = tl_item_read.wide;
+    st->headerFlags = ex<ReadFieldFn>(1207)(&in, 32);
+    st->headerBits = in.pos;
+    g_orig_ret = in.error == 0 ? static_cast<int32_t>((in.pos + 7) / 8) : 0;
+}
+
+void body_standalone_decode() {
+    auto* st = g_standalone;
+    CR_CHECK(st != nullptr);
+    if (!st) return;
+
+    FakeStream in{};
+    CR_CHECK(st->bytes.size() <= sizeof(in.bytes));
+    std::memcpy(in.bytes, st->bytes.data(), st->bytes.size());
+    in.limit = st->bytes.size() * 8;
+    st->decodeWide = tl_item_read.wide;
+    st->decodedFlags = ex<ReadFieldFn>(1207)(&in, 32);
+    st->decodedAffix = ex<ReadFieldFn>(1237)(&in, 11);
+    st->decodedIdentity = ex<ReadFieldFn>(1209)(&in, 12);
+    st->decodedRareName = ex<ReadFieldFn>(1238)(&in, 8);
+    uint32_t idBits = tl_item_read.wide ? 16u : 9u;
+    st->decodedStatId = fake_bit_read(&in, idBits);
+    st->decodedStatVal = fake_bit_read(&in, 8);
+    st->decodedStatEnd = fake_bit_read(&in, idBits);
+    g_orig_ret = in.error == 0 ? static_cast<int32_t>((in.pos + 7) / 8) : 0;
+}
+
+void body_read_invalid_wide_identity() {
+    FakeStream bad{};
+    bad.put(0x8000u, 16);
+    bad.pos = 0;
+    ex<ReadFieldFn>(1209)(&bad, 12);
+}
+
+// V294: standalone 1218(forSave=1) -> 1212(fromSave=1) -> 1211(fromSave=1) symmetry and retail-save guard.
+void test_V294_standalone_item_decode_symmetry() {
+    REQUIRE_EXPORT(ser, SerializeFn, 1218);
+    REQUIRE_EXPORT(hdr, HeaderFn, 1212);
+    REQUIRE_EXPORT(dec, DecodeFn, 1211);
+
+    g_isc.clear();
+    isc(7, save(8));
+    isc(600, save(8));
+
+    std::vector<uint8_t> wideSerialized;
+    std::vector<uint8_t> retailSerialized;
+
+    // 1. Standalone extended round-trip (tl_read_context == nullptr, settings().extended == true).
+    {
+        ExtendedOn extendedOn;
+        reset_fakes();
+        StandaloneRoundTripState st{};
+        st.flags = 0x00800010u;
+        st.affix = 0x1234u;
+        st.fileIndex = 0x1234;
+        st.rareName = 0x1234u;
+        st.statId = 600u;
+        st.statValue = 42;
+        g_standalone = &st;
+
+        g_orig_body = &body_standalone_serialize;
+        int32_t written = ser(nullptr, nullptr, 256, 1, 0, 0, nullptr);
+        CR_CHECK(written > 0);
+        CR_CHECK(g_orig_saw_write_wide);
+        CR_CHECK_EQ(st.bytes.size(), static_cast<size_t>(written));
+        CR_CHECK((rd32(st.bytes.data()) & kItemFormatBit) != 0u);
+        CR_CHECK_EQ(st.bytes[4], kItemFormatByte);
+        wideSerialized = st.bytes;
+
+        g_orig_calls = 0;
+        g_orig_body = &body_standalone_header;
+        int32_t hdrBytes = hdr(nullptr, st.bytes.data(), static_cast<int64_t>(st.bytes.size()), 1, nullptr, 0x69);
+        CR_CHECK_EQ(hdrBytes, 5);
+        CR_CHECK_EQ(g_orig_calls, 1);
+        CR_CHECK(g_orig_saw_item_wide);
+        CR_CHECK(st.headerWide);
+        CR_CHECK_EQ(st.headerFlags, 0x00800010u);
+        CR_CHECK_EQ(st.headerBits, size_t{40});
+        CR_CHECK(!tl_item_read.wide);
+        CR_CHECK(!tl_item_read.failed);
+
+        g_orig_calls = 0;
+        g_orig_body = &body_standalone_decode;
+        int32_t outVal = 0;
+        int32_t err = 0;
+        uint32_t decBytes = dec(nullptr, st.bytes.data(), static_cast<int64_t>(st.bytes.size()), 1, &outVal, 0x69, &err);
+        CR_CHECK_EQ(decBytes, static_cast<uint32_t>(st.bytes.size()));
+        CR_CHECK_EQ(g_orig_calls, 1);
+        CR_CHECK_EQ(err, 0);
+        CR_CHECK_EQ(outVal, 0x17E);
+        CR_CHECK(g_orig_saw_item_wide);
+        CR_CHECK(st.decodeWide);
+        CR_CHECK_EQ(st.decodedFlags, 0x00800010u);
+        CR_CHECK_EQ(st.decodedAffix, 0x1234u);
+        CR_CHECK_EQ(st.decodedIdentity, 0x1234u);
+        CR_CHECK_EQ(st.decodedRareName, 0x1234u);
+        CR_CHECK_EQ(st.decodedStatId, 600u);
+        CR_CHECK_EQ(st.decodedStatVal, 42u);
+        CR_CHECK_EQ(st.decodedStatEnd, kWideStatEnd);
+        CR_CHECK(!tl_item_read.wide);
+        CR_CHECK(!tl_item_read.failed);
+
+        // Standalone retail buffer still decodes non-wide when extended is enabled.
+        reset_fakes();
+        auto plain = item_bytes(0x00800010u, -1);
+        g_orig_ret = 12;
+        CR_CHECK_EQ(hdr(nullptr, plain.data(), static_cast<int64_t>(plain.size()), 1, nullptr, 0x69), 12);
+        CR_CHECK(!g_orig_saw_item_wide);
+        err = 0;
+        CR_CHECK_EQ(dec(nullptr, plain.data(), static_cast<int64_t>(plain.size()), 1, &outVal, 0x69, &err), 12u);
+        CR_CHECK(!g_orig_saw_item_wide);
+        CR_CHECK_EQ(err, 0);
+
+        // Standalone extended probe still rejects bad marker, old version, and truncated header.
+        auto badMarker = item_bytes(0x00880010u, 4);
+        auto oldWide = item_bytes(0x00880010u, 5, true);
+        reset_fakes();
+        g_orig_ret = 13;
+        CR_CHECK_EQ(hdr(nullptr, badMarker.data(), 13, 1, nullptr, 0x69), 0);
+        CR_CHECK_EQ(g_orig_calls, 0);
+        outVal = 1;
+        err = 0;
+        CR_CHECK_EQ(dec(nullptr, badMarker.data(), 13, 1, &outVal, 0x69, &err), 0u);
+        CR_CHECK_EQ(err, 1);
+        CR_CHECK_EQ(outVal, 0);
+        CR_CHECK_EQ(g_orig_calls, 0);
+
+        CR_CHECK_EQ(hdr(nullptr, oldWide.data(), static_cast<int64_t>(oldWide.size()), 1, nullptr, 0x60), 0);
+        err = 0;
+        CR_CHECK_EQ(dec(nullptr, oldWide.data(), static_cast<int64_t>(oldWide.size()), 1, &outVal, 0x60, &err), 0u);
+        CR_CHECK_EQ(err, 1);
+        CR_CHECK_EQ(hdr(nullptr, wideSerialized.data(), 4, 1, nullptr, 0x69), 0);
+        err = 0;
+        CR_CHECK_EQ(dec(nullptr, wideSerialized.data(), 4, 1, &outVal, 0x69, &err), 0u);
+        CR_CHECK_EQ(err, 1);
+        CR_CHECK_EQ(g_orig_calls, 0);
+
+        // Prior probe refusal must not poison subsequent valid standalone decodes.
+        CR_CHECK(tl_item_read.failed);
+        g_orig_ret = 13;
+        CR_CHECK_EQ(hdr(nullptr, wideSerialized.data(), static_cast<int64_t>(wideSerialized.size()), 1, nullptr, 0x69), 13);
+        err = 0;
+        CR_CHECK_EQ(dec(nullptr, wideSerialized.data(), static_cast<int64_t>(wideSerialized.size()), 1, &outVal, 0x69, &err), 13u);
+        CR_CHECK_EQ(err, 0);
+        CR_CHECK_EQ(g_orig_calls, 2);
+
+        // Field reader failure during standalone wide decode still fails cleanly with tl_read_context == nullptr.
+        reset_fakes();
+        g_orig_ret = 13;
+        g_orig_body = &body_read_invalid_wide_identity;
+        err = 0;
+        CR_CHECK_EQ(dec(nullptr, wideSerialized.data(), static_cast<int64_t>(wideSerialized.size()), 1, &outVal, 0x69, &err), 0u);
+        CR_CHECK_EQ(err, 1);
+        CR_CHECK(!tl_item_read.wide);
+        CR_CHECK(!tl_item_read.failed);
+        CR_CHECK_EQ(hdr(nullptr, wideSerialized.data(), static_cast<int64_t>(wideSerialized.size()), 1, nullptr, 0x69), 0);
+        CR_CHECK(!tl_item_read.wide);
+        CR_CHECK(!tl_item_read.failed);
+
+        g_standalone = nullptr;
+    }
+
+    // 2. Standalone retail mode (tl_read_context == nullptr, settings().extended == false).
+    {
+        set_extended(false);
+        reset_fakes();
+        g_orig_ret = 13;
+        CR_CHECK_EQ(hdr(nullptr, wideSerialized.data(), static_cast<int64_t>(wideSerialized.size()), 1, nullptr, 0x69), 0);
+        CR_CHECK_EQ(g_orig_calls, 0);
+        int32_t outVal = 1;
+        int32_t err = 0;
+        CR_CHECK_EQ(dec(nullptr, wideSerialized.data(), static_cast<int64_t>(wideSerialized.size()), 1, &outVal, 0x69, &err), 0u);
+        CR_CHECK_EQ(err, 1);
+        CR_CHECK_EQ(outVal, 0);
+        CR_CHECK_EQ(g_orig_calls, 0);
+
+        reset_fakes();
+        StandaloneRoundTripState st{};
+        st.flags = 0x00800010u;
+        st.affix = 0x123u;
+        st.fileIndex = 0x123;
+        st.rareName = 0x7Fu;
+        st.statId = 7u;
+        st.statValue = 42;
+        g_standalone = &st;
+
+        g_orig_body = &body_standalone_serialize;
+        int32_t written = ser(nullptr, nullptr, 256, 1, 0, 0, nullptr);
+        CR_CHECK(written > 0);
+        CR_CHECK(!g_orig_saw_write_wide);
+        CR_CHECK((rd32(st.bytes.data()) & kItemFormatBit) == 0u);
+        retailSerialized = st.bytes;
+
+        g_orig_calls = 0;
+        g_orig_body = &body_standalone_header;
+        CR_CHECK_EQ(hdr(nullptr, st.bytes.data(), static_cast<int64_t>(st.bytes.size()), 1, nullptr, 0x69), 4);
+        CR_CHECK_EQ(g_orig_calls, 1);
+        CR_CHECK(!g_orig_saw_item_wide);
+        CR_CHECK(!st.headerWide);
+        CR_CHECK_EQ(st.headerFlags, 0x00800010u);
+        CR_CHECK_EQ(st.headerBits, size_t{32});
+
+        g_orig_calls = 0;
+        g_orig_body = &body_standalone_decode;
+        outVal = 0;
+        err = 0;
+        CR_CHECK_EQ(dec(nullptr, st.bytes.data(), static_cast<int64_t>(st.bytes.size()), 1, &outVal, 0x69, &err),
+                    static_cast<uint32_t>(st.bytes.size()));
+        CR_CHECK_EQ(g_orig_calls, 1);
+        CR_CHECK_EQ(err, 0);
+        CR_CHECK(!g_orig_saw_item_wide);
+        CR_CHECK(!st.decodeWide);
+        CR_CHECK_EQ(st.decodedFlags, 0x00800010u);
+        CR_CHECK_EQ(st.decodedAffix, 0x123u);
+        CR_CHECK_EQ(st.decodedIdentity, 0x123u);
+        CR_CHECK_EQ(st.decodedRareName, 0x7Fu);
+        CR_CHECK_EQ(st.decodedStatId, 7u);
+        CR_CHECK_EQ(st.decodedStatVal, 42u);
+        CR_CHECK_EQ(st.decodedStatEnd, kRetailStatEnd);
+        g_standalone = nullptr;
+    }
+
+    // 3. Active retail save-read context must still reject wide items even with extended enabled.
+    {
+        ExtendedOn extendedOn;
+        reset_fakes();
+        g_orig_ret = 13;
+        {
+            CtxScope rc(tl_read_context, false);
+            int32_t outVal = 1;
+            int32_t err = 0;
+            CR_CHECK_EQ(dec(nullptr, wideSerialized.data(), static_cast<int64_t>(wideSerialized.size()), 1, &outVal, 0x69, &err), 0u);
+            CR_CHECK_EQ(err, 1);
+            CR_CHECK_EQ(outVal, 0);
+            CR_CHECK_EQ(g_orig_calls, 0);
+            CR_CHECK_EQ(hdr(nullptr, wideSerialized.data(), static_cast<int64_t>(wideSerialized.size()), 1, nullptr, 0x69), 0);
+            CR_CHECK_EQ(g_orig_calls, 0);
+            CR_CHECK(rc.ctx().failed);
+        }
+        {
+            CtxScope rc(tl_read_context, false);
+            int32_t outVal = 0;
+            int32_t err = 0;
+            CR_CHECK_EQ(hdr(nullptr, retailSerialized.data(), static_cast<int64_t>(retailSerialized.size()), 1, nullptr, 0x69), 13);
+            CR_CHECK(!g_orig_saw_item_wide);
+            CR_CHECK_EQ(dec(nullptr, retailSerialized.data(), static_cast<int64_t>(retailSerialized.size()), 1, &outVal, 0x69, &err), 13u);
+            CR_CHECK(!g_orig_saw_item_wide);
+            CR_CHECK_EQ(err, 0);
+            CR_CHECK(!rc.ctx().failed);
+        }
+    }
+
+    // 4. Active extended save-read context and packet decode (fromSave=0) keep accepting wide items.
+    {
+        ExtendedOn extendedOn;
+        reset_fakes();
+        g_orig_ret = 13;
+        CtxScope rc(tl_read_context, true);
+        int32_t outVal = 0;
+        int32_t err = 0;
+        CR_CHECK_EQ(hdr(nullptr, wideSerialized.data(), static_cast<int64_t>(wideSerialized.size()), 1, nullptr, 0x69), 13);
+        CR_CHECK(g_orig_saw_item_wide);
+        CR_CHECK_EQ(dec(nullptr, wideSerialized.data(), static_cast<int64_t>(wideSerialized.size()), 1, &outVal, 0x69, &err), 13u);
+        CR_CHECK(g_orig_saw_item_wide);
+        CR_CHECK_EQ(err, 0);
+        CR_CHECK(!rc.ctx().failed);
+    }
+    for (bool ext : {false, true}) {
+        set_extended(ext);
+        reset_fakes();
+        g_orig_ret = 13;
+        int32_t outVal = 0;
+        int32_t err = 0;
+        CR_CHECK_EQ(hdr(nullptr, wideSerialized.data(), static_cast<int64_t>(wideSerialized.size()), 0, nullptr, 0x69), 13);
+        CR_CHECK(g_orig_saw_item_wide);
+        CR_CHECK_EQ(dec(nullptr, wideSerialized.data(), static_cast<int64_t>(wideSerialized.size()), 0, &outVal, 0x69, &err), 13u);
+        CR_CHECK(g_orig_saw_item_wide);
+        CR_CHECK_EQ(err, 0);
+
+        CtxScope rc(tl_read_context, false);
+        CR_CHECK_EQ(hdr(nullptr, wideSerialized.data(), static_cast<int64_t>(wideSerialized.size()), 0, nullptr, 0x69), 13);
+        CR_CHECK(g_orig_saw_item_wide);
+        CR_CHECK_EQ(dec(nullptr, wideSerialized.data(), static_cast<int64_t>(wideSerialized.size()), 0, &outVal, 0x69, &err), 13u);
+        CR_CHECK(g_orig_saw_item_wide);
+        CR_CHECK_EQ(err, 0);
+        CR_CHECK(!rc.ctx().failed);
+    }
+
+    set_extended(false);
+    g_standalone = nullptr;
+    g_orig_body = nullptr;
+    g_isc.clear();
+    reset_fakes();
+}
+
 } // namespace
 
 int main() {
@@ -4756,6 +5111,7 @@ int main() {
         test_V291_charselect_extended_gf_alignment();
         test_V292_set_unique_r14_contract();
         test_V293_sidecar_cleanup();
+        test_V294_standalone_item_decode_symmetry();
 
         test_V199_unbound_bindings();
         reset_fakes();

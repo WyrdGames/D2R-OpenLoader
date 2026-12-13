@@ -313,10 +313,6 @@ struct PoisonSources {
 
 static_assert(sizeof(PoisonSources) == 24);
 
-struct Price3 {
-    int32_t a, b, c;
-};
-
 struct ParamBlock {
     int32_t first;
     int32_t third;

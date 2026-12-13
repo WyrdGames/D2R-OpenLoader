@@ -3075,36 +3075,171 @@ void test_skills_family() {
     }
     /* S15 */ {
         reset_test_state();
+        auto propPrices = ex<void (*)(void*, int32_t*, int32_t*, int32_t*, uint32_t)>(1297);
         g_isc_rows[50].priceMultiply = 1024;
+        g_isc_rows[52].priceMultiply = 4096;
+        g_isc_rows[52].priceAdd = 500;
         FakeStatList sl(kExt, kItem, nullptr);
-        add_full_entry(&sl, 50, 0, 10);
-        FakeUnit item = make_unit(kItem, &sl);
-        Price3 in{100, 100, 100}, out{};
-        auto* r = ex<Price3* (*)(Price3*, void*, void*, Price3*, uint32_t)>(1297)(
-            &out, &item, &item, &in, 1);
-        CR_CHECK(r == &out);
-        CR_CHECK_EQ(out.a, 1100);
-        CR_CHECK_EQ(out.b, 1100);
-        CR_CHECK_EQ(out.c, 1100);
-        Price3 out0{};
-        ex<Price3* (*)(Price3*, void*, void*, Price3*, uint32_t)>(1297)(&out0, &item, &item, &in, 0);
-        CR_CHECK_EQ(out0.a, 100);
+        add_base_entry(&sl, 50, 0, 3);
+        add_full_entry(&sl, 50, 0, 13);
+        add_both(&sl, 52, 0, 7);
+        add_full_entry(&sl, 600, 0, 9);
+        add_full_entry(&sl, 32768, 0, 9);
+        FakeUnit item = make_unit(kItem, &sl, 0x12345678u);
+        item.classId = 0x24681357;
+        int32_t a = 100, b = 200, c = 300;
+        propPrices(&item, &a, &b, &c, 1);
+        CR_CHECK_EQ(item.type, kItem);
+        CR_CHECK_EQ(item.classId, 0x24681357);
+        CR_CHECK_EQ(item.id, 0x12345678u);
+        CR_CHECK(item.statList == &sl);
+        CR_CHECK_EQ(a, 1100);
+        CR_CHECK_EQ(b, 2200);
+        CR_CHECK_EQ(c, 3300);
 
-        /* S15b: priceMode 4 uses TimeBasedStatValue midpoint (min + max) / 2 */
+        int32_t a0 = 100, b0 = 200, c0 = 300;
+        propPrices(&item, &a0, &b0, &c0, 0);
+        propPrices(nullptr, &a0, &b0, &c0, 1);
+        propPrices(&item, nullptr, &b0, &c0, 1);
+        propPrices(&item, &a0, nullptr, &c0, 1);
+        propPrices(&item, &a0, &b0, nullptr, 1);
+        FakeUnit noListItem = make_unit(kItem, nullptr, 99u);
+        propPrices(&noListItem, &a0, &b0, &c0, 1);
+        FakeStatList slPlain(0, kItem, nullptr);
+        add_base_entry(&slPlain, 50, 0, 10);
+        FakeUnit plainItem = make_unit(kItem, &slPlain, 100u);
+        propPrices(&plainItem, &a0, &b0, &c0, 1);
+        CR_CHECK(a0 == 100 && b0 == 200 && c0 == 300);
+        CR_CHECK_EQ(item.type, kItem);
+        CR_CHECK_EQ(item.classId, 0x24681357);
+        CR_CHECK_EQ(item.id, 0x12345678u);
+
+        g_isc_rows[55].priceMultiply = 100;
+        g_isc_rows[55].priceAdd = 100;
+        FakeStatList slNeg(kExt, kItem, nullptr);
+        add_full_entry(&slNeg, 55, 0, -5);
+        FakeUnit itemNeg = make_unit(kItem, &slNeg);
+        int32_t an = 100, bn = 100, cn = 100;
+        propPrices(&itemNeg, &an, &bn, &cn, 1);
+        CR_CHECK_EQ(an, 152);
+        CR_CHECK_EQ(bn, 152);
+        CR_CHECK_EQ(cn, 152);
+
+        g_isc_rows[58].priceMultiply = 1024;
+        g_isc_rows[58].priceAdd = 50;
+        g_isc_rows[58].valShift = 8;
+        FakeStatList slSh(kExt, kItem, nullptr);
+        add_full_entry(&slSh, 58, 0, 2560);
+        FakeUnit itemSh = make_unit(kItem, &slSh);
+        int32_t aSh = 100, bSh = 200, cSh = 300;
+        propPrices(&itemSh, &aSh, &bSh, &cSh, 2);
+        CR_CHECK_EQ(aSh, 625);
+        CR_CHECK_EQ(bSh, 1225);
+        CR_CHECK_EQ(cSh, 1825);
+    }
+    /* S15b */ {
         reset_test_state();
+        auto propPrices = ex<void (*)(void*, int32_t*, int32_t*, int32_t*, uint32_t)>(1297);
         g_isc_rows[51].priceMode = 4;
         g_isc_rows[51].priceMultiply = 1024;
         g_time.minOut = 6;
         g_time.maxOut = 14;
         FakeStatList sl4(kExt, kItem, nullptr);
         add_full_entry(&sl4, 51, 0, 0x1234);
-        FakeUnit item4 = make_unit(kItem, &sl4);
-        Price3 out4{};
-        ex<Price3* (*)(Price3*, void*, void*, Price3*, uint32_t)>(1297)(
-            &out4, &item4, &item4, &in, 1);
+        FakeUnit item4 = make_unit(kItem, &sl4, 0x55AA55AAu);
+        item4.classId = 77;
+        int32_t a4 = 100, b4 = 200, c4 = 300;
+        propPrices(&item4, &a4, &b4, &c4, 1);
         CR_CHECK_EQ(g_time.valueCalls, 1);
         CR_CHECK_EQ(g_time.lastPacked, 0x1234u);
-        CR_CHECK_EQ(out4.a, 1100);
+        CR_CHECK_EQ(a4, 1100);
+        CR_CHECK_EQ(b4, 2200);
+        CR_CHECK_EQ(c4, 3300);
+        CR_CHECK_EQ(item4.type, kItem);
+        CR_CHECK_EQ(item4.classId, 77);
+        CR_CHECK_EQ(item4.id, 0x55AA55AAu);
+
+        g_isc_rows[51].priceAdd = 500;
+        g_time.minOut = -5;
+        g_time.maxOut = 2;
+        int32_t an4 = 100, bn4 = 100, cn4 = 100;
+        propPrices(&item4, &an4, &bn4, &cn4, 1);
+        CR_CHECK_EQ(an4, 500);
+        CR_CHECK_EQ(bn4, 500);
+        CR_CHECK_EQ(cn4, 500);
+    }
+    /* S15c */ {
+        reset_test_state();
+        auto propPrices = ex<void (*)(void*, int32_t*, int32_t*, int32_t*, uint32_t)>(1297);
+        FakeSkillRow sr1{};
+        sr1.costMult = 2048;
+        sr1.costAdd = 40;
+        g_skill_rows[5] = &sr1;
+        g_isc_rows[53].priceMode = 1;
+        FakeStatList sl1(kExt, kItem, nullptr);
+        add_full_entry(&sl1, 53, 5, 4);
+        add_full_entry(&sl1, 53, 999, 4);
+        add_full_entry(&sl1, 53, 32768, 4);
+        FakeUnit item1 = make_unit(kItem, &sl1);
+        int32_t a1 = 100, b1 = 100, c1 = 100;
+        propPrices(&item1, &a1, &b1, &c1, 1);
+        CR_CHECK_EQ(a1, 940);
+        CR_CHECK_EQ(b1, 340);
+        CR_CHECK_EQ(c1, 940);
+
+        FakeSkillRow sr2{};
+        sr2.costMult = 2048;
+        sr2.costAdd = 20;
+        g_skill_rows[7] = &sr2;
+        uint32_t chargeLayer = (7u << 6) | 4u;
+        for (uint8_t m : {uint8_t{2}, uint8_t{3}}) {
+            g_isc_rows[54].priceMode = m;
+            FakeStatList sl2(kExt, kItem, nullptr);
+            add_full_entry(&sl2, 54, chargeLayer, 999);
+            FakeUnit item2 = make_unit(kItem, &sl2);
+            int32_t a2 = 100, b2 = 200, c2 = 300;
+            propPrices(&item2, &a2, &b2, &c2, 2);
+            CR_CHECK_EQ(a2, 510);
+            CR_CHECK_EQ(b2, 410);
+            CR_CHECK_EQ(c2, 1510);
+            g_data_tables.layerShift = 0;
+            int32_t aBad = 100, bBad = 200, cBad = 300;
+            propPrices(&item2, &aBad, &bBad, &cBad, 2);
+            CR_CHECK(aBad == 100 && bBad == 200 && cBad == 300);
+            g_data_tables.layerShift = 6;
+        }
+
+        g_isc_rows[56].priceMode = 0;
+        g_isc_rows[56].priceMultiply = 1024;
+        g_isc_rows[56].priceAdd = 10;
+        FakeStatList slOv(kExt, kItem, nullptr);
+        add_full_entry(&slOv, 56, 0, 1);
+        FakeUnit itemOv = make_unit(kItem, &slOv);
+        int32_t aOv = 70000, bOv = 500, cOv = 1000;
+        propPrices(&itemOv, &aOv, &bOv, &cOv, 1);
+        CR_CHECK_EQ(aOv, 139642);
+        CR_CHECK_EQ(bOv, 510);
+        CR_CHECK_EQ(cOv, 1010);
+
+        int32_t aBd = 65535, bBd = 500, cBd = 1000;
+        propPrices(&itemOv, &aBd, &bBd, &cBd, 1);
+        CR_CHECK_EQ(aBd, 131080);
+        CR_CHECK_EQ(bBd, 1010);
+        CR_CHECK_EQ(cBd, 2010);
+
+        FakeSkillRow srOv{};
+        srOv.costMult = 1024;
+        srOv.costAdd = 0;
+        g_skill_rows[8] = &srOv;
+        g_isc_rows[57].priceMode = 1;
+        FakeStatList slOv1(kExt, kItem, nullptr);
+        add_full_entry(&slOv1, 57, 8, 1);
+        FakeUnit itemOv1 = make_unit(kItem, &slOv1);
+        int32_t aOv1 = 70000, bOv1 = 5000, cOv1 = 1000;
+        propPrices(&itemOv1, &aOv1, &bOv1, &cOv1, 1);
+        CR_CHECK_EQ(aOv1, 139632);
+        CR_CHECK_EQ(bOv1, 6024);
+        CR_CHECK_EQ(cOv1, 1000);
     }
     /* S16-S17 */ {
         reset_test_state();
