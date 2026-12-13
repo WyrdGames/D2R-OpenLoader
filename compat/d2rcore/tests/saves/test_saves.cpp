@@ -4660,6 +4660,103 @@ void test_V293_sidecar_cleanup() {
     }
 }
 
+std::map<const void*, std::string> g_fake_handle_paths;
+bool fake_handle_paths(void* holder, char* buf, size_t cap) {
+    if (!holder || !buf || cap == 0) return false;
+    auto it = g_fake_handle_paths.find(holder);
+    if (it == g_fake_handle_paths.end() || it->second.empty() || it->second.size() + 1 > cap)
+        return false;
+    std::memcpy(buf, it->second.c_str(), it->second.size() + 1);
+    return true;
+}
+
+// V295: ol_cr_saves_has_inflight_writes tracks concurrent 1061 writes until 1062 closes each handle.
+void test_V295_inflight_writes() {
+    REQUIRE_EXPORT(wr, WriteD2sFn, 1061);
+    REQUIRE_EXPORT(cl, int32_t(void*), 1062);
+
+    struct ResetGuard {
+        ~ResetGuard() {
+            std::map<const void*, std::string>().swap(g_fake_handle_paths);
+            resolve_bindings(g_bindings->get(), g_exports);
+        }
+    } guard;
+
+    CR_CHECK(!ol_cr_saves_has_inflight_writes());
+
+    namespace fs = std::filesystem;
+    auto path_utf8 = [](const fs::path& p) -> std::string {
+        const auto u = p.u8string();
+        return std::string(reinterpret_cast<const char*>(u.data()), u.size());
+    };
+    const fs::path dir = fs::temp_directory_path() / "ol_saves_inflight_test";
+
+    ol::cr::Bindings b;
+    setup_bindings(b);
+    Binder binder{b};
+    bind_fn(binder, "core.fs.handle_path", &fake_handle_paths);
+    resolve_bindings(b.get(), g_exports);
+    reset_file_fakes();
+
+    CR_CHECK(!ol_cr_saves_has_inflight_writes());
+
+    int d2sHolder = 0;
+    int d2iHolder = 0;
+    g_fake_handle_paths[&d2sHolder] = path_utf8(dir / "Hero.d2s");
+    g_fake_handle_paths[&d2iHolder] = path_utf8(dir / "SharedStashSoftCoreV2.d2i");
+
+    auto d2sImg = d2s_header(0x69, "Hero", 1);
+    auto d2iImg = stash_page(0x69, 0x80, 0);
+    uint32_t written = 0;
+
+    g_orig_ret = 0;
+    g_written = 0;
+    CR_CHECK_EQ(wr(nullptr, nullptr, 0, &written), 0);
+    CR_CHECK(!ol_cr_saves_has_inflight_writes());
+
+    g_written = static_cast<uint32_t>(d2sImg.size());
+    CR_CHECK_EQ(wr(&d2sHolder, d2sImg.data(), static_cast<uint32_t>(d2sImg.size()), &written), 0);
+    CR_CHECK(ol_cr_saves_has_inflight_writes());
+
+    g_written = static_cast<uint32_t>(d2iImg.size());
+    CR_CHECK_EQ(wr(&d2iHolder, d2iImg.data(), static_cast<uint32_t>(d2iImg.size()), &written), 0);
+    CR_CHECK(ol_cr_saves_has_inflight_writes());
+
+    CR_CHECK_EQ(cl(&d2sHolder), 0);
+    CR_CHECK(ol_cr_saves_has_inflight_writes());
+
+    CR_CHECK_EQ(cl(&d2iHolder), 0);
+    CR_CHECK(!ol_cr_saves_has_inflight_writes());
+
+    g_orig_ret = 112;
+    g_written = 0;
+    CR_CHECK_EQ(wr(&d2sHolder, d2sImg.data(), static_cast<uint32_t>(d2sImg.size()), &written), 112);
+    CR_CHECK(ol_cr_saves_has_inflight_writes());
+    CR_CHECK_EQ(cl(&d2sHolder), 0);
+    CR_CHECK(!ol_cr_saves_has_inflight_writes());
+
+    ol::cr::Bindings unboundClose;
+    setup_bindings(unboundClose, "game.fn.CloseD2sFileWithEnvironment.original");
+    Binder ub{unboundClose};
+    bind_fn(ub, "core.fs.handle_path", &fake_handle_paths);
+    resolve_bindings(unboundClose.get(), g_exports);
+    reset_file_fakes();
+
+    CR_CHECK(!ol_cr_saves_has_inflight_writes());
+    g_orig_ret = 0;
+    g_written = static_cast<uint32_t>(d2sImg.size());
+    CR_CHECK_EQ(wr(&d2sHolder, d2sImg.data(), static_cast<uint32_t>(d2sImg.size()), &written), 0);
+    CR_CHECK(ol_cr_saves_has_inflight_writes());
+    CR_CHECK_EQ(cl(&d2sHolder), 1);
+    CR_CHECK(!ol_cr_saves_has_inflight_writes());
+
+    g_written = static_cast<uint32_t>(d2iImg.size());
+    CR_CHECK_EQ(wr(&d2iHolder, d2iImg.data(), static_cast<uint32_t>(d2iImg.size()), &written), 0);
+    CR_CHECK(ol_cr_saves_has_inflight_writes());
+    resolve_bindings(g_bindings->get(), g_exports);
+    CR_CHECK(!ol_cr_saves_has_inflight_writes());
+}
+
 struct StandaloneRoundTripState {
     uint32_t flags = 0;
     uint32_t affix = 0;
@@ -5112,6 +5209,7 @@ int main() {
         test_V292_set_unique_r14_contract();
         test_V293_sidecar_cleanup();
         test_V294_standalone_item_decode_symmetry();
+        test_V295_inflight_writes();
 
         test_V199_unbound_bindings();
         reset_fakes();

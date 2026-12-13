@@ -13,6 +13,7 @@
 #include <openloader/host/backend/ui.h>
 #include <openloader/net.h>
 #include <openloader/presentation.h>
+#include <openloader/runtime/runtime_services.h>
 
 #include <D2RLPlugin/diagnostics.h>
 
@@ -1897,10 +1898,14 @@ void HostSessionOpenLifecycle() {
 	HostSession session(registry, hostServices.snap, hostServices);
 	CHECK(session.Link());
 
-	int      readyCount = 0;
-	int      shutdownCount = 0;
-	uint32_t createdSession = 0;
-	uint32_t destroyedSession = 0;
+	struct SessionCreateProbe {
+		uint32_t sessionId    = 0;
+		bool     inActiveGame = false;
+	};
+	int                readyCount = 0;
+	int                shutdownCount = 0;
+	SessionCreateProbe created {};
+	uint32_t           destroyedSession = 0;
 	const ol_plugin observer {90001};
 	ol_subscription sub {};
 	auto& events = session.CoreRef().OpenApi().Events();
@@ -1912,9 +1917,12 @@ void HostSessionOpenLifecycle() {
 	      == OL_OK);
 	CHECK(events.Subscribe(observer, OL_EVENT_SESSION_CREATE, OL_THREAD_ANY, 0,
 	                       [](const ol_event* ev, void* ud) OL_NOEXCEPT {
-		                       *static_cast<uint32_t*>(ud) = reinterpret_cast<const ol_event_session*>(ev)->sessionId;
+		                       auto* probe          = static_cast<SessionCreateProbe*>(ud);
+		                       probe->sessionId     = reinterpret_cast<const ol_event_session*>(ev)->sessionId;
+		                       const auto* services = openloader::runtime::ActiveRuntimeServices();
+		                       probe->inActiveGame  = services != nullptr && services->lifecycle.InActiveGame();
 	                       },
-	                       &createdSession, &sub)
+	                       &created, &sub)
 	      == OL_OK);
 	CHECK(events.Subscribe(observer, OL_EVENT_SESSION_DESTROY, OL_THREAD_ANY, 0,
 	                       [](const ol_event* ev, void* ud) OL_NOEXCEPT {
@@ -1940,10 +1948,15 @@ void HostSessionOpenLifecycle() {
 	CHECK(FindRecord("openframe:open.frame.fault:43") < 0);
 	CHECK(HasRecord("openframe:open.frame.ok:43"));
 
+	const auto* runtimeServices = openloader::runtime::ActiveRuntimeServices();
+	CHECK(runtimeServices != nullptr);
+	CHECK(!runtimeServices->lifecycle.InActiveGame());
 	for (auto* s : hub.sinks) s->onGameCreate(7);
-	CHECK_EQ(createdSession, uint32_t {7});
+	CHECK_EQ(created.sessionId, uint32_t {7});
+	CHECK(created.inActiveGame);
 	for (auto* s : hub.sinks) s->onGameDestroy(7);
 	CHECK_EQ(destroyedSession, uint32_t {7});
+	CHECK(!runtimeServices->lifecycle.InActiveGame());
 
 	hub.down = true;
 	for (auto* s : hub.sinks) s->onShutdown();

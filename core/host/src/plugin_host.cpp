@@ -319,9 +319,10 @@ bool HostSession::Link() {
 		Unlink();
 		return false;
 	}
-	ownedSinks_.push_back(std::make_unique<OpenLifecycleSink>(*this));
+	// Update runtime session state before Open API session events dispatch to plugins.
 	ownedSinks_.push_back(std::make_unique<runtime::LifecycleServiceSink>(services->lifecycle));
 	ownedSinks_.push_back(std::make_unique<runtime::ThreadServiceSink>(services->thread));
+	ownedSinks_.push_back(std::make_unique<OpenLifecycleSink>(*this));
 	for (const auto& sink : ownedSinks_) {
 		if (!hub_->addSink(*sink)) {
 			Unlink();

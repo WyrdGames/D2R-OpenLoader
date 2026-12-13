@@ -377,4 +377,6 @@ void ol_cr_register_saves(ol_cr_export_table_t* exports,
 
 } // namespace ol::cr::saves
 
+extern "C" bool ol_cr_saves_has_inflight_writes(void);
+
 #endif

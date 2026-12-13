@@ -210,24 +210,12 @@ void RefreshBackupBrowserState(BackupBrowserState& browser, const std::filesyste
 }
 
 void SyncBackupTabWidgets(const NativeUiWidgetBindings& b, void* tabContainer, const SettingsDraftState& state,
-                          BackupBrowserState& browser, const std::filesystem::path& activeSaveDir, bool inActiveGame,
-                          const std::function<bool()>& inActiveGameFn) noexcept {
+                          const BackupBrowserState& browser, const std::filesystem::path& activeSaveDir,
+                          bool inActiveGame) noexcept {
 	if (tabContainer == nullptr) {
 		return;
 	}
 	try {
-		if (browser.needsRefresh) {
-			try {
-				RefreshBackupBrowserState(browser, activeSaveDir, inActiveGameFn);
-			} catch (...) {
-				browser.needsRefresh = false;
-			}
-		}
-
-		if (inActiveGame && browser.pendingConfirmAction == "restore") {
-			ClearPendingConfirm(browser);
-		}
-
 		SetCheckboxPairState(b, tabContainer, "BkAutoEnabled", state.loaderDraft.backupEnabled, true);
 		SetCheckboxPairState(b, tabContainer, "BkIncludeStash", state.loaderDraft.backupIncludeSharedStashes, true);
 		SetCarouselState(b, tabContainer, "BkMaxBackups", std::to_string(state.loaderDraft.backupMaxBackups), true);

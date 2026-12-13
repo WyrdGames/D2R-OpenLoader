@@ -456,3 +456,9 @@ bool client_streams(void* client, std::vector<SaveStream>* out) {
 }
 
 } // namespace ol::cr::saves
+
+extern "C" bool ol_cr_saves_has_inflight_writes(void) {
+    auto& w = ol::cr::saves::pending_d2s_writes();
+    std::lock_guard<std::mutex> guard(w.lock);
+    return !w.byHolder.empty();
+}
