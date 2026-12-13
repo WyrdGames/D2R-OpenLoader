@@ -2170,6 +2170,112 @@ void ScopedRequiresConfigEndToEnd() {
 	CHECK((LoadSequence() == std::vector<std::string> {"order.b", "good.plugin", "order.a"}));
 }
 
+// Terminates immediately on timeout because std::exit acquires LdrpLoaderLock and would hang on a loader deadlock.
+class ScenarioWatchdog final {
+public:
+	explicit ScenarioWatchdog(DWORD timeoutMs, const char* name) : name_(name), done_(CreateEventW(nullptr, TRUE, FALSE, nullptr)) {
+		CHECK(done_ != nullptr);
+		worker_ = std::thread([this, timeoutMs] {
+			if (WaitForSingleObject(done_, timeoutMs) == WAIT_TIMEOUT) {
+				std::fprintf(stderr, "scenario %s timed out after %lu ms\n", name_, timeoutMs);
+				std::fflush(stderr);
+				TerminateProcess(GetCurrentProcess(), 1);
+			}
+		});
+	}
+	~ScenarioWatchdog() {
+		SetEvent(done_);
+		if (worker_.joinable()) {
+			worker_.join();
+		}
+		CloseHandle(done_);
+	}
+	ScenarioWatchdog(const ScenarioWatchdog&)            = delete;
+	ScenarioWatchdog& operator=(const ScenarioWatchdog&) = delete;
+
+private:
+	const char* name_;
+	HANDLE      done_;
+	std::thread worker_;
+};
+
+bool IsRunningUnderWine() {
+	const HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+	return ntdll != nullptr && GetProcAddress(ntdll, "wine_get_version") != nullptr;
+}
+
+void Win32UiWarmup() {
+	ScenarioWatchdog watchdog(15000, "win32_ui_warmup");
+	const bool       isWine = IsRunningUnderWine();
+	if (isWine) {
+		CHECK(GetModuleHandleW(L"uxtheme.dll") == nullptr);
+	}
+
+	Game game("win32_ui_warmup");
+	game.Put(FIXTURE_DLL_win32_ui_warmup_worker, LoadScope::Mod, L"a_worker.dll");
+	game.Put(FIXTURE_DLL_win32_ui_warmup_loader, LoadScope::Mod, L"b_loader.dll");
+	const fs::path helperDir = ResolveScope(game.settings, LoadScope::Mod).pluginDirectory / L"helper";
+	fs::create_directories(helperDir);
+	openloader::test::CopyFile(FIXTURE_DLL_win32_ui_warmup_helper, helperDir / L"win32_ui_warmup_helper.dll");
+	game.settings.loadOrder = {"test.win32.warmup.worker", "test.win32.warmup.loader"};
+
+	Host host;
+	const LoadReport report = host.core->LoadStartupPlugins(game.settings);
+	CHECK_EQ(report.Count(LoadEventKind::Loaded), size_t {2});
+	CHECK_EQ(report.Count(LoadEventKind::Failed), size_t {0});
+	CHECK_EQ(report.Count(LoadEventKind::Rejected), size_t {0});
+	if (isWine) {
+		CHECK(HasRecord("ui_warmup:uxtheme:1:1"));
+	} else {
+		CHECK(FindRecord("ui_warmup:uxtheme:0:") >= 0);
+	}
+	CHECK(HasRecord("ui_warmup:loader:done:8:8"));
+
+	host.core->UnloadLoadedPlugins();
+	CHECK(HasRecord("ui_warmup:loader:unload"));
+	const int joinIdx = FindRecord("ui_warmup:worker:join:");
+	CHECK(joinIdx >= 0);
+	const std::string          joinLine    = Records()[static_cast<size_t>(joinIdx)];
+	constexpr std::string_view kJoinPrefix = "ui_warmup:worker:join:1:cycles:";
+	constexpr std::string_view kJoinSuffix = ":failed:0";
+	CHECK(joinLine.rfind(kJoinPrefix, 0) == 0);
+	CHECK(joinLine.size() > kJoinPrefix.size() + kJoinSuffix.size());
+	CHECK(joinLine.compare(joinLine.size() - kJoinSuffix.size(), kJoinSuffix.size(), kJoinSuffix) == 0);
+	const int cycles = std::stoi(joinLine.substr(kJoinPrefix.size(), joinLine.size() - kJoinPrefix.size() - kJoinSuffix.size()));
+	CHECK(cycles >= 1);
+}
+
+void Win32UiWarmupOpen() {
+	ScenarioWatchdog watchdog(15000, "win32_ui_warmup_open");
+	const bool       isWine = IsRunningUnderWine();
+	if (isWine) {
+		CHECK(GetModuleHandleW(L"uxtheme.dll") == nullptr);
+	}
+
+	Game           game("win32_ui_warmup_open");
+	const fs::path plugins = game.root / L"plugins";
+	fs::create_directories(plugins);
+	openloader::test::CopyFile(FIXTURE_DLL_win32_ui_warmup_open, plugins / L"a_open.dll");
+
+	Host                 host;
+	DirectoryLoadRequest request;
+	request.pluginDirectory = plugins;
+	request.configDirectory = game.root / L"config";
+	request.logDirectory    = game.root / L"logs";
+	request.rootDirectory   = game.root;
+	const LoadReport report = host.core->LoadPluginDirectory(request);
+	CHECK_EQ(report.Count(LoadEventKind::Loaded), size_t {1});
+	CHECK_EQ(report.Count(LoadEventKind::Failed), size_t {0});
+	if (isWine) {
+		CHECK(HasRecord("ui_warmup:open:uxtheme:1:1"));
+	} else {
+		CHECK(FindRecord("ui_warmup:open:uxtheme:0:") >= 0);
+	}
+
+	host.core->UnloadLoadedPlugins();
+	CHECK(HasRecord("ui_warmup:open:unload"));
+}
+
 }
 
 int main(int argc, char** argv) {
@@ -2238,6 +2344,8 @@ int main(int argc, char** argv) {
 		{"scoped_requires_explicit_load_order", ScopedRequiresExplicitLoadOrder},
 		{"scoped_requires_failures_and_counts", ScopedRequiresFailuresAndCounts},
 		{"scoped_requires_config_end_to_end", ScopedRequiresConfigEndToEnd},
+		{"win32_ui_warmup", Win32UiWarmup},
+		{"win32_ui_warmup_open", Win32UiWarmupOpen},
 	};
 	const auto scenario = scenarios.find(argv[1]);
 	if (scenario == scenarios.end()) {
