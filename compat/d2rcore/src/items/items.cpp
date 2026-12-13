@@ -276,24 +276,154 @@ static const ChronicleEntry kChronicle[] = {
  * Helpers (§0, §8)
  * ================================================================ */
 
-const char* Localize(const char* key) {
+const char* TryLocalize(const char* key) {
     auto fn = BFn<const char*(const char*, const char*, bool)>(
                   "game.fn.string_lookup_by_key");
-    if (!fn) return "";
+    if (!fn || !key || key[0] == '\0') return nullptr;
     const char* r = fn("d2r", key, true);
-    if (!r) {
-        auto** p = static_cast<const char**>(BVar("game.var.missing_string_text"));
-        if (p && *p) return *p;
-        return "";
-    }
+    if (!r || r[0] == '\0') return nullptr;
+    auto** missing = static_cast<const char**>(BVar("game.var.missing_string_text"));
+    if (missing && *missing && (r == *missing || std::strcmp(r, *missing) == 0))
+        return nullptr;
     return r;
 }
 
+const char* Localize(const char* key) {
+    if (const char* r = TryLocalize(key)) return r;
+    if (!BFn<const char*(const char*, const char*, bool)>("game.fn.string_lookup_by_key"))
+        return "";
+    auto** p = static_cast<const char**>(BVar("game.var.missing_string_text"));
+    return (p && *p) ? *p : "";
+}
+
 const char* ResolveTooltipNewline() {
-    auto fn = BFn<const char*(const char*, const char*, bool)>(
-                  "game.fn.string_lookup_by_key");
-    const char* r = fn ? fn("d2r", "newline", true) : nullptr;
-    return (r && r[0] != '\0') ? r : "\n";
+    const char* r = TryLocalize("newline");
+    return r ? r : "\n";
+}
+
+constexpr size_t kMaxFormatFieldWidth = 64;
+
+bool IsValidSingleIntFormat(const char* fmt) {
+    if (!fmt || fmt[0] == '\0') return false;
+    int int_specs = 0;
+    for (const char* p = fmt; *p != '\0'; ++p) {
+        if (*p != '%') continue;
+        ++p;
+        if (*p == '%') continue;
+        bool signed_only_flag = false;
+        while (*p == '-' || *p == '+' || *p == ' ' || *p == '0') {
+            if (*p == '+' || *p == ' ') signed_only_flag = true;
+            ++p;
+        }
+        size_t width = 0;
+        while (*p >= '0' && *p <= '9') {
+            width = width * 10 + static_cast<size_t>(*p - '0');
+            if (width > kMaxFormatFieldWidth) return false;
+            ++p;
+        }
+        if (*p == 'u') {
+            if (signed_only_flag) return false;
+        } else if (*p != 'd' && *p != 'i') {
+            return false;
+        }
+        if (++int_specs > 1) return false;
+    }
+    return int_specs == 1;
+}
+
+bool FormatOptionalSingleString(const char* fmt, const char* arg, char* out, size_t out_cap) {
+    if (!out || out_cap == 0) return false;
+    out[0] = '\0';
+    if (!fmt || fmt[0] == '\0') return false;
+
+    const size_t limit = out_cap - 1;
+    size_t pos = 0;
+    auto push_char = [&](char c) {
+        if (pos < limit) out[pos++] = c;
+    };
+    auto fail = [&]() {
+        out[0] = '\0';
+        return false;
+    };
+
+    int str_specs = 0;
+    for (const char* p = fmt; *p != '\0'; ++p) {
+        if (*p != '%') {
+            push_char(*p);
+            continue;
+        }
+        ++p;
+        if (*p == '%') {
+            push_char('%');
+            continue;
+        }
+        bool left_align = false;
+        if (*p == '-') {
+            left_align = true;
+            ++p;
+        }
+        size_t width = 0;
+        if (*p >= '1' && *p <= '9') {
+            while (*p >= '0' && *p <= '9') {
+                width = width * 10 + static_cast<size_t>(*p - '0');
+                if (width > kMaxFormatFieldWidth) return fail();
+                ++p;
+            }
+        }
+        if (*p != 's') return fail();
+        if (++str_specs > 1) return fail();
+
+        const char* s = arg ? arg : "";
+        const size_t slen = std::strlen(s);
+        const size_t pad = (width > slen) ? (width - slen) : 0;
+        if (!left_align) {
+            for (size_t i = 0; i < pad; ++i) push_char(' ');
+        }
+        for (size_t i = 0; i < slen; ++i) push_char(s[i]);
+        if (left_align) {
+            for (size_t i = 0; i < pad; ++i) push_char(' ');
+        }
+    }
+    out[pos] = '\0';
+    return true;
+}
+
+size_t EncodeUtf8Codepoint(uint32_t cp, char (&out)[5]) {
+    size_t n = 0;
+    if (cp == 0 || cp > 0x10FFFFu || (cp >= 0xD800u && cp <= 0xDFFFu)) {
+        n = 0;
+    } else if (cp < 0x80u) {
+        out[n++] = static_cast<char>(cp);
+    } else if (cp < 0x800u) {
+        out[n++] = static_cast<char>(0xC0u | (cp >> 6));
+        out[n++] = static_cast<char>(0x80u | (cp & 0x3Fu));
+    } else if (cp < 0x10000u) {
+        out[n++] = static_cast<char>(0xE0u | (cp >> 12));
+        out[n++] = static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu));
+        out[n++] = static_cast<char>(0x80u | (cp & 0x3Fu));
+    } else {
+        out[n++] = static_cast<char>(0xF0u | (cp >> 18));
+        out[n++] = static_cast<char>(0x80u | ((cp >> 12) & 0x3Fu));
+        out[n++] = static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu));
+        out[n++] = static_cast<char>(0x80u | (cp & 0x3Fu));
+    }
+    out[n] = '\0';
+    return n;
+}
+
+void FormatDefaultGroundSockets(char* buf, size_t cap, int32_t sockets) {
+    constexpr uint32_t kDefaultColorEscape = 0xE07Eu;
+    uint32_t cp = kDefaultColorEscape;
+    if (ol_cr_bindings_is_bound(g_b, "game.const.text_color_escape", OL_CR_BIND_CONST)) {
+        intptr_t bound = BCst("game.const.text_color_escape");
+        cp = (bound > 0 && bound <= 0x10FFFF) ? static_cast<uint32_t>(bound) : 0u;
+    }
+    char esc[5] = {};
+    if (EncodeUtf8Codepoint(cp, esc) == 0) {
+        std::snprintf(buf, cap, " [+%d]", static_cast<int>(sockets));
+    } else {
+        std::snprintf(buf, cap, " %s0[%s4+%d%s0]", esc, esc, static_cast<int>(sockets), esc);
+    }
 }
 
 void* LocalPlayer() {
@@ -671,7 +801,7 @@ void GetItemName(void* item, char* name) {
     if (!name || !item) return;
 
     ItemSettings s = GetSettings();
-    if (!s.show_ground_sockets && !s.display_item_levels) return;
+    if (!s.show_ground_sockets) return;
 
     auto gt = BFn<int32_t(const void*)>("game.fn.unit_get_type");
     if (!gt || gt(item) != BCst("game.const.unit_type_item")) return;
@@ -680,52 +810,42 @@ void GetItemName(void* item, char* name) {
     void* idata = gid ? gid(item) : nullptr;
     if (!idata) return;
 
+    auto gm = BFn<int32_t(const void*)>("game.fn.unit_get_mode");
+    int32_t mode = gm ? gm(item) : -1;
+    intptr_t mGround   = BCst("game.const.item_mode_on_ground");
+    intptr_t mDropping = BCst("game.const.item_mode_dropping");
+    if (mode != mGround && mode != mDropping) return;
+
+    if (!Ready("GetItemName", {BFld("game.field.item_data.quality"), BFld("game.field.item_data.flags")}))
+        return;
+
+    int32_t quality = F_<int32_t>(idata, BFld("game.field.item_data.quality"));
+    intptr_t qNormal   = BCst("game.const.item_quality_normal");
+    intptr_t qSuperior = BCst("game.const.item_quality_superior");
+    if (quality != qNormal && quality != qSuperior) return;
+
+    uint32_t flags = F_<uint32_t>(idata, BFld("game.field.item_data.flags"));
+    if (flags & static_cast<uint32_t>(BCst("game.const.item_flag_runeword"))) return;
+
+    auto gbs = BFn<int32_t(void*, intptr_t, int32_t)>("game.fn.unit_get_base_stat");
+    int32_t n = gbs ? gbs(item, BCst("game.const.stat_num_sockets"), 0) : 0;
+    if (n <= 0) return;
+
     intptr_t N = BCst("game.const.item_name_capacity");
-    auto append_suffix = [&](const char* suffix) {
-        if (!suffix || suffix[0] == '\0' || N <= 1) return;
-        size_t cur = std::strlen(name);
-        if (cur >= static_cast<size_t>(N - 1)) return;
-        size_t remaining = static_cast<size_t>(N) - cur - 1;
-        if (remaining > 0) std::strncat(name, suffix, remaining);
-    };
+    if (N <= 1) return;
+    size_t cur = std::strlen(name);
+    if (cur >= static_cast<size_t>(N - 1)) return;
 
-    if (s.show_ground_sockets) {
-        auto gm = BFn<int32_t(const void*)>("game.fn.unit_get_mode");
-        int32_t mode = gm ? gm(item) : -1;
-        intptr_t mGround  = BCst("game.const.item_mode_on_ground");
-        intptr_t mDropping = BCst("game.const.item_mode_dropping");
-        if ((mode == mGround || mode == mDropping) &&
-            Ready("GetItemName", {BFld("game.field.item_data.quality"), BFld("game.field.item_data.flags")})) {
-            int32_t quality = F_<int32_t>(idata, BFld("game.field.item_data.quality"));
-            intptr_t qNormal   = BCst("game.const.item_quality_normal");
-            intptr_t qSuperior = BCst("game.const.item_quality_superior");
-            uint32_t flags = F_<uint32_t>(idata, BFld("game.field.item_data.flags"));
-            if ((quality == qNormal || quality == qSuperior) &&
-                !(flags & static_cast<uint32_t>(BCst("game.const.item_flag_runeword")))) {
-                auto gbs = BFn<int32_t(void*, intptr_t, int32_t)>(
-                               "game.fn.unit_get_base_stat");
-                int32_t n = gbs ? gbs(item, BCst("game.const.stat_num_sockets"), 0) : 0;
-                if (n > 0) {
-                    const char* fmt = Localize("d2rloader:D2RLoaderGroundSocketCount");
-                    if (fmt && fmt[0] != '\0') {
-                        char buf[128];
-                        std::snprintf(buf, sizeof(buf), fmt, n);
-                        append_suffix(buf);
-                    }
-                }
-            }
-        }
+    char buf[128] = {};
+    const char* fmt = TryLocalize("d2rloader:D2RLoaderGroundSocketCount");
+    if (IsValidSingleIntFormat(fmt)) {
+        std::snprintf(buf, sizeof(buf), fmt, static_cast<int>(n));
+    } else {
+        FormatDefaultGroundSockets(buf, sizeof(buf), n);
     }
-
-    if (s.display_item_levels &&
-        Ready("GetItemName", {BFld("game.field.item_data.item_level")})) {
-        int32_t ilvl = F_<int32_t>(idata, BFld("game.field.item_data.item_level"));
-        if (ilvl > 0) {
-            char buf[32];
-            std::snprintf(buf, sizeof(buf), " (ilvl %d)", ilvl);
-            append_suffix(buf);
-        }
-    }
+    if (buf[0] == '\0') return;
+    size_t remaining = static_cast<size_t>(N) - cur - 1;
+    if (remaining > 0) std::strncat(name, buf, remaining);
 }
 
 /* 2.2 BuildItemStatDescriptionOrder (1223)
@@ -1532,13 +1652,13 @@ uint64_t DispatchWidgetTooltipWithStatRangeHint(
     }
 
     if (found && cHint) {
-        const char* h = Localize("d2rloader:D2RLoaderItemTooltipRangeHint");
-        if (h && h[0] != '\0') {
-            const char* shift = Localize("holdShift");
-            const char* nlStr = ResolveTooltipNewline();
-            char formatted[512];
-            std::snprintf(formatted, sizeof(formatted), h, shift);
-            sFooter = std::string(formatted) + nlStr + sFooter;
+        if (const char* h = TryLocalize("d2rloader:D2RLoaderItemTooltipRangeHint")) {
+            char formatted[512] = {};
+            if (FormatOptionalSingleString(h, Localize("holdShift"), formatted, sizeof(formatted)) &&
+                formatted[0] != '\0') {
+                const char* nlStr = ResolveTooltipNewline();
+                sFooter = std::string(formatted) + nlStr + sFooter;
+            }
         }
     }
 
@@ -1611,9 +1731,9 @@ void UpdateInventoryItemControllerLegend(void* widget) {
     void* legend = ucl ? ucl() : nullptr;
     if (!legend) return;
 
-    const char* t = Localize(
+    const char* t = TryLocalize(
         "d2rloader:D2RLoaderControllerPromptItemRanges");
-    if (!t || t[0] == '\0') return;
+    if (!t) return;
 
     auto icc = BFn<void*()>("game.fn.input_current_controller");
     void* controller = icc ? icc() : nullptr;

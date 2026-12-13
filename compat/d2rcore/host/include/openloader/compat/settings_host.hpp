@@ -55,6 +55,7 @@ struct SettingsHostSources {
 	LogSink*           log      = nullptr;
 	std::string        modSettingsFile;  // UTF-8 path of the active mod's d2rloader.toml, "" without a mod
 	std::string        modDataDir;       // UTF-8 path of the active mod's data root, "" without a mod
+	std::string        modName{};        // active mod name, "" without a mod
 };
 
 struct HostBinding {
@@ -63,9 +64,7 @@ struct HostBinding {
 	ol_cr_binding_value_t value;
 };
 
-// Serves `core.settings.*`, `svc.settings.items`, `core.config.floor_item_display_limit` and the `core.paths.mod_*`
-// bindings. A file that fails to parse or holds an invalid value is rejected whole: the previous good settings stay, or
-// the defaults before any good load. The save format is fixed by the first Refresh, which must precede registration.
+// Serves `core.settings.*` (including race-free `text_locale`/`audio_locale`), `svc.settings.items`, `core.mod.name`, `core.paths.mod_*`, and `core.config.*`; invalid files are rejected whole and save format locks on first Refresh.
 class SettingsHost {
 public:
 	explicit SettingsHost(SettingsHostSources sources);
@@ -94,7 +93,7 @@ private:
 	void Publish() noexcept;
 	void Say(bool warning, const std::string& text) noexcept;
 
-	SettingsHostSources sources_;
+	const SettingsHostSources sources_;
 	mutable std::mutex  lock_;
 	ModSettings         current_;
 	bool                refreshed_ = false;

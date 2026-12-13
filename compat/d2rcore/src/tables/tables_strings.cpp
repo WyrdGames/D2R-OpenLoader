@@ -26,6 +26,42 @@ constexpr const char* kLanguageCodes[13] = {
     "enUS", "deDE", "esES", "frFR", "itIT", "koKR", "plPL",
     "ruRU", "zhCN", "zhTW", "esMX", "jaJP", "ptBR",
 };
+
+#define OL_BUILTIN_LOADER_STR(key, val) \
+    "{\"Key\":\"" key "\"," \
+    "\"enUS\":\"" val "\",\"zhTW\":\"" val "\",\"deDE\":\"" val "\"," \
+    "\"esES\":\"" val "\",\"frFR\":\"" val "\",\"itIT\":\"" val "\"," \
+    "\"koKR\":\"" val "\",\"plPL\":\"" val "\",\"esMX\":\"" val "\"," \
+    "\"jaJP\":\"" val "\",\"ptBR\":\"" val "\",\"ruRU\":\"" val "\"," \
+    "\"zhCN\":\"" val "\"}"
+
+constexpr const char kBuiltinLoaderStringsJson[] =
+    "["
+    OL_BUILTIN_LOADER_STR("D2RLoaderGroundSocketCount", " \\uE07E0[\\uE07E4+%d\\uE07E0]") ","
+    OL_BUILTIN_LOADER_STR("D2RLoaderAutomapGameId", "ID") ","
+    OL_BUILTIN_LOADER_STR("D2RLoaderAutomapVanilla", "OpenLoader") ","
+    OL_BUILTIN_LOADER_STR("D2RLoaderItemTooltipRangeHint", "Hold %s to Show Ranges") ","
+    OL_BUILTIN_LOADER_STR("D2RLoaderItemTooltipStaffModPossibility", "Staffmod Possibility") ","
+    OL_BUILTIN_LOADER_STR("D2RLoaderItemTooltipPossibleBaseRolls", "Possible Base Rolls") ","
+    OL_BUILTIN_LOADER_STR("D2RLoaderControllerPromptItemRanges", "Show Ranges") ","
+    OL_BUILTIN_LOADER_STR("D2RLoaderCharacterLoadFailed",
+        "This character could not be loaded.\\nPlease check the loader log for details.") ","
+    OL_BUILTIN_LOADER_STR("D2RLoaderEnvironmentMismatch",
+        "Your loader environment does not match the host.") ","
+    OL_BUILTIN_LOADER_STR("D2RLoaderLevelDifferenceMismatch",
+        "Your character level is outside the game's allowed level difference.")
+    "]";
+
+#undef OL_BUILTIN_LOADER_STR
+
+StringSource builtin_loader_source() {
+    return StringSource{
+        StringSourceKind::Loader,
+        "d2rloader",
+        "<builtin>/d2rloader.json",
+        kBuiltinLoaderStringsJson,
+    };
+}
 constexpr size_t kMaxResourceBytes = size_t{64} << 20;
 constexpr size_t kMaxTotalBytes = size_t{512} << 20;
 constexpr int kMaxSkipDepth = 64;
@@ -620,7 +656,8 @@ uint32_t RebuildStringStore() {
     std::lock_guard plk(g_plugin_sources_mtx);
     std::lock_guard lk(st.mtx);
     std::vector<StringSource> sources;
-    sources.reserve(g_plugin_sources.size() + mod_sources.size());
+    sources.reserve(1 + g_plugin_sources.size() + mod_sources.size());
+    sources.push_back(builtin_loader_source());
     sources.insert(sources.end(), g_plugin_sources.begin(), g_plugin_sources.end());
     sources.insert(sources.end(), mod_sources.begin(), mod_sources.end());
     if (!rebuild_store_locked(st, language_code(lang), sources, false, err)) {
@@ -661,7 +698,8 @@ int32_t set_plugin_string_sources(const ol_plugin_string_source* sources, size_t
             return 0;
         }
         std::vector<StringSource> combined;
-        combined.reserve(candidate.size() + mod_sources.size());
+        combined.reserve(1 + candidate.size() + mod_sources.size());
+        combined.push_back(builtin_loader_source());
         combined.insert(combined.end(), candidate.begin(), candidate.end());
         combined.insert(combined.end(), mod_sources.begin(), mod_sources.end());
         if (!rebuild_store_locked(st, language_code(lang), combined, false, err)) {
@@ -669,7 +707,11 @@ int32_t set_plugin_string_sources(const ol_plugin_string_source* sources, size_t
             return 0;
         }
     } else {
-        if (!rebuild_store_locked(st, language_code(lang), candidate, true, err)) {
+        std::vector<StringSource> combined;
+        combined.reserve(1 + candidate.size());
+        combined.push_back(builtin_loader_source());
+        combined.insert(combined.end(), candidate.begin(), candidate.end());
+        if (!rebuild_store_locked(st, language_code(lang), combined, true, err)) {
             TablesLog("ERROR", err.c_str());
             return 0;
         }

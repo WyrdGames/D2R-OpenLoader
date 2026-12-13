@@ -3,8 +3,12 @@
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
 #include "tables_internal.h"
+#include "openloader/compat/d2rcore_compose.h"
 #include "openloader/compat/d2rcore_record.hpp"
+#include "../items/items_types.h"
+#include <limits>
 #include <new>
+#include <type_traits>
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -328,4 +332,191 @@ uint32_t resolve_string_id(const char* qkey, const char*, bool* out_err) {
     return 0;
 }
 
+static_assert(std::is_standard_layout_v<ol::cr::items::ItemSettings>);
+static_assert(std::is_trivially_copyable_v<ol::cr::items::ItemSettings>);
+
+struct ShowLevelBankSnapshot {
+    const void* rows_ptr = nullptr;
+    size_t count = 0;
+    bool applied = false;
+    std::vector<uint8_t> orig_show_level;
+};
+
+static std::mutex g_show_level_mtx;
+static ShowLevelBankSnapshot g_show_level_banks[4];
+static bool g_show_level_logged_unbound = false;
+
+static bool IsDisplayLevelMiscCode(const char code[4]) {
+    if (code[3] != ' ' && code[3] != '\0') return false;
+    constexpr const char* kCodes[] = {"cm1", "cm2", "cm3", "rin", "jew", "amu"};
+    for (const char* want : kCodes) {
+        if (std::memcmp(code, want, 3) == 0) return true;
+    }
+    return false;
+}
+
+void ResetDisplayItemLevels() {
+    std::lock_guard lk(g_show_level_mtx);
+    for (auto& snap : g_show_level_banks) snap = {};
+    g_show_level_logged_unbound = false;
+}
+
+void ApplyDisplayItemLevels() {
+    static constexpr ol_cr_required_binding_t kNeeded[] = {
+        {"svc.settings.items",                    OL_CR_BIND_FN},
+        {"game.fn.get_data_tables",               OL_CR_BIND_FN},
+        {"game.field.tables.items.rows",          OL_CR_BIND_FIELD},
+        {"game.field.tables.items.count",         OL_CR_BIND_FIELD},
+        {"game.field.tables.items.weapons_begin", OL_CR_BIND_FIELD},
+        {"game.field.tables.items.armor_begin",   OL_CR_BIND_FIELD},
+        {"game.field.tables.items.misc_begin",    OL_CR_BIND_FIELD},
+        {"game.const.item_record_stride",         OL_CR_BIND_CONST},
+        {"game.field.item_record.code",           OL_CR_BIND_FIELD},
+        {"game.field.item_record.show_level",     OL_CR_BIND_FIELD},
+    };
+    const char* missing = g_bind ? nullptr : "bindings";
+    for (const auto& need : kNeeded) {
+        if (!missing && !ol_cr_bindings_is_bound(g_bind, need.name, need.kind))
+            missing = need.name;
+    }
+    if (missing) {
+        bool should_log = false;
+        {
+            std::lock_guard lk(g_show_level_mtx);
+            if (!g_show_level_logged_unbound) {
+                g_show_level_logged_unbound = true;
+                should_log = true;
+            }
+        }
+        if (should_log) {
+            char msg[256];
+            std::snprintf(msg, sizeof(msg),
+                "Display item levels skipped: %s is not bound.", missing);
+            TablesLog("WARN", msg);
+        }
+        return;
+    }
+
+    auto get_settings = bfn<ol::cr::items::ItemSettings()>("svc.settings.items");
+    auto get_data_tables = bfn<void*(uint32_t)>("game.fn.get_data_tables");
+    if (!get_settings || !get_data_tables) return;
+
+    const intptr_t rows_off       = bfld("game.field.tables.items.rows");
+    const intptr_t count_off      = bfld("game.field.tables.items.count");
+    const intptr_t weapons_off    = bfld("game.field.tables.items.weapons_begin");
+    const intptr_t armor_off      = bfld("game.field.tables.items.armor_begin");
+    const intptr_t misc_off       = bfld("game.field.tables.items.misc_begin");
+    const intptr_t raw_stride     = bcon("game.const.item_record_stride");
+    const intptr_t code_off       = bfld("game.field.item_record.code");
+    const intptr_t show_level_off = bfld("game.field.item_record.show_level");
+
+    if (rows_off < 0 || count_off < 0 || weapons_off < 0 || armor_off < 0 || misc_off < 0 ||
+        raw_stride <= 0 || code_off < 0 || show_level_off < 0)
+        return;
+
+    const size_t stride = static_cast<size_t>(raw_stride);
+    const size_t code_u = static_cast<size_t>(code_off);
+    const size_t show_u = static_cast<size_t>(show_level_off);
+    if (show_u >= stride || code_u > stride || stride - code_u < 4) return;
+
+    const bool enabled = get_settings().display_item_levels;
+
+    std::lock_guard lk(g_show_level_mtx);
+    for (uint8_t bank = 0; bank < 4; ++bank) {
+        auto& snap = g_show_level_banks[bank];
+        void* T = get_data_tables(static_cast<uint32_t>(bank));
+        if (!T) {
+            snap = {};
+            continue;
+        }
+        auto* rows = fr<uint8_t*>(T, rows_off);
+        const int32_t raw_count = fr<int32_t>(T, count_off);
+        if (!rows || raw_count <= 0) {
+            snap = {};
+            continue;
+        }
+        const size_t count = static_cast<size_t>(raw_count);
+        if (count > std::numeric_limits<size_t>::max() / stride) {
+            snap = {};
+            continue;
+        }
+        const size_t total_bytes = count * stride;
+        const uintptr_t rows_addr = reinterpret_cast<uintptr_t>(rows);
+        if (total_bytes > std::numeric_limits<uintptr_t>::max() - rows_addr) {
+            snap = {};
+            continue;
+        }
+        const uintptr_t end_addr = rows_addr + total_bytes;
+
+        if (snap.rows_ptr != rows || snap.count != count || snap.orig_show_level.size() != count) {
+            snap = {};
+            if (!enabled) continue;
+            snap.rows_ptr = rows;
+            snap.count = count;
+            snap.orig_show_level.resize(count);
+            for (size_t i = 0; i < count; ++i) {
+                snap.orig_show_level[i] = fr<uint8_t>(rows + i * stride, show_level_off);
+            }
+        } else if (!enabled && !snap.applied) {
+            continue;
+        }
+
+        const auto* weapons_begin = fr<const uint8_t*>(T, weapons_off);
+        const auto* armor_begin   = fr<const uint8_t*>(T, armor_off);
+        const auto* misc_begin    = fr<const uint8_t*>(T, misc_off);
+        const auto* items_end     = rows + total_bytes;
+
+        bool wrote = false;
+        auto apply_range = [&](const uint8_t* begin, const uint8_t* end, bool filter_misc) {
+            if (!begin || !end) return;
+            const uintptr_t b_addr = reinterpret_cast<uintptr_t>(begin);
+            const uintptr_t e_addr = reinterpret_cast<uintptr_t>(end);
+            if (b_addr < rows_addr || e_addr > end_addr || b_addr >= e_addr) return;
+            const uintptr_t start_off = b_addr - rows_addr;
+            const uintptr_t span_bytes = e_addr - b_addr;
+            if ((start_off % stride) != 0 || (span_bytes % stride) != 0) return;
+            const size_t first_idx = static_cast<size_t>(start_off / stride);
+            const size_t range_count = static_cast<size_t>(span_bytes / stride);
+            for (size_t i = 0; i < range_count; ++i) {
+                const size_t idx = first_idx + i;
+                uint8_t* p = rows + idx * stride;
+                if (filter_misc) {
+                    char code[4];
+                    std::memcpy(code, p + code_u, sizeof(code));
+                    if (!IsDisplayLevelMiscCode(code)) continue;
+                }
+                const uint8_t target = enabled ? uint8_t{1} : snap.orig_show_level[idx];
+                if (fr<uint8_t>(p, show_level_off) != target) {
+                    fw(p, show_level_off, target);
+                    wrote = true;
+                }
+            }
+        };
+
+        apply_range(weapons_begin, armor_begin, false);
+        apply_range(armor_begin, misc_begin, false);
+        apply_range(misc_begin, items_end, true);
+        if (enabled) {
+            if (wrote) snap.applied = true;
+        } else {
+            snap.applied = false;
+        }
+    }
+}
+
 } // namespace ol::cr::tables
+
+extern "C" const char* ol_cr_string_lookup_by_key(const char* ns, const char* key, bool platform) {
+    try {
+        return ol::cr::tables::text_lookup(ns, key, platform);
+    } catch (...) {
+        return nullptr;
+    }
+}
+
+extern "C" void ol_cr_sync_display_item_levels(void) {
+    try {
+        ol::cr::tables::ApplyDisplayItemLevels();
+    } catch (...) {
+    }
+}

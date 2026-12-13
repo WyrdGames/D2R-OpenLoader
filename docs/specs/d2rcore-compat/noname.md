@@ -92,8 +92,8 @@ adapter stub, **RENDER** = render maths, **TASKS** = package-cache async operati
 | 123 | CONFIG | `__cdecl` | Thunk to cheatsettings.json parser | yes |
 | 124 | CONFIG | `__cdecl` | Debug menu "Save Cheat Settings": no-op (§3.4) | yes |
 | 125 | CONFIG | `__cdecl` | Platform factory: forwards to the game's own factory and logs the mode it reports | yes |
-| 126 | LOCALE | `__cdecl` | Text locale index from the game | yes |
-| 127 | LOCALE | `__cdecl` | Audio locale index from the game, kept in range | yes |
+| 126 | LOCALE | `__cdecl` | Text locale index: configured override or game's text locale (§4.2) | yes |
+| 127 | LOCALE | `__cdecl` | Audio locale index: configured override or game's audio locale, preserving `0xFFFFFFFF` when out of range (§4.2) | yes |
 | 128 | LOCALE | `__cdecl` | Locale data-path builder | yes |
 | 129 | LOCALE | `__cdecl` | Locale data-path builder | yes |
 | 130 | LOCALE | `__cdecl` | Language-pack enumeration: forwards to the game (§4.4) | yes |
@@ -180,7 +180,7 @@ adapter stub, **RENDER** = render maths, **TASKS** = package-cache async operati
 | 211 | UI | `__cdecl` | Multiplayer game panel: refresh the password text; forwards (§8.6) | yes |
 | 212 | UI | `__cdecl` | Multiplayer panel: refresh the game-name text | yes |
 | 213 | UI | `__cdecl` | Multiplayer game panel message handler; forwards every message (§8.7) | yes |
-| 214 | NET | `__cdecl` | Multiplayer game panel: applies automap HUD flags and forwards to info-text builder (§9.6) | yes |
+| 214 | NET | `__cdecl` | Multiplayer game panel: applies automap HUD flags, forwards to info-text builder, and post-processes info text (§9.6) | yes |
 | 215 | NET | `__cdecl` | Multiplayer game panel: host-address line; forwards when bound (§9.6) | yes |
 | 216 | LOGIC | `__cdecl` | Toggle the automap and remember its state for the next game (`session.cpp`) | yes |
 | 217 | ITEMS | `__cdecl` | Floor-item label limit from `[d2rcore.items] floor_item_display_limit` | yes |
@@ -468,32 +468,39 @@ result unchanged:
    - `core.settings.always_generate_new_maps` → `game.field.launch_params.reset_offline_maps`
    - `core.settings.player_enable_respec` → `game.field.launch_params.enable_respec`
    - `core.settings.player_always_enable_rotw_legacy_graphics_keybind` → `game.field.launch_params.rotw_legacy_graphics`
-2. **Locale overrides (optional bindings).** Resolve `core.config.text_locale` and `core.config.audio_locale` through
-   `game.fn.locale_code_to_index` (valid indices `0..12`; any non-empty invalid code logs a `WARN` and is ignored):
+2. **Locale overrides (optional bindings).** Resolve `[d2rcore.locale] text_locale` and `audio_locale` from
+   `core.settings.text_locale` / `core.settings.audio_locale` (falling back to legacy `core.config.text_locale` /
+   `core.config.audio_locale` when unbound) through `game.fn.locale_code_to_index` (valid indices `0..12`; any
+   non-empty invalid code logs a `WARN` and is ignored). Explicit CLI `-locale` (`params +
+   game.field.launch_params.locale_code`) is left intact:
    - If `text_locale` resolves to a valid index, call `game.fn.set_text_locale(text_idx)` when bound.
    - If `audio_locale` resolves to a valid index and `text_locale` was not set, preserve the text locale before calling
      `game.fn.set_audio_locale(audio_idx)` by calling `game.fn.set_text_locale` with the first valid index from:
      (a) `params + game.field.launch_params.locale_code` via `game.fn.locale_code_to_index`,
-     (b) `game.fn.text_locale()`, or (c) `game.fn.default_text_locale()`.
+     (b) `game.fn.text_locale()`, (c) `game.fn.default_text_locale()`, or (d) `0` (`enUS`) if none yields a valid index,
+     so the game's text-locale getter never silently falls back to `audio_locale`.
    - Call `game.fn.set_audio_locale(audio_idx)` when bound.
 
 ### 4.2 Locale indices (ordinals 126, 127) and setter (132)
 
 ```
-uint32_t text_locale(void)    // 126
-uint32_t audio_locale(void)   // 127
-bool set_locale_132(const char* code)
-```
-
-126 returns `game.fn.text_locale()` unchanged. 127 returns `game.fn.audio_locale()` when it is
-below 13 (the locale count) and 0 otherwise. The game treats `0xFFFFFFFF` as "no locale" and
-then keeps its current one; both exports return that value when their binding is unbound.
-The original exports could override the game's locale from the loader's own `text_locale` and
-`audio_locale` settings. The compat exports drop that override and report the game's locale.
-
-```
+uint32_t text_locale(void)                          // 126
+uint32_t audio_locale(void)                         // 127
 void apply_text_locale(int32_t text_locale_index)   // 132
 ```
+
+The game treats `0xFFFFFFFF` as "no locale" and falls through cleanly to its own defaults (platform/OS locale, then
+English). Both 126 and 127 read `[d2rcore.locale]` overrides via `core.settings.text_locale` /
+`core.settings.audio_locale` (falling back to legacy `core.config.text_locale` / `core.config.audio_locale` when
+unbound) and convert non-empty codes through `game.fn.locale_code_to_index` (valid indices `0..12`; invalid codes log
+`WARN` and are ignored; an unbound lookup logs `ERROR` and ignores the code):
+
+- **126 (`TextLocale`).** If `text_locale` resolves to a valid index `0..12`, return it directly (even if
+  `game.fn.text_locale` is unbound). Otherwise, if `game.fn.text_locale` is unbound, log `ERROR` and return
+  `0xFFFFFFFF`; else return `game.fn.text_locale()` unchanged.
+- **127 (`AudioLocale`).** If `audio_locale` resolves to a valid index `0..12`, return it directly (even if
+  `game.fn.audio_locale` is unbound). Otherwise, if `game.fn.audio_locale` is unbound, log `ERROR` and return
+  `0xFFFFFFFF`; else return `game.fn.audio_locale()` when below 13 and `0xFFFFFFFF` otherwise.
 
 132 applies a text locale through the game's own "set current text locale" setter, which only stores
 the value. It returns nothing; the return register is unspecified and the game never reads it.
@@ -506,10 +513,15 @@ the value. It returns nothing; the return register is unspecified and the game n
 3. **Battle.net launcher override.** If there is no usable loader override, ask `game.fn.launcher_text_locale`
    (the game's reader of the launcher's `LOCALE` option; −1 outside Battle.net launcher mode or with no
    value). A result in 0–12 is applied instead of the argument. If that function is unbound, skip this step.
-4. Otherwise apply the argument unchanged. Arguments outside 0–12 are not validated and reach the setter as they are.
+4. **Audio-only startup preservation.** If step 2 and 3 yield no override and ordinal 111 recorded a preserved
+   text locale for an audio-only `audio_locale` configuration, a single subsequent call matching the configured
+   `audio_locale` index consumes that one-shot guard and applies the preserved text locale instead (so the game's
+   startup audio-to-text settings sync does not overwrite text with `audio_locale`, while later explicit user
+   language selections still apply normally).
+5. Otherwise apply the argument unchanged. Arguments outside 0–12 are not validated and reach the setter as they are.
 
-The loader override comes from the host as `core.config.text_locale`: the address of a NUL-terminated
-string, empty when the key is unset.
+The loader override comes from the host as `core.settings.text_locale` (a value-returning getter) or, when unbound,
+legacy `core.config.text_locale` (a NUL-terminated string, empty when the key is unset).
 
 ### 4.3 Locale data-path builders (ordinals 128, 129)
 
@@ -960,8 +972,8 @@ const char* mp_panel_address_text(char* buf, const void* addr)  // 215
 
 | Ordinal | Behaviour |
 |-|-|
-| 214 | Before forwarding to `game.fn.mp_panel_build_text(p)`, when `p` is non-null and `core.settings.automap` is bound, writes each bound `game.field.mp_panel.*` byte from `AutomapSettings`: `show_area_name`, `show_game_version`, `show_game_difficulty`, `show_game_ip_address` (gated on `game.fn.get_launch_parameters()` having `game.field.launch_params.game_mode == 8`), and `show_game_type_expansion`. `show_game_id` and `show_current_mod` are parsed and exposed by `SettingsHost`, while custom string-append requires localized string-table keys. Then forwards to `game.fn.mp_panel_build_text(p)` and returns its result. `game.fn.mp_panel_build_text` is required; unbound at call time it logs the ERROR line and returns an empty string. |
-| 215 | The host-address line. Forwards both arguments to `game.fn.net_address_to_text` and returns its string, which the game reads. **Optional binding** (the target is unconfirmed). While unbound it returns the same valid, static, empty NUL-terminated string every time, leaves `buf` untouched, and logs once at WARN naming `game.fn.net_address_to_text`. It never returns null. |
+| 214 | Before forwarding to `game.fn.mp_panel_build_text(p)`, when `p` is non-null and `core.settings.automap` is bound, writes each bound `game.field.mp_panel.*` byte from `AutomapSettings`: `show_area_name`, `show_game_version`, `show_game_difficulty`, `show_game_ip_address` (gated on the 32-bit `game.field.launch_params.game_mode` from `game.fn.get_launch_parameters()` being `5` or `7`), and `show_game_type_expansion`. Then forwards to `game.fn.mp_panel_build_text(p)`. When `p`, `core.settings.automap`, `game.field.mp_panel.info_text`, `game.field.string.data`, `game.field.string.size`, and `game.fn.string_assign` are all bound, post-processes the panel's info string: strips trailing `\n`, splits into lines, rewrites exact line `"Garden"` to `"ROTW"`, inserts `<d2rloader:D2RLoaderAutomapGameId \| "ID">: <core.session.game_id()>` right after the first line starting with `<d2r:automapgame \| "Game: ">` (or at the end if absent) when `show_game_id` is true and `core.session.game_id()` is non-empty, appends `core.mod.name()` (or `<d2rloader:D2RLoaderAutomapVanilla \| "OpenLoader">` when unbound/null/empty) when `show_current_mod` is true, rejoins with `\n` (no trailing newline), and if changed assigns back via `game.fn.string_assign` and returns the updated data pointer. `game.fn.mp_panel_build_text` is required; unbound at call time it logs the ERROR line and returns an empty string. |
+| 215 | The host-address line. Forwards both arguments to `game.fn.net_address_to_text` and returns its string, which the game reads. **Optional binding**. While unbound it returns the same valid, static, empty NUL-terminated string every time, leaves `buf` untouched, and logs once at WARN naming `game.fn.net_address_to_text`. It never returns null. |
 
 ## 10. Diagnostics exports (ordinals 107, 223)
 
@@ -1585,16 +1597,18 @@ most 15 entries.
 
 | Kind | Names |
 |-|-|
-| `game.fn` | `keybind_panel_build_list`, `keybind_panel_on_message`, `keybind_assign`, `keybind_clear`, `keybind_action_name`, `keybind_key_text`, `keybind_is_bound`, `net_client_session_start`, `mp_panel_refresh_password`, `mp_panel_on_message`, `mp_panel_build_text`, `net_address_to_text`, `log_message`, `broadcast_to_clients`, `room_level_id`, `room_level_id_drlg`, `spawn_monster_minions`, `monster_treasure_class`, `apply_monster_tier`, `roll_monster_modifiers`, `assign_monster_modifier`, `label_set_text`, `register_input_handler`, `enumerate_language_pack`, `key_show_items`, `network_init`, `fatal_error`, `platform_factory`, `parse_launch_params`, `get_launch_parameters`, `get_render_context`, `begin_thread`, `text_locale`, `audio_locale`, `set_text_locale`, `set_audio_locale`, `default_text_locale`, `launcher_text_locale`, `locale_code_to_index`, `memory_budget`, `table_bin_build`, `native_game_task`, `key_down`, `key_up`, `panel_186`, `panel_187`, `panel_188`, `panel_189`, `panel_190`, `panel_1068`, `set_unit_state`, `server_dispatch_client_message`, `client_main_loop`, `mp_panel_refresh_game_name`, `stage_ui_extensions`, `stage_console_and_plugins`, `stage_mount_archives`, `stage_common_data_overlay`, `stage_frontend_launch_task`, `stage_platform_services`, `stage_task_manager`, `stage_job_system`, `stage_huffman_tables`, `stage_language_settings`, `stage_startup_action`, `stage_input_events`, `stage_ui_system`, `stage_sound_tables`, `stage_ui_panels`, `stage_string_tables`, `stage_graphics_context`, `stage_render_context`, `stage_shutdown`, `request_queue_withdraw`, `span_op_complete`, `payload_release` |
+| `game.fn` | `keybind_panel_build_list`, `keybind_panel_on_message`, `keybind_assign`, `keybind_clear`, `keybind_action_name`, `keybind_key_text`, `keybind_is_bound`, `net_client_session_start`, `mp_panel_refresh_password`, `mp_panel_on_message`, `mp_panel_build_text`, `net_address_to_text`, `string_assign`, `log_message`, `broadcast_to_clients`, `room_level_id`, `room_level_id_drlg`, `spawn_monster_minions`, `monster_treasure_class`, `apply_monster_tier`, `roll_monster_modifiers`, `assign_monster_modifier`, `label_set_text`, `register_input_handler`, `enumerate_language_pack`, `key_show_items`, `network_init`, `fatal_error`, `platform_factory`, `parse_launch_params`, `get_launch_parameters`, `get_render_context`, `begin_thread`, `text_locale`, `audio_locale`, `set_text_locale`, `set_audio_locale`, `default_text_locale`, `launcher_text_locale`, `locale_code_to_index`, `memory_budget`, `table_bin_build`, `native_game_task`, `key_down`, `key_up`, `panel_186`, `panel_187`, `panel_188`, `panel_189`, `panel_190`, `panel_1068`, `set_unit_state`, `server_dispatch_client_message`, `client_main_loop`, `mp_panel_refresh_game_name`, `stage_ui_extensions`, `stage_console_and_plugins`, `stage_mount_archives`, `stage_common_data_overlay`, `stage_frontend_launch_task`, `stage_platform_services`, `stage_task_manager`, `stage_job_system`, `stage_huffman_tables`, `stage_language_settings`, `stage_startup_action`, `stage_input_events`, `stage_ui_system`, `stage_sound_tables`, `stage_ui_panels`, `stage_string_tables`, `stage_graphics_context`, `stage_render_context`, `stage_shutdown`, `request_queue_withdraw`, `span_op_complete`, `payload_release` |
 | `game.slot` | `suppressed_118`, `suppressed_119`, `suppressed_120`, `suppressed_195`, `excel_read_archive`, `archive_open`, `archive_lookup`, `archive_open_logged`, `write_original`, `casc_file_manager`, `casc_prefetch_summary`, `casc_fetch_keep`, `casc_archive_init`, `casc_residency`, `casc_materialize`, `casc_progress_cb`, `casc_prefetch_cb`, `casc_index_manifest`, `casc_metadata_batch`, `casc_selected_files`, `casc_make_resident_req`, `casc_make_resident_wait`, `casc_resolve_metadata`, `casc_tvfs_parse`, `casc_file_manifest`, `casc_open_tact`, `casc_file_lookup`, `protocol_original`, `frame_passthrough`, `host_param_original`, `host_getter_original`, `inventory_grid`, `draw_name_icon`, `unit_state_1072`, `state_query`, `table_query`, `query_1135`, `release_1135`, `encounter_1070`, `load_panel`, `load_controller_layout`, `build_layout`, `load_string_file`, `dispatch_outbound`, `dispatch_inbound`, `async_cancel_by_id`, `data_request_complete`, `monster_death_original` |
 | `game.var` | `client_session`, `debug_disabled`, `frame_advance_enabled`, `frame_advance_pending_steps` |
-| `game.field` | `level_table`, `level_entry.activation_count`, `client_session_active_game`, `session.protocol_byte`, `launch_params.reset_offline_maps`, `launch_params.enable_respec`, `launch_params.rotw_legacy_graphics`, `launch_params.game_mode`, `launch_params.locale_code`, `render_context.rotw_legacy_graphics`, `mp_panel.show_area_name`, `mp_panel.show_game_version`, `mp_panel.show_game_difficulty`, `mp_panel.show_game_ip_address`, `mp_panel.show_game_type_expansion`, `archive_request.build_info_path`, `archive_request.data_path`, `archive_request.app_id_backed`, `archive_request.static_config`, `async_manager.container`, `async_op.cancel_flag`, `death_event.unit`, `death_event.killer`, `game.id`, `game.difficulty`, `unit.kind`, `unit.class_id`, `unit.id`, `unit.data`, `monster_data.level_id`, `span_op.state`, `span_op.pending_request`, `span_op.owner`, `span_op.completion_interface`, `span_owner.request_queue` |
+| `game.field` | `level_table`, `level_entry.activation_count`, `client_session_active_game`, `session.protocol_byte`, `launch_params.reset_offline_maps`, `launch_params.enable_respec`, `launch_params.rotw_legacy_graphics`, `launch_params.game_mode`, `launch_params.locale_code`, `render_context.rotw_legacy_graphics`, `mp_panel.show_area_name`, `mp_panel.show_game_version`, `mp_panel.show_game_difficulty`, `mp_panel.show_game_ip_address`, `mp_panel.show_game_type_expansion`, `mp_panel.info_text`, `string.data`, `string.size`, `archive_request.build_info_path`, `archive_request.data_path`, `archive_request.app_id_backed`, `archive_request.static_config`, `async_manager.container`, `async_op.cancel_flag`, `death_event.unit`, `death_event.killer`, `game.id`, `game.difficulty`, `unit.kind`, `unit.class_id`, `unit.id`, `unit.data`, `monster_data.level_id`, `span_op.state`, `span_op.pending_request`, `span_op.owner`, `span_op.completion_interface`, `span_owner.request_queue` |
 | `game.const` | `server_manager.start_listener_slot` (byte offset into the server manager's method table), `max_level_default`, `extended_limits_threshold`, `loader_plugin_magic` (4-byte ASCII tag), `loader_plugin_protocol_version` (1), `loader_plugin_frame_size` (fixed frame size), `protocol_marker` (the loader's protocol byte), `plugin_channel_packet_id` (the plugin channel's packet id), `stored_table_index`, `unit_state_1072`, `item_quality_set`, `item_quality_unique`, `inventory_page_stash`, `inventory_grid_sentinel`, `span_op_state_finished`, `unit_kind_monster` |
 | `core.fn` | `parse_cheatsettings`, `check_inventory_page`, `encounter_cheat_helper`, `is_loader_plugin_message`, `log`, `dispatch_monster_death`, `task_container_snapshot`, `task_container_remove`, `task_container_close_if_empty`, `task_item_claim_cancel`, `task_item_cancel`, `task_item_finished`, `task_item_release` |
+| `core.mod` | `name` |
+| `core.session` | `game_id` |
 | `core.mutex` | `hosting` |
 | `core.flag` | `startup_suppress`, `cheatsettings_dirty`, `host_override_active`, `extended_limits`, `reload_restart_active` |
 | `core.config` | `max_level`, `game_port`, `automatic_port_mapping`, `text_locale`, `audio_locale`, `floor_item_display_limit` |
-| `core.settings` | `stash_set_materials_limit`, `player_enable_respec`, `player_always_enable_rotw_legacy_graphics_keybind`, `always_generate_new_maps`, `automap` |
+| `core.settings` | `stash_set_materials_limit`, `player_enable_respec`, `player_always_enable_rotw_legacy_graphics_keybind`, `always_generate_new_maps`, `automap`, `text_locale`, `audio_locale` |
 | `core.tls` | `capture_mode`, `capture_handle`, `capture_buffer`, `capture_limit`, `capture_offset`, `capture_ok` |
 
 ### 16.1 Required bindings
@@ -1805,7 +1819,7 @@ records the two storage bytes it sees.
 #### V15-14: Audio locale range and the budget record
 
 **Call:** ordinal 127 with the game returning 12, then 13, then `0xFFFFFFFF`.
-**Expected:** 12, 0, 0.
+**Expected:** 12, `0xFFFFFFFF`, `0xFFFFFFFF`.
 **Call:** ordinal 185 with a five-word record and value `0x42`, then with null.
 **Expected:** words 0–3 are `0x42, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF`; word 4 is untouched; the
 null call does nothing.

@@ -1141,30 +1141,16 @@ static void V3() {
     CR_CHECK(std::strcmp(buf, "Test Blade") == 0);
 }
 
-static void test_getitemname_item_levels() {
-    // display_item_levels on, show_ground_sockets off: appends (ilvl N) for ilvl > 0
-    {
+static void test_getitemname_display_item_levels_ignored() {
+    for (int32_t mode : {static_cast<int32_t>(C_ITEM_MODE_STORED),
+                         static_cast<int32_t>(C_ITEM_MODE_GROUND)}) {
         ts.reset();
         ts.settings.show_ground_sockets = false;
         ts.settings.display_item_levels = true;
         ts.base_stat_ret = 3;
         loc("d2rloader:D2RLoaderGroundSocketCount", " (%d)");
-        FItemData id{}; id.quality = C_QUALITY_MAGIC; id.item_level = 85;
-        FUnit item{}; item.type = C_UNIT_TYPE_ITEM; item.mode = C_ITEM_MODE_STORED;
-        item.data = &id;
-        ts.item_data_ret = &id;
-        char buf[C_NAME_CAP] = {};
-        EX<void(void*, char*)>(1006)(&item, buf);
-        CR_CHECK(std::strcmp(buf, "Test Blade (ilvl 85)") == 0);
-    }
-
-    // display_item_levels on, ilvl == 0 and ilvl < 0: unchanged
-    for (int32_t bad_ilvl : {0, -5}) {
-        ts.reset();
-        ts.settings.show_ground_sockets = false;
-        ts.settings.display_item_levels = true;
-        FItemData id{}; id.quality = C_QUALITY_NORMAL; id.item_level = bad_ilvl;
-        FUnit item{}; item.type = C_UNIT_TYPE_ITEM; item.mode = C_ITEM_MODE_GROUND;
+        FItemData id{}; id.quality = C_QUALITY_NORMAL; id.item_level = 85;
+        FUnit item{}; item.type = C_UNIT_TYPE_ITEM; item.mode = mode;
         item.data = &id;
         ts.item_data_ret = &id;
         char buf[C_NAME_CAP] = {};
@@ -1172,7 +1158,6 @@ static void test_getitemname_item_levels() {
         CR_CHECK(std::strcmp(buf, "Test Blade") == 0);
     }
 
-    // Both show_ground_sockets and display_item_levels on: appends both cleanly
     {
         ts.reset();
         ts.settings.show_ground_sockets = true;
@@ -1185,69 +1170,7 @@ static void test_getitemname_item_levels() {
         ts.item_data_ret = &id;
         char buf[C_NAME_CAP] = {};
         EX<void(void*, char*)>(1006)(&item, buf);
-        CR_CHECK(std::strcmp(buf, "Test Blade (3) (ilvl 85)") == 0);
-    }
-
-    // Both on, item ineligible for ground sockets (Magic): still appends ilvl
-    {
-        ts.reset();
-        ts.settings.show_ground_sockets = true;
-        ts.settings.display_item_levels = true;
-        ts.base_stat_ret = 3;
-        loc("d2rloader:D2RLoaderGroundSocketCount", " (%d)");
-        FItemData id{}; id.quality = C_QUALITY_MAGIC; id.item_level = 42;
-        FUnit item{}; item.type = C_UNIT_TYPE_ITEM; item.mode = C_ITEM_MODE_GROUND;
-        item.data = &id;
-        ts.item_data_ret = &id;
-        char buf[C_NAME_CAP] = {};
-        EX<void(void*, char*)>(1006)(&item, buf);
-        CR_CHECK(std::strcmp(buf, "Test Blade (ilvl 42)") == 0);
-    }
-
-    // Buffer capacity truncation safety with both suffixes enabled
-    {
-        ts.reset();
-        ts.settings.show_ground_sockets = true;
-        ts.settings.display_item_levels = true;
-        ts.base_stat_ret = 4;
-        loc("d2rloader:D2RLoaderGroundSocketCount", " (%d)");
-        std::string long_name(C_NAME_CAP - 10, 'A');
-        ts.orig_item_name = long_name.c_str();
-        FItemData id{}; id.quality = C_QUALITY_NORMAL; id.item_level = 99;
-        FUnit item{}; item.type = C_UNIT_TYPE_ITEM; item.mode = C_ITEM_MODE_GROUND;
-        item.data = &id;
-        ts.item_data_ret = &id;
-
-        char buf[C_NAME_CAP + 8];
-        std::memset(buf, 0x5A, sizeof(buf));
-        EX<void(void*, char*)>(1006)(&item, buf);
-        std::string expected = long_name + " (4) (ilv";
-        CR_CHECK_EQ(std::strlen(buf), static_cast<size_t>(C_NAME_CAP - 1));
-        CR_CHECK(std::strcmp(buf, expected.c_str()) == 0);
-        CR_CHECK_EQ(buf[C_NAME_CAP - 1], '\0');
-        for (size_t i = C_NAME_CAP; i < sizeof(buf); ++i)
-            CR_CHECK_EQ(buf[i], '\x5A');
-    }
-
-    // Buffer already at capacity: no write past NUL terminator
-    {
-        ts.reset();
-        ts.settings.show_ground_sockets = false;
-        ts.settings.display_item_levels = true;
-        std::string full_name(C_NAME_CAP - 1, 'B');
-        ts.orig_item_name = full_name.c_str();
-        FItemData id{}; id.quality = C_QUALITY_NORMAL; id.item_level = 88;
-        FUnit item{}; item.type = C_UNIT_TYPE_ITEM; item.mode = C_ITEM_MODE_GROUND;
-        item.data = &id;
-        ts.item_data_ret = &id;
-
-        char buf[C_NAME_CAP + 8];
-        std::memset(buf, 0x5A, sizeof(buf));
-        EX<void(void*, char*)>(1006)(&item, buf);
-        CR_CHECK_EQ(std::strlen(buf), static_cast<size_t>(C_NAME_CAP - 1));
-        CR_CHECK(std::strcmp(buf, full_name.c_str()) == 0);
-        for (size_t i = C_NAME_CAP; i < sizeof(buf); ++i)
-            CR_CHECK_EQ(buf[i], '\x5A');
+        CR_CHECK(std::strcmp(buf, "Test Blade (3)") == 0);
     }
 }
 
@@ -2450,7 +2373,23 @@ static void test_unbound_fields() {
     {
         ts.reset();
         ol::cr::Bindings b;
+        ol::cr::ExportTable t = register_without("game.field.item_data.quality", b);
+        ts.settings.show_ground_sockets = true;
+        ts.base_stat_ret = 3;
+        FItemData id{}; id.quality = C_QUALITY_NORMAL;
+        FUnit item{}; item.type = C_UNIT_TYPE_ITEM; item.mode = C_ITEM_MODE_GROUND;
+        item.data = &id;
+        ts.item_data_ret = &id;
+        char buf[C_NAME_CAP] = {};
+        t.find_by_ordinal<void(void*, char*)>(1006)(&item, buf);
+        CR_CHECK(std::strcmp(buf, "Test Blade") == 0);
+        check_one_error_naming("game.field.item_data.quality");
+    }
+    {
+        ts.reset();
+        ol::cr::Bindings b;
         ol::cr::ExportTable t = register_without("game.field.item_data.item_level", b);
+        ts.settings.show_ground_sockets = false;
         ts.settings.display_item_levels = true;
         FItemData id{}; id.quality = C_QUALITY_NORMAL; id.item_level = 85;
         FUnit item{}; item.type = C_UNIT_TYPE_ITEM; item.mode = C_ITEM_MODE_GROUND;
@@ -2459,7 +2398,7 @@ static void test_unbound_fields() {
         char buf[C_NAME_CAP] = {};
         t.find_by_ordinal<void(void*, char*)>(1006)(&item, buf);
         CR_CHECK(std::strcmp(buf, "Test Blade") == 0);
-        check_one_error_naming("game.field.item_data.item_level");
+        CR_CHECK(ts.errors.empty());
     }
 }
 
@@ -3579,6 +3518,326 @@ static void test_stat_range_gamestring_wide_stat_and_unbound_localize() {
     g_root_ui_ptr = nullptr;
 }
 
+static void test_getitemname_ground_sockets_hardening() {
+    ScopedMainBindingsRestore restore;
+    const char* prev_missing = g_missing_ptr;
+    const char* const kDefaultEsc3 = "Test Blade \xEE\x81\xBE" "0[\xEE\x81\xBE" "4+3\xEE\x81\xBE" "0]";
+
+    auto run_1006 = [](const ol::cr::ExportTable& t, int32_t quality, int32_t mode,
+                       uint32_t flags, int32_t sockets, char* buf) {
+        FItemData id{}; id.quality = quality; id.flags = flags;
+        FUnit item{}; item.type = C_UNIT_TYPE_ITEM; item.mode = mode;
+        item.data = &id;
+        ts.item_data_ret = &id;
+        ts.base_stat_ret = sockets;
+        t.find_by_ordinal<void(void*, char*)>(1006)(&item, buf);
+    };
+
+    {
+        ts.reset();
+        ol::cr::Bindings b;
+        ol::cr::ExportTable t = register_without("game.fn.string_lookup_by_key", b);
+        ts.settings.show_ground_sockets = true;
+        char buf[C_NAME_CAP] = {};
+        run_1006(t, C_QUALITY_NORMAL, C_ITEM_MODE_GROUND, 0, 3, buf);
+        CR_CHECK(std::strcmp(buf, kDefaultEsc3) == 0);
+    }
+
+    {
+        ts.reset();
+        ol::cr::Bindings b;
+        register_all(b);
+        ol::cr::ExportTable t;
+        ol_cr_register_items(t.get(), b.get());
+        ts.settings.show_ground_sockets = true;
+        char buf[C_NAME_CAP] = {};
+        run_1006(t, C_QUALITY_NORMAL, C_ITEM_MODE_GROUND, 0, 3, buf);
+        CR_CHECK(std::strcmp(buf, kDefaultEsc3) == 0);
+    }
+
+    {
+        ts.reset();
+        ol::cr::Bindings b;
+        register_all(b);
+        b.set_const("game.const.text_color_escape", 0);
+        ol::cr::ExportTable t;
+        ol_cr_register_items(t.get(), b.get());
+        ts.settings.show_ground_sockets = true;
+        char buf[C_NAME_CAP] = {};
+        run_1006(t, C_QUALITY_NORMAL, C_ITEM_MODE_GROUND, 0, 3, buf);
+        CR_CHECK(std::strcmp(buf, "Test Blade [+3]") == 0);
+    }
+
+    {
+        struct EscCase { intptr_t cp; const char* expected; };
+        const EscCase cases[] = {
+            {0x1B,    "Test Blade \x1B" "0[\x1B" "4+3\x1B" "0]"},
+            {0xFF,    "Test Blade \xC3\xBF" "0[\xC3\xBF" "4+3\xC3\xBF" "0]"},
+            {0x1F600, "Test Blade \xF0\x9F\x98\x80" "0[\xF0\x9F\x98\x80" "4+3\xF0\x9F\x98\x80" "0]"},
+            {-1,      "Test Blade [+3]"},
+            {0xD800,  "Test Blade [+3]"},
+            {0x110000,"Test Blade [+3]"},
+        };
+        for (const auto& c : cases) {
+            ts.reset();
+            ol::cr::Bindings b;
+            register_all(b);
+            b.set_const("game.const.text_color_escape", c.cp);
+            ol::cr::ExportTable t;
+            ol_cr_register_items(t.get(), b.get());
+            ts.settings.show_ground_sockets = true;
+            char buf[C_NAME_CAP] = {};
+            run_1006(t, C_QUALITY_NORMAL, C_ITEM_MODE_GROUND, 0, 3, buf);
+            CR_CHECK(std::strcmp(buf, c.expected) == 0);
+        }
+    }
+
+    {
+        ol::cr::Bindings b;
+        register_all(b);
+        ol::cr::ExportTable t;
+        ol_cr_register_items(t.get(), b.get());
+
+        static const char kMissingLiteral[] = "an evil force";
+        char kMissingCopy[] = "an evil force";
+        g_missing_ptr = kMissingLiteral;
+
+        for (const char* missing_val : {static_cast<const char*>(kMissingLiteral),
+                                        static_cast<const char*>(kMissingCopy),
+                                        ""}) {
+            ts.reset();
+            ts.settings.show_ground_sockets = true;
+            loc("d2rloader:D2RLoaderGroundSocketCount", missing_val);
+            char buf[C_NAME_CAP] = {};
+            run_1006(t, C_QUALITY_NORMAL, C_ITEM_MODE_GROUND, 0, 3, buf);
+            CR_CHECK(std::strcmp(buf, kDefaultEsc3) == 0);
+        }
+
+        const char* bad_fmts[] = {
+            "%s", "%n", "%p", "%d %d", "plain", "%", "%%%",
+            "%*d", "%.2d", "%5.2d", "%ld", "%hd", "%zd", "%jd", "%td", "%Ld", "%1$d",
+            "%#d", "%#i", "%#u", "%+u", "% u", "%65d", "%100d", "%999999999999d",
+        };
+        for (const char* bad : bad_fmts) {
+            ts.reset();
+            ts.settings.show_ground_sockets = true;
+            loc("d2rloader:D2RLoaderGroundSocketCount", bad);
+            char buf[C_NAME_CAP] = {};
+            run_1006(t, C_QUALITY_NORMAL, C_ITEM_MODE_GROUND, 0, 3, buf);
+            CR_CHECK(std::strcmp(buf, kDefaultEsc3) == 0);
+        }
+
+        struct GoodCase { const char* fmt; const char* expected; };
+        const GoodCase good_fmts[] = {
+            {" [%d]",       "Test Blade [3]"},
+            {" 100%% (%u)", "Test Blade 100% (3)"},
+            {" <%+03i>",    "Test Blade <+03>"},
+            {" %%%d",       "Test Blade %3"},
+            {" %-2u",       "Test Blade 3 "},
+        };
+        for (const auto& g : good_fmts) {
+            ts.reset();
+            ts.settings.show_ground_sockets = true;
+            loc("d2rloader:D2RLoaderGroundSocketCount", g.fmt);
+            char buf[C_NAME_CAP] = {};
+            run_1006(t, C_QUALITY_NORMAL, C_ITEM_MODE_GROUND, 0, 3, buf);
+            CR_CHECK(std::strcmp(buf, g.expected) == 0);
+        }
+
+        {
+            ts.reset();
+            ts.settings.show_ground_sockets = true;
+            loc("d2rloader:D2RLoaderGroundSocketCount", " %64d");
+            char buf[C_NAME_CAP] = {};
+            run_1006(t, C_QUALITY_NORMAL, C_ITEM_MODE_GROUND, 0, 3, buf);
+            std::string expected = std::string("Test Blade ") + std::string(63, ' ') + "3";
+            CR_CHECK(std::strcmp(buf, expected.c_str()) == 0);
+        }
+
+        ts.reset();
+        ts.settings.show_ground_sockets = true;
+        loc("d2rloader:D2RLoaderGroundSocketCount", " [%d]");
+        {
+            char buf[C_NAME_CAP] = {};
+            run_1006(t, C_QUALITY_SUPERIOR, C_ITEM_MODE_DROP, 0, 4, buf);
+            CR_CHECK(std::strcmp(buf, "Test Blade [4]") == 0);
+        }
+
+        struct SkipCase { int32_t quality; int32_t mode; uint32_t flags; int32_t sockets; };
+        const SkipCase skip_cases[] = {
+            {C_QUALITY_NORMAL,   C_ITEM_MODE_GROUND, C_FLAG_RUNEWORD, 3},
+            {C_QUALITY_SUPERIOR, C_ITEM_MODE_DROP,   C_FLAG_RUNEWORD, 4},
+            {C_QUALITY_NORMAL,   C_ITEM_MODE_STORED, 0,               3},
+            {C_QUALITY_MAGIC,    C_ITEM_MODE_GROUND, 0,               3},
+            {C_QUALITY_RARE,     C_ITEM_MODE_GROUND, 0,               3},
+            {C_QUALITY_UNIQUE,   C_ITEM_MODE_GROUND, 0,               3},
+            {C_QUALITY_NORMAL,   C_ITEM_MODE_GROUND, 0,               0},
+            {C_QUALITY_NORMAL,   C_ITEM_MODE_GROUND, 0,              -1},
+        };
+        for (const auto& sc : skip_cases) {
+            ts.reset();
+            ts.settings.show_ground_sockets = true;
+            loc("d2rloader:D2RLoaderGroundSocketCount", " [%d]");
+            char buf[C_NAME_CAP] = {};
+            run_1006(t, sc.quality, sc.mode, sc.flags, sc.sockets, buf);
+            CR_CHECK(std::strcmp(buf, "Test Blade") == 0);
+        }
+
+        {
+            ts.reset();
+            ts.settings.show_ground_sockets = true;
+            loc("d2rloader:D2RLoaderGroundSocketCount", " [+%d]");
+            std::string long_name(C_NAME_CAP - 4, 'A');
+            ts.orig_item_name = long_name.c_str();
+            char buf[C_NAME_CAP + 8];
+            std::memset(buf, 0x5A, sizeof(buf));
+            run_1006(t, C_QUALITY_NORMAL, C_ITEM_MODE_GROUND, 0, 4, buf);
+            std::string expected = long_name + " [+";
+            CR_CHECK_EQ(std::strlen(buf), static_cast<size_t>(C_NAME_CAP - 1));
+            CR_CHECK(std::strcmp(buf, expected.c_str()) == 0);
+            CR_CHECK_EQ(buf[C_NAME_CAP - 1], '\0');
+            for (size_t i = C_NAME_CAP; i < sizeof(buf); ++i)
+                CR_CHECK_EQ(buf[i], '\x5A');
+        }
+
+        {
+            ts.reset();
+            ts.settings.show_ground_sockets = true;
+            loc("d2rloader:D2RLoaderGroundSocketCount", " [+%d]");
+            std::string full_name(C_NAME_CAP - 1, 'B');
+            ts.orig_item_name = full_name.c_str();
+            char buf[C_NAME_CAP + 8];
+            std::memset(buf, 0x5A, sizeof(buf));
+            run_1006(t, C_QUALITY_NORMAL, C_ITEM_MODE_GROUND, 0, 4, buf);
+            CR_CHECK_EQ(std::strlen(buf), static_cast<size_t>(C_NAME_CAP - 1));
+            CR_CHECK(std::strcmp(buf, full_name.c_str()) == 0);
+            for (size_t i = C_NAME_CAP; i < sizeof(buf); ++i)
+                CR_CHECK_EQ(buf[i], '\x5A');
+        }
+    }
+
+    g_missing_ptr = prev_missing;
+}
+
+static void test_tooltip_hint_and_controller_prompt_hardening() {
+    ScopedMainBindingsRestore restore;
+    const char* prev_missing = g_missing_ptr;
+    static const char kMissingLiteral[] = "an evil force";
+    char kMissingCopy[] = "an evil force";
+    g_missing_ptr = kMissingLiteral;
+
+    auto dispatch_with_hint = [](const ol::cr::ExportTable& t, const char* hint_fmt,
+                                 const char* newline_str = "\n") {
+        ts.reset();
+        if (hint_fmt) loc("d2rloader:D2RLoaderItemTooltipRangeHint", hint_fmt);
+        loc("holdShift", "Shift");
+        if (newline_str) loc("newline", newline_str);
+        RecordTooltipText(nullptr, "hardened-hint", true);
+        FOpts opts{};
+        t.find_by_ordinal<uint64_t(const char*, void*, void*, const char*)>(1100)(
+            "hardened-hint", nullptr, &opts, "F");
+    };
+
+    for (const char* bad : {static_cast<const char*>(nullptr),
+                            static_cast<const char*>(kMissingLiteral),
+                            static_cast<const char*>(kMissingCopy),
+                            "", "%d", "%n", "%p", "%s %s", "%", "%%%",
+                            "%*s", "%.3s", "%ls", "%0s", "%1$s",
+                            "%65s", "%100s", "%999999999999s", "Hold %s %n"}) {
+        dispatch_with_hint(*g_et, bad);
+        CR_CHECK(ts.orig_dispatch_footer_str == "F");
+        CR_CHECK(!ts.orig_dispatch_has_footer);
+    }
+
+    dispatch_with_hint(*g_et, "Hold Shift for ranges");
+    CR_CHECK(ts.orig_dispatch_footer_str == "Hold Shift for ranges\nF");
+    CR_CHECK(ts.orig_dispatch_has_footer);
+
+    dispatch_with_hint(*g_et, "100%% Ranges");
+    CR_CHECK(ts.orig_dispatch_footer_str == "100% Ranges\nF");
+    CR_CHECK(ts.orig_dispatch_has_footer);
+
+    dispatch_with_hint(*g_et, "Hold %s (100%%)");
+    CR_CHECK(ts.orig_dispatch_footer_str == "Hold Shift (100%)\nF");
+    CR_CHECK(ts.orig_dispatch_has_footer);
+
+    dispatch_with_hint(*g_et, "Hold %8s");
+    CR_CHECK(ts.orig_dispatch_footer_str == "Hold    Shift\nF");
+    CR_CHECK(ts.orig_dispatch_has_footer);
+
+    dispatch_with_hint(*g_et, "Hold %-6s (100%%)");
+    CR_CHECK(ts.orig_dispatch_footer_str == "Hold Shift  (100%)\nF");
+    CR_CHECK(ts.orig_dispatch_has_footer);
+
+    {
+        std::string expected_w64 = std::string(59, ' ') + "Shift\nF";
+        dispatch_with_hint(*g_et, "%64s");
+        CR_CHECK(ts.orig_dispatch_footer_str == expected_w64);
+        CR_CHECK(ts.orig_dispatch_has_footer);
+    }
+
+    {
+        std::string long_valid(600, 'X');
+        dispatch_with_hint(*g_et, long_valid.c_str());
+        CR_CHECK(ts.orig_dispatch_footer_str == std::string(511, 'X') + "\nF");
+        CR_CHECK(ts.orig_dispatch_has_footer);
+
+        std::string long_invalid = long_valid + "%n";
+        dispatch_with_hint(*g_et, long_invalid.c_str());
+        CR_CHECK(ts.orig_dispatch_footer_str == "F");
+        CR_CHECK(!ts.orig_dispatch_has_footer);
+    }
+
+    dispatch_with_hint(*g_et, "Hold %s", kMissingLiteral);
+    CR_CHECK(ts.orig_dispatch_footer_str == "Hold Shift\nF");
+    CR_CHECK(ts.orig_dispatch_has_footer);
+
+    FRootUi ctrlUi{};
+    ctrlUi.input_source = C_INPUT_CONTROLLER;
+    FItemData id{}; id.flags = C_FLAG_IDENTIFIED;
+    FUnit item{}; item.type = C_UNIT_TYPE_ITEM; item.data = &id;
+    int ctrlMgr = 0;
+    int legendObj = 0;
+    int widget = 0;
+
+    for (const char* bad_prompt : {static_cast<const char*>(nullptr),
+                                   static_cast<const char*>(kMissingLiteral),
+                                   static_cast<const char*>(kMissingCopy),
+                                   ""}) {
+        ts.reset();
+        g_root_ui_ptr = &ctrlUi;
+        ts.settings.item_stat_ranges = true;
+        ts.hovered_item_ret = &item;
+        ts.controller_legend_ret = &legendObj;
+        ts.controller_ret = &ctrlMgr;
+        ts.button_glyph_ret = 42;
+        ts.range_analysis_ret = {true, nullptr};
+        if (bad_prompt) loc("d2rloader:D2RLoaderControllerPromptItemRanges", bad_prompt);
+        ScopedRangeAnalyzer guard(&fake_range_analyzer);
+        EX<void(void*)>(1102)(&widget);
+        CR_CHECK(!ts.legend_added);
+    }
+
+    {
+        ts.reset();
+        g_root_ui_ptr = &ctrlUi;
+        ol::cr::Bindings b;
+        ol::cr::ExportTable t = register_without("game.fn.string_lookup_by_key", b);
+        ts.settings.item_stat_ranges = true;
+        ts.hovered_item_ret = &item;
+        ts.controller_legend_ret = &legendObj;
+        ts.controller_ret = &ctrlMgr;
+        ts.button_glyph_ret = 42;
+        ts.range_analysis_ret = {true, nullptr};
+        ScopedRangeAnalyzer guard(&fake_range_analyzer);
+        t.find_by_ordinal<void(void*)>(1102)(&widget);
+        CR_CHECK(!ts.legend_added);
+    }
+
+    g_missing_ptr = prev_missing;
+    g_root_ui_ptr = nullptr;
+}
+
 int main(int argc, char** argv) {
     g_self_path = argc > 0 ? argv[0] : nullptr;
     if (argc > 1 && std::strcmp(argv[1], "--v5-child") == 0) {
@@ -3596,7 +3855,7 @@ int main(int argc, char** argv) {
 
     CR_CHECK_EQ(exports.count(), 29u);
 
-    V1();  V2();  V3();  test_getitemname_item_levels();  V4();  V4b(); V5();
+    V1();  V2();  V3();  test_getitemname_display_item_levels_ignored();  V4();  V4b(); V5();
     V6();  V7();  V8();  V9();
     V10(); V11(); V12(); V13(); V14(); V15();
     V16(); V17();
@@ -3641,6 +3900,8 @@ int main(int argc, char** argv) {
     test_stat_range_engine_unbound_and_bounds_fail_closed();
     test_stat_range_unbound_fail_closed();
     test_stat_range_gamestring_wide_stat_and_unbound_localize();
+    test_getitemname_ground_sockets_hardening();
+    test_tooltip_hint_and_controller_prompt_hardening();
     test_desc_order_unbound();
     test_unbound_layouts();
     test_unbound_fields();
