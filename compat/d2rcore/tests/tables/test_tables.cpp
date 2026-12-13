@@ -8,6 +8,7 @@
 #include "cr_harness.hpp"
 #include "tables_internal.h"
 #include "openloader/compat/d2rcore_record.hpp"
+#include "../../src/items/items_types.h"
 #include <openloader_internal/plugin_strings.h>
 #include <filesystem>
 #include <fstream>
@@ -17,6 +18,10 @@
 #include <string>
 #include <vector>
 #include <csetjmp>
+#if !defined(_WIN32)
+#include <sys/mman.h>
+#include <unistd.h>
+#endif
 
 using namespace ol::cr::tables;
 
@@ -3469,6 +3474,499 @@ static void test_plugin_string_sources() {
     g_missing_text_val = nullptr;
 }
 
+static void reset_all_stores() {
+    for (int lang = 0; lang < 13; ++lang) {
+        auto& st = get_store(lang);
+        st.by_key.clear();
+        st.native_by_key.clear();
+        st.id_to_key.clear();
+        st.id_text_cache.clear();
+        st.pool_cursor = 1;
+        st.loaded = false;
+    }
+}
+
+static void test_builtin_loader_strings_and_lookup_api() {
+    namespace fs = std::filesystem;
+    auto* bind = const_cast<ol_cr_bindings_t*>(g_bind);
+    auto load = get_exp<bool(uint8_t)>(1200);
+
+    g_language = 0;
+    reset_all_stores();
+    g_log.clear();
+    CR_CHECK_EQ(ol_cr_set_plugin_string_sources(nullptr, 0), 1);
+    CR_CHECK_EQ(RebuildStringStore(), 1u);
+    CR_CHECK(g_log.empty());
+
+    const uint8_t expected_socket_bytes[] = {
+        0x20, 0xee, 0x81, 0xbe, 0x30, 0x5b, 0xee, 0x81, 0xbe,
+        0x34, 0x2b, 0x25, 0x64, 0xee, 0x81, 0xbe, 0x30, 0x5d,
+    };
+    const char* ground_sock = ol_cr_string_lookup_by_key("d2rloader", "D2RLoaderGroundSocketCount", false);
+    CR_CHECK(ground_sock != nullptr);
+    if (ground_sock) {
+        CR_CHECK_EQ(std::strlen(ground_sock), sizeof(expected_socket_bytes));
+        CR_CHECK(std::memcmp(ground_sock, expected_socket_bytes, sizeof(expected_socket_bytes)) == 0);
+    }
+    const char* ground_sock_q = ol_cr_string_lookup_by_key("d2r", "d2rloader:D2RLoaderGroundSocketCount", false);
+    CR_CHECK(ground_sock_q != nullptr && ground_sock != nullptr && std::strcmp(ground_sock_q, ground_sock) == 0);
+
+    const char* automap_id = ol_cr_string_lookup_by_key("d2rloader", "D2RLoaderAutomapGameId", false);
+    CR_CHECK(automap_id != nullptr && std::strcmp(automap_id, "ID") == 0);
+
+    const char* automap_vanilla = ol_cr_string_lookup_by_key("d2rloader", "D2RLoaderAutomapVanilla", false);
+    CR_CHECK(automap_vanilla != nullptr && std::strcmp(automap_vanilla, "OpenLoader") == 0);
+
+    const char* range_hint = ol_cr_string_lookup_by_key("d2rloader", "D2RLoaderItemTooltipRangeHint", false);
+    CR_CHECK(range_hint != nullptr && std::strcmp(range_hint, "Hold %s to Show Ranges") == 0);
+
+    const char* staff_mod = ol_cr_string_lookup_by_key("d2rloader", "D2RLoaderItemTooltipStaffModPossibility", false);
+    CR_CHECK(staff_mod != nullptr && std::strcmp(staff_mod, "Staffmod Possibility") == 0);
+
+    const char* base_rolls = ol_cr_string_lookup_by_key("d2rloader", "D2RLoaderItemTooltipPossibleBaseRolls", false);
+    CR_CHECK(base_rolls != nullptr && std::strcmp(base_rolls, "Possible Base Rolls") == 0);
+
+    const char* ctrl_ranges = ol_cr_string_lookup_by_key("d2rloader", "D2RLoaderControllerPromptItemRanges", false);
+    CR_CHECK(ctrl_ranges != nullptr && std::strcmp(ctrl_ranges, "Show Ranges") == 0);
+
+    const char* char_fail = ol_cr_string_lookup_by_key("d2rloader", "D2RLoaderCharacterLoadFailed", false);
+    CR_CHECK(char_fail != nullptr &&
+             std::strcmp(char_fail, "This character could not be loaded.\nPlease check the loader log for details.") == 0);
+
+    const char* env_mismatch = ol_cr_string_lookup_by_key("d2rloader", "D2RLoaderEnvironmentMismatch", false);
+    CR_CHECK(env_mismatch != nullptr &&
+             std::strcmp(env_mismatch, "Your loader environment does not match the host.") == 0);
+
+    const char* lvl_mismatch = ol_cr_string_lookup_by_key("d2rloader", "D2RLoaderLevelDifferenceMismatch", false);
+    CR_CHECK(lvl_mismatch != nullptr &&
+             std::strcmp(lvl_mismatch, "Your character level is outside the game's allowed level difference.") == 0);
+
+    CR_CHECK(ol_cr_string_lookup_by_key("d2rloader", "DoesNotExist", false) == nullptr);
+
+    for (int lang = 0; lang < 13; ++lang) {
+        g_language = lang;
+        g_log.clear();
+        CR_CHECK_EQ(RebuildStringStore(), 1u);
+        CR_CHECK(g_log.empty());
+        const char* s = ol_cr_string_lookup_by_key("d2rloader", "D2RLoaderGroundSocketCount", false);
+        CR_CHECK(s != nullptr && std::strlen(s) == sizeof(expected_socket_bytes) &&
+                 std::memcmp(s, expected_socket_bytes, sizeof(expected_socket_bytes)) == 0);
+        const char* v = ol_cr_string_lookup_by_key("d2rloader", "D2RLoaderAutomapVanilla", false);
+        CR_CHECK(v != nullptr && std::strcmp(v, "OpenLoader") == 0);
+        const char* sm = ol_cr_string_lookup_by_key("d2rloader", "D2RLoaderItemTooltipStaffModPossibility", false);
+        CR_CHECK(sm != nullptr && std::strcmp(sm, "Staffmod Possibility") == 0);
+        const char* br = ol_cr_string_lookup_by_key("d2rloader", "D2RLoaderItemTooltipPossibleBaseRolls", false);
+        CR_CHECK(br != nullptr && std::strcmp(br, "Possible Base Rolls") == 0);
+    }
+    g_language = 0;
+
+    // A mod JSON overriding d2rloader:D2RLoaderGroundSocketCount succeeds and beats built-in and plugin defaults.
+    const fs::path game = fs::temp_directory_path() / "ol_cr_tables_loader_override";
+    fs::remove_all(game);
+    const fs::path archive = game / "mods" / "examplemod" / "examplemod.mpq";
+    g_fake_root = archive;
+    write_file(game / "mods" / "examplemod" / "d2rloader" / "metadata.json",
+               "{\"schemaVersion\": 1, \"namespace\": \"examplemod\"}");
+    write_file(archive / "data/local/lng/strings/examplemod/loader_overrides.json",
+               "[{\"Key\": \"d2rloader:D2RLoaderGroundSocketCount\", \"enUS\": \" [%d]\"},"
+               " {\"Key\": \"d2rloader:D2RLoaderItemTooltipStaffModPossibility\", \"enUS\": \"Mod Staffmods\"},"
+               " {\"Key\": \"d2rloader:D2RLoaderItemTooltipPossibleBaseRolls\", \"enUS\": \"Mod Base Rolls\"}]");
+
+    ol_cr_bindings_set_fn(bind, "game.fn.file_open", reinterpret_cast<void(*)(void)>(&fake_file_open));
+    ol_cr_bindings_set_fn(bind, "game.fn.file_size", reinterpret_cast<void(*)(void)>(&fake_file_size));
+    ol_cr_bindings_set_fn(bind, "game.fn.file_read", reinterpret_cast<void(*)(void)>(&fake_file_read));
+    ol_cr_bindings_set_fn(bind, "game.fn.file_close", reinterpret_cast<void(*)(void)>(&fake_file_close));
+    ol_cr_bindings_set_fn(bind, "game.fn.LoadNamespacedStringTableSet.original",
+        reinterpret_cast<void(*)(void)>(+[](uint8_t) -> bool { return true; }));
+    FakeStringNode ok_node{nullptr, {"strOk", 5}, 21, 0, {"Ok", 2}};
+    FakeStringNode* buckets[1] = {&ok_node};
+    FakeStringSet set{1, buckets, 1};
+    ol_cr_bindings_set_var(bind, "game.var.string_set_main", &set);
+    set_env("OPENLOADER_GAME_DIR", game.string().c_str());
+    set_env("D2RCORE_ACTIVE_MOD", "examplemod");
+
+    reset_all_stores();
+    g_log.clear();
+    { INTERCEPT_BEGIN()
+        CR_CHECK(load(0));
+        CR_CHECK(g_log.empty());
+        const char* overridden = ol_cr_string_lookup_by_key("d2rloader", "D2RLoaderGroundSocketCount", false);
+        CR_CHECK(overridden != nullptr && std::strcmp(overridden, " [%d]") == 0);
+        const char* overridden_sm = ol_cr_string_lookup_by_key("d2rloader", "D2RLoaderItemTooltipStaffModPossibility", false);
+        CR_CHECK(overridden_sm != nullptr && std::strcmp(overridden_sm, "Mod Staffmods") == 0);
+        const char* overridden_br = ol_cr_string_lookup_by_key("d2rloader", "D2RLoaderItemTooltipPossibleBaseRolls", false);
+        CR_CHECK(overridden_br != nullptr && std::strcmp(overridden_br, "Mod Base Rolls") == 0);
+        const char* untouched = ol_cr_string_lookup_by_key("d2rloader", "D2RLoaderAutomapGameId", false);
+        CR_CHECK(untouched != nullptr && std::strcmp(untouched, "ID") == 0);
+
+        const ol_plugin_string_source plug[] = {
+            plugin_src("plug-a", "p.json",
+                "[{\"Key\": \"d2rloader:D2RLoaderGroundSocketCount\", \"enUS\": \" (%d)\"},"
+                " {\"Key\": \"d2rloader:D2RLoaderAutomapVanilla\", \"enUS\": \"PluginLoader\"}]"),
+        };
+        CR_CHECK_EQ(ol_cr_set_plugin_string_sources(plug, 1), 1);
+        CR_CHECK(g_log.empty());
+        CR_CHECK(std::strcmp(ol_cr_string_lookup_by_key("d2rloader", "D2RLoaderGroundSocketCount", false), " [%d]") == 0);
+        CR_CHECK(std::strcmp(ol_cr_string_lookup_by_key("d2rloader", "D2RLoaderAutomapVanilla", false), "PluginLoader") == 0);
+
+        CR_CHECK_EQ(ol_cr_set_plugin_string_sources(nullptr, 0), 1);
+        CR_CHECK(std::strcmp(ol_cr_string_lookup_by_key("d2rloader", "D2RLoaderAutomapVanilla", false), "OpenLoader") == 0);
+      INTERCEPT_EXPECT_OK()
+    }
+
+    // A mod without a namespace also overrides d2rloader:* cleanly.
+    fs::remove(game / "mods" / "examplemod" / "d2rloader" / "metadata.json");
+    g_log.clear();
+    { INTERCEPT_BEGIN()
+        CR_CHECK(load(0));
+        CR_CHECK(g_log.empty());
+        CR_CHECK(std::strcmp(ol_cr_string_lookup_by_key("d2rloader", "D2RLoaderGroundSocketCount", false), " [%d]") == 0);
+      INTERCEPT_EXPECT_OK()
+    }
+
+    set_env("D2RCORE_ACTIVE_MOD", nullptr);
+    set_env("OPENLOADER_GAME_DIR", nullptr);
+    ol_cr_bindings_set_var(bind, "game.var.string_set_main", nullptr);
+    for (const char* f : {"game.fn.file_open", "game.fn.file_size", "game.fn.file_read", "game.fn.file_close"})
+        ol_cr_bindings_set_fn(bind, f, nullptr);
+    reset_all_stores();
+    fs::remove_all(game);
+}
+
+namespace ol::cr::tables {
+void ResetDisplayItemLevels();
+} // namespace ol::cr::tables
+
+struct FakeDisplayRow {
+    uint32_t pad0;
+    char code[4];
+    uint8_t pre_guard;
+    uint8_t show_level;
+    uint8_t post_guard;
+    uint8_t pad1[5];
+};
+
+static ol::cr::items::ItemSettings g_disp_settings{};
+static ol::cr::items::ItemSettings mock_item_settings() { return g_disp_settings; }
+
+static FakeTableBank* g_disp_banks[4] = {};
+static void* mock_get_tables_4bank(uint32_t bank) { return bank < 4 ? g_disp_banks[bank] : nullptr; }
+
+static FakeDisplayRow make_display_row(const char code[4], uint8_t show_level) {
+    FakeDisplayRow r{};
+    std::memcpy(r.code, code, 4);
+    r.pre_guard = 0xAA;
+    r.show_level = show_level;
+    r.post_guard = 0xBB;
+    return r;
+}
+
+static void test_display_item_levels() {
+    auto* bind = const_cast<ol_cr_bindings_t*>(g_bind);
+    auto init_tables = get_exp<void(bool)>(1025);
+
+    auto bind_display = [&]() {
+        ol_cr_bindings_set_fn(bind, "svc.settings.items",
+            reinterpret_cast<void(*)(void)>(&mock_item_settings));
+        ol_cr_bindings_set_fn(bind, "game.fn.get_data_tables",
+            reinterpret_cast<void(*)(void)>(&mock_get_tables_4bank));
+        ol_cr_bindings_set_const(bind, "game.const.item_record_stride",
+            static_cast<intptr_t>(sizeof(FakeDisplayRow)));
+        ol_cr_bindings_set_field(bind, "game.field.item_record.code",
+            static_cast<intptr_t>(offsetof(FakeDisplayRow, code)));
+        ol_cr_bindings_set_field(bind, "game.field.item_record.show_level",
+            static_cast<intptr_t>(offsetof(FakeDisplayRow, show_level)));
+    };
+    auto restore_display = [&]() {
+        ol_cr_bindings_set_fn(bind, "svc.settings.items", nullptr);
+        ol_cr_bindings_set_fn(bind, "game.fn.get_data_tables",
+            reinterpret_cast<void(*)(void)>(&mock_get_tables));
+        ol_cr_bindings_set_const(bind, "game.const.item_record_stride",
+            static_cast<intptr_t>(sizeof(FakeItemRecord)));
+        ol_cr_bindings_set_const(bind, "game.field.item_record.code", 0);
+        ol_cr_bindings_set_const(bind, "game.field.item_record.show_level", 0);
+        for (auto& b : g_disp_banks) b = nullptr;
+        ResetDisplayItemLevels();
+    };
+
+    // 4 banks with weapons, armor, all 6 target misc codes (including NUL-padded), and untouched misc codes.
+    constexpr size_t kRows = 20;
+    std::vector<FakeDisplayRow> bank_rows[4];
+    FakeTableBank banks[4] = {};
+    auto init_bank = [&](int idx) {
+        bank_rows[idx] = {
+            make_display_row("axe ", 0),
+            make_display_row("swd ", 1),
+            make_display_row("cap ", 0),
+            make_display_row("qui ", 1),
+            make_display_row("cm1 ", 0),
+            make_display_row("cm2 ", 0),
+            make_display_row("cm3 ", 1),
+            make_display_row("rin ", 0),
+            make_display_row("jew ", 0),
+            make_display_row("amu ", 0),
+            make_display_row("cm1\0", 0),
+            make_display_row("hp1 ", 0),
+            make_display_row("tsc ", 1),
+            make_display_row("key ", 0),
+            make_display_row("r01 ", 0),
+            make_display_row("cm1a", 0),
+            make_display_row("rin2", 0),
+            make_display_row("amu1", 0),
+            make_display_row("jewl", 0),
+            make_display_row("ring", 0),
+        };
+        banks[idx] = {};
+        banks[idx].items_rows = bank_rows[idx].data();
+        banks[idx].items_count = static_cast<int32_t>(kRows);
+        banks[idx].weapons_begin = &bank_rows[idx][0];
+        banks[idx].armor_begin = &bank_rows[idx][2];
+        banks[idx].misc_begin = &bank_rows[idx][4];
+        g_disp_banks[idx] = &banks[idx];
+    };
+    for (int i = 0; i < 4; ++i) init_bank(i);
+
+    auto check_guards = [&](int idx) {
+        for (size_t r = 0; r < kRows; ++r) {
+            CR_CHECK_EQ(bank_rows[idx][r].pre_guard, static_cast<uint8_t>(0xAA));
+            CR_CHECK_EQ(bank_rows[idx][r].post_guard, static_cast<uint8_t>(0xBB));
+        }
+    };
+    auto check_enabled = [&](int idx) {
+        for (size_t r = 0; r < 11; ++r)
+            CR_CHECK_EQ(bank_rows[idx][r].show_level, static_cast<uint8_t>(1));
+        CR_CHECK_EQ(bank_rows[idx][11].show_level, static_cast<uint8_t>(0));
+        CR_CHECK_EQ(bank_rows[idx][12].show_level, static_cast<uint8_t>(1));
+        for (size_t r = 13; r < kRows; ++r)
+            CR_CHECK_EQ(bank_rows[idx][r].show_level, static_cast<uint8_t>(0));
+        check_guards(idx);
+    };
+    auto check_restored = [&](int idx) {
+        const uint8_t orig[kRows] = {0, 1, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0};
+        for (size_t r = 0; r < kRows; ++r)
+            CR_CHECK_EQ(bank_rows[idx][r].show_level, orig[r]);
+        check_guards(idx);
+    };
+
+    ResetDisplayItemLevels();
+    bind_display();
+    g_disp_settings = {false, true, false, false};
+    g_tcs = {};
+    g_tcs.RebuildStringStore = &RebuildStringStore;
+    ol_cr_bindings_set_fn(bind, "game.fn.InitializeDataTables.original",
+        reinterpret_cast<void(*)(void)>(&mock_orig_void));
+
+    // Exp_InitializeDataTables applies display_item_levels across all 4 banks.
+    { INTERCEPT_BEGIN()
+        init_tables(false);
+        for (int i = 0; i < 4; ++i) check_enabled(i);
+      INTERCEPT_EXPECT_OK()
+    }
+
+    // Toggling ON -> OFF via ol_cr_sync_display_item_levels restores mod-native 1s and reverts 0s.
+    g_disp_settings.display_item_levels = false;
+    { INTERCEPT_BEGIN()
+        ol_cr_sync_display_item_levels();
+        for (int i = 0; i < 4; ++i) check_restored(i);
+      INTERCEPT_EXPECT_OK()
+    }
+
+    // Toggling OFF -> ON re-enables all 4 banks cleanly.
+    g_disp_settings.display_item_levels = true;
+    { INTERCEPT_BEGIN()
+        ol_cr_sync_display_item_levels();
+        for (int i = 0; i < 4; ++i) check_enabled(i);
+      INTERCEPT_EXPECT_OK()
+    }
+
+    // Re-running Exp_InitializeDataTables at a reused buffer pointer recaptures updated original bytes.
+    bank_rows[0][0].show_level = 1;
+    bank_rows[0][1].show_level = 0;
+    { INTERCEPT_BEGIN()
+        init_tables(false);
+        CR_CHECK_EQ(bank_rows[0][0].show_level, static_cast<uint8_t>(1));
+        CR_CHECK_EQ(bank_rows[0][1].show_level, static_cast<uint8_t>(1));
+        g_disp_settings.display_item_levels = false;
+        ol_cr_sync_display_item_levels();
+        CR_CHECK_EQ(bank_rows[0][0].show_level, static_cast<uint8_t>(1));
+        CR_CHECK_EQ(bank_rows[0][1].show_level, static_cast<uint8_t>(0));
+        bank_rows[0][1].show_level = 7;
+        ol_cr_sync_display_item_levels();
+        CR_CHECK_EQ(bank_rows[0][1].show_level, static_cast<uint8_t>(7));
+      INTERCEPT_EXPECT_OK()
+    }
+
+    // Calling sync while OFF without prior enable (or repeatedly after OFF) performs no writes.
+    init_bank(0);
+    ResetDisplayItemLevels();
+    g_disp_settings.display_item_levels = false;
+    bank_rows[0][0].show_level = 7;
+    ol_cr_sync_display_item_levels();
+    CR_CHECK_EQ(bank_rows[0][0].show_level, static_cast<uint8_t>(7));
+    bank_rows[0][0].show_level = 9;
+    ol_cr_sync_display_item_levels();
+    CR_CHECK_EQ(bank_rows[0][0].show_level, static_cast<uint8_t>(9));
+
+#if !defined(_WIN32)
+    {
+        const long page_sz = sysconf(_SC_PAGESIZE);
+        CR_CHECK(page_sz > 0);
+        if (page_sz > 0) {
+            void* page = mmap(nullptr, static_cast<size_t>(page_sz), PROT_READ | PROT_WRITE,
+                              MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+            CR_CHECK(page != MAP_FAILED);
+            if (page != MAP_FAILED) {
+                auto* ro_rows = static_cast<FakeDisplayRow*>(page);
+                ro_rows[0] = make_display_row("axe ", 0);
+                ro_rows[1] = make_display_row("cap ", 1);
+                ro_rows[2] = make_display_row("cm1 ", 0);
+                FakeTableBank ro_bank{};
+                ro_bank.items_rows = ro_rows;
+                ro_bank.items_count = 3;
+                ro_bank.weapons_begin = &ro_rows[0];
+                ro_bank.armor_begin = &ro_rows[1];
+                ro_bank.misc_begin = &ro_rows[2];
+                for (auto& b : g_disp_banks) b = nullptr;
+                g_disp_banks[0] = &ro_bank;
+                ResetDisplayItemLevels();
+                CR_CHECK_EQ(mprotect(page, static_cast<size_t>(page_sz), PROT_READ), 0);
+                g_disp_settings.display_item_levels = false;
+                ol_cr_sync_display_item_levels();
+                CR_CHECK_EQ(ro_rows[0].show_level, static_cast<uint8_t>(0));
+
+                // Already-enabled rows on a read-only page also incur zero writes when enabled.
+                CR_CHECK_EQ(mprotect(page, static_cast<size_t>(page_sz), PROT_READ | PROT_WRITE), 0);
+                ro_rows[0].show_level = 1;
+                ro_rows[2].show_level = 1;
+                CR_CHECK_EQ(mprotect(page, static_cast<size_t>(page_sz), PROT_READ), 0);
+                g_disp_settings.display_item_levels = true;
+                ol_cr_sync_display_item_levels();
+                g_disp_settings.display_item_levels = false;
+                ol_cr_sync_display_item_levels();
+                CR_CHECK_EQ(ro_rows[0].show_level, static_cast<uint8_t>(1));
+                CR_CHECK_EQ(munmap(page, static_cast<size_t>(page_sz)), 0);
+            }
+        }
+    }
+#endif
+
+    // Restore 4-bank setup before null-bank subcase.
+    for (int i = 0; i < 4; ++i) init_bank(i);
+    ResetDisplayItemLevels();
+    g_disp_settings.display_item_levels = true;
+    ol_cr_sync_display_item_levels();
+
+    // Null banks are skipped safely and drop their snapshot so fresh rows are re-captured on reload.
+    g_disp_banks[1] = nullptr;
+    g_disp_banks[3] = nullptr;
+    g_disp_settings.display_item_levels = false;
+    { INTERCEPT_BEGIN()
+        ol_cr_sync_display_item_levels();
+        check_restored(0);
+        check_restored(2);
+      INTERCEPT_EXPECT_OK()
+    }
+    bank_rows[1][0].show_level = 1;
+    bank_rows[1][1].show_level = 0;
+    g_disp_banks[1] = &banks[1];
+    g_disp_settings.display_item_levels = true;
+    ol_cr_sync_display_item_levels();
+    CR_CHECK_EQ(bank_rows[1][0].show_level, static_cast<uint8_t>(1));
+    CR_CHECK_EQ(bank_rows[1][1].show_level, static_cast<uint8_t>(1));
+    g_disp_settings.display_item_levels = false;
+    ol_cr_sync_display_item_levels();
+    CR_CHECK_EQ(bank_rows[1][0].show_level, static_cast<uint8_t>(1));
+    CR_CHECK_EQ(bank_rows[1][1].show_level, static_cast<uint8_t>(0));
+
+    // Invalid ranges (misaligned, inverted, out-of-bounds, zero/negative count, null rows) never crash or corrupt.
+    init_bank(0);
+    g_disp_banks[1] = nullptr;
+    g_disp_banks[2] = nullptr;
+    g_disp_banks[3] = nullptr;
+    ResetDisplayItemLevels();
+    g_disp_settings.display_item_levels = true;
+    banks[0].weapons_begin = reinterpret_cast<uint8_t*>(bank_rows[0].data()) + 1;
+    banks[0].armor_begin = &bank_rows[0][4];
+    banks[0].misc_begin = &bank_rows[0][2];
+    ol_cr_sync_display_item_levels();
+    CR_CHECK_EQ(bank_rows[0][0].show_level, static_cast<uint8_t>(0));
+    CR_CHECK_EQ(bank_rows[0][2].show_level, static_cast<uint8_t>(0));
+    CR_CHECK_EQ(bank_rows[0][4].show_level, static_cast<uint8_t>(1));
+
+    init_bank(0);
+    ResetDisplayItemLevels();
+    banks[0].weapons_begin = &bank_rows[0][0];
+    banks[0].armor_begin = bank_rows[0].data() + kRows + 1;
+    banks[0].misc_begin = reinterpret_cast<uint8_t*>(bank_rows[0].data()) + 3;
+    ol_cr_sync_display_item_levels();
+    CR_CHECK_EQ(bank_rows[0][0].show_level, static_cast<uint8_t>(0));
+    CR_CHECK_EQ(bank_rows[0][4].show_level, static_cast<uint8_t>(0));
+    banks[0].misc_begin = nullptr;
+    ol_cr_sync_display_item_levels();
+    CR_CHECK_EQ(bank_rows[0][4].show_level, static_cast<uint8_t>(0));
+    check_guards(0);
+
+    banks[0].items_count = 0;
+    ol_cr_sync_display_item_levels();
+    banks[0].items_count = -3;
+    ol_cr_sync_display_item_levels();
+    banks[0].items_rows = nullptr;
+    banks[0].items_count = 4;
+    ol_cr_sync_display_item_levels();
+
+    // Invalid stride or field offsets fail closed cleanly.
+    init_bank(0);
+    ResetDisplayItemLevels();
+    ol_cr_bindings_set_const(bind, "game.const.item_record_stride", 0);
+    ol_cr_sync_display_item_levels();
+    CR_CHECK_EQ(bank_rows[0][0].show_level, static_cast<uint8_t>(0));
+    ol_cr_bindings_set_const(bind, "game.const.item_record_stride",
+        static_cast<intptr_t>(offsetof(FakeDisplayRow, show_level)));
+    ol_cr_sync_display_item_levels();
+    CR_CHECK_EQ(bank_rows[0][0].show_level, static_cast<uint8_t>(0));
+
+    // Unbound bindings never crash and log at most once.
+    bind_display();
+    ResetDisplayItemLevels();
+    ol_cr_bindings_set_fn(bind, "svc.settings.items", nullptr);
+    g_log.clear();
+    ol_cr_sync_display_item_levels();
+    ol_cr_sync_display_item_levels();
+    CR_CHECK_EQ(g_log.size(), static_cast<size_t>(1));
+    CR_CHECK(log_has("WARN", "svc.settings.items is not bound"));
+    CR_CHECK_EQ(bank_rows[0][0].show_level, static_cast<uint8_t>(0));
+
+    bind_display();
+    ResetDisplayItemLevels();
+    ol_cr_bindings_set_const(bind, "game.field.item_record.show_level", 0);
+    g_log.clear();
+    ol_cr_sync_display_item_levels();
+    ol_cr_sync_display_item_levels();
+    CR_CHECK_EQ(g_log.size(), static_cast<size_t>(1));
+    CR_CHECK(log_has("WARN", "game.field.item_record.show_level is not bound"));
+    CR_CHECK_EQ(bank_rows[0][0].show_level, static_cast<uint8_t>(0));
+
+    bind_display();
+    ResetDisplayItemLevels();
+    ol_cr_bindings_set_fn(bind, "game.fn.get_data_tables", nullptr);
+    g_log.clear();
+    ol_cr_sync_display_item_levels();
+    CR_CHECK_EQ(g_log.size(), static_cast<size_t>(1));
+    CR_CHECK(log_has("WARN", "game.fn.get_data_tables is not bound"));
+    CR_CHECK_EQ(bank_rows[0][0].show_level, static_cast<uint8_t>(0));
+
+    bind_display();
+    ResetDisplayItemLevels();
+    ol_cr_bindings_set_const(bind, "game.field.item_record.code", 0);
+    g_log.clear();
+    ol_cr_sync_display_item_levels();
+    CR_CHECK_EQ(g_log.size(), static_cast<size_t>(1));
+    CR_CHECK(log_has("WARN", "game.field.item_record.code is not bound"));
+    CR_CHECK_EQ(bank_rows[0][4].show_level, static_cast<uint8_t>(0));
+
+    restore_display();
+}
+
 static void test_affix_rare_mask_and_apply_abi() {
     auto efn = get_exp<int32_t(void*, int32_t, int32_t, int32_t, int32_t, int32_t, int32_t)>(1232);
     auto cfn = get_exp<uint32_t(void*, int32_t, int32_t, int32_t, int32_t, int32_t)>(1233);
@@ -3655,6 +4153,8 @@ int main() {
     test_string_import_metadata();
     test_string_import_launch_mod();
     test_plugin_string_sources();
+    test_builtin_loader_strings_and_lookup_api();
+    test_display_item_levels();
     test_affix_rare_mask_and_apply_abi();
 
     std::fprintf(stderr, "\n%d tests run, %d failed\n",

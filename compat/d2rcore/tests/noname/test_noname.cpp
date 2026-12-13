@@ -9,8 +9,11 @@
 #include "cr_harness.hpp"
 #include "noname_types.h"
 #include "openloader/compat/d2rcore_bindings.hpp"
+#include "openloader/compat/d2rcore_compose.h"
 #include "openloader/compat/d2rcore_seam.h"
 #include "stash_state.hpp"
+#include "../../src/tables/tables_internal.h"
+#include "../../../../core/include/openloader_internal/plugin_strings.h"
 
 #include <array>
 #include <atomic>
@@ -1237,9 +1240,9 @@ static void test_V15_14() {
     g_audio_locale_value = 12;
     CR_CHECK_EQ(fn_127(), static_cast<uint32_t>(12));
     g_audio_locale_value = 13;
-    CR_CHECK_EQ(fn_127(), static_cast<uint32_t>(0));
+    CR_CHECK_EQ(fn_127(), 0xFFFFFFFFu);
     g_audio_locale_value = 0xFFFFFFFFu;
-    CR_CHECK_EQ(fn_127(), static_cast<uint32_t>(0));
+    CR_CHECK_EQ(fn_127(), 0xFFFFFFFFu);
     CR_CHECK_EQ(g_fwd[F_AUDIO].calls, 3);
 
     auto fn_185 = exports.find_by_ordinal<void(uint32_t*, uint32_t)>(185);
@@ -5431,11 +5434,59 @@ static int32_t fake_qol_locale_lookup(const char* code) {
 static std::vector<int32_t> g_qol_set_text_calls;
 static std::vector<int32_t> g_qol_set_audio_calls;
 static uint32_t g_qol_cur_text_locale = 0xFFFFFFFFu;
+static uint32_t g_qol_cur_audio_locale = 0xFFFFFFFFu;
 static int32_t g_qol_default_text_locale = -1;
+static int g_qol_text_locale_calls = 0;
+static int g_qol_audio_locale_calls = 0;
+static ol::cr::noname::LocaleCode g_qol_settings_text_locale{};
+static ol::cr::noname::LocaleCode g_qol_settings_audio_locale{};
 static void fake_qol_set_text_locale(int32_t idx) { g_qol_set_text_calls.push_back(idx); }
 static void fake_qol_set_audio_locale(int32_t idx) { g_qol_set_audio_calls.push_back(idx); }
-static uint32_t fake_qol_text_locale() { return g_qol_cur_text_locale; }
+static uint32_t fake_qol_text_locale() { ++g_qol_text_locale_calls; return g_qol_cur_text_locale; }
+static uint32_t fake_qol_audio_locale() { ++g_qol_audio_locale_calls; return g_qol_cur_audio_locale; }
 static int32_t fake_qol_default_text_locale() { return g_qol_default_text_locale; }
+static ol::cr::noname::LocaleCode fake_qol_settings_text_locale() { return g_qol_settings_text_locale; }
+static ol::cr::noname::LocaleCode fake_qol_settings_audio_locale() { return g_qol_settings_audio_locale; }
+
+struct FakeGameString {
+    const char* data;
+    size_t size;
+    char buf[256];
+};
+
+struct FakeMpPanel {
+    uint8_t flags[16];
+    FakeGameString info_text;
+};
+
+static std::string g_qol_mp_initial_text;
+static bool g_qol_mp_null_data = false;
+static int g_qol_string_assign_calls = 0;
+static const char* g_qol_mod_name = nullptr;
+static const char* g_qol_session_game_id = nullptr;
+
+static const char* fake_qol_mp_panel_build_text_buf(void* panel) {
+    auto* p = static_cast<FakeMpPanel*>(panel);
+    const size_t n = std::min(g_qol_mp_initial_text.size(), sizeof(p->info_text.buf) - 1);
+    std::memcpy(p->info_text.buf, g_qol_mp_initial_text.data(), n);
+    p->info_text.buf[n] = '\0';
+    p->info_text.data = g_qol_mp_null_data ? nullptr : p->info_text.buf;
+    p->info_text.size = n;
+    return p->info_text.data ? p->info_text.data : "";
+}
+
+static void fake_qol_string_assign(void* str, const char* data, size_t size) {
+    ++g_qol_string_assign_calls;
+    auto* s = static_cast<FakeGameString*>(str);
+    const size_t n = std::min(size, sizeof(s->buf) - 1);
+    if (data && n > 0) std::memcpy(s->buf, data, n);
+    s->buf[n] = '\0';
+    s->data = s->buf;
+    s->size = n;
+}
+
+static const char* fake_qol_mod_name() { return g_qol_mod_name; }
+static const char* fake_qol_session_game_id() { return g_qol_session_game_id; }
 
 static void* g_qol_render_ctx = nullptr;
 static void* fake_qol_get_render_context() { return g_qol_render_ctx; }
@@ -5581,6 +5632,58 @@ static void test_111_locale_overrides() {
     CR_CHECK_EQ(g_qol_set_audio_calls.size(), size_t{1});
     CR_CHECK_EQ(g_qol_set_audio_calls[0], 5);
 
+    // Audio locale only defaults preserved text locale to 0 (enUS) when default_text_locale is also invalid.
+    g_qol_set_text_calls.clear();
+    g_qol_set_audio_calls.clear();
+    g_qol_cur_text_locale = 0xFFFFFFFFu;
+    g_qol_default_text_locale = -1;
+    fn_111(0, nullptr, params);
+    CR_CHECK_EQ(g_qol_set_text_calls.size(), size_t{1});
+    CR_CHECK_EQ(g_qol_set_text_calls[0], 0);
+    CR_CHECK_EQ(g_qol_set_audio_calls.size(), size_t{1});
+    CR_CHECK_EQ(g_qol_set_audio_calls[0], 5);
+
+    // Settings-function locale bindings win over legacy config variables.
+    {
+        ol::cr::Bindings bs = make_bindings();
+        bind_forwards(bs);
+        bs.set_fn("game.fn.locale_code_to_index", reinterpret_cast<void(*)(void)>(&fake_qol_locale_lookup));
+        bs.set_fn("game.fn.set_text_locale", reinterpret_cast<void(*)(void)>(&fake_qol_set_text_locale));
+        bs.set_fn("game.fn.set_audio_locale", reinterpret_cast<void(*)(void)>(&fake_qol_set_audio_locale));
+        bs.set_fn("game.fn.text_locale", reinterpret_cast<void(*)(void)>(&fake_qol_text_locale));
+        bs.set_fn("core.settings.text_locale", reinterpret_cast<void(*)(void)>(&fake_qol_settings_text_locale));
+        bs.set_fn("core.settings.audio_locale", reinterpret_cast<void(*)(void)>(&fake_qol_settings_audio_locale));
+        bs.set_var("core.config.text_locale", text_cfg);
+        bs.set_var("core.config.audio_locale", audio_cfg);
+        ol::cr::ExportTable exp_s;
+        ol_cr_register_noname(exp_s.get(), bs.get());
+        auto fn_111_s = exp_s.find_by_ordinal<intptr_t(uint32_t, void*, void*)>(111);
+        CR_CHECK(fn_111_s != nullptr);
+        std::strcpy(text_cfg, "deDE");
+        std::strcpy(audio_cfg, "frFR");
+        g_qol_cur_text_locale = 0xFFFFFFFFu;
+        g_qol_settings_text_locale = {};
+        g_qol_settings_audio_locale = {};
+        std::strcpy(g_qol_settings_audio_locale.value, "koKR");
+        g_qol_set_text_calls.clear();
+        g_qol_set_audio_calls.clear();
+        fn_111_s(0, nullptr, params);
+        CR_CHECK_EQ(g_qol_set_text_calls.size(), size_t{1});
+        CR_CHECK_EQ(g_qol_set_text_calls[0], 0);
+        CR_CHECK_EQ(g_qol_set_audio_calls.size(), size_t{1});
+        CR_CHECK_EQ(g_qol_set_audio_calls[0], 5);
+
+        std::strcpy(g_qol_settings_text_locale.value, "frFR");
+        g_qol_set_text_calls.clear();
+        g_qol_set_audio_calls.clear();
+        fn_111_s(0, nullptr, params);
+        CR_CHECK_EQ(g_qol_set_text_calls.size(), size_t{1});
+        CR_CHECK_EQ(g_qol_set_text_calls[0], 3);
+        CR_CHECK_EQ(g_qol_set_audio_calls.size(), size_t{1});
+        CR_CHECK_EQ(g_qol_set_audio_calls[0], 5);
+    }
+    ol_cr_register_noname(exports.get(), b.get());
+
     // Both text_locale and audio_locale set: no extra preserve call.
     g_qol_set_text_calls.clear();
     g_qol_set_audio_calls.clear();
@@ -5675,6 +5778,200 @@ static void test_164_rotw_legacy_graphics_keybind() {
     CR_CHECK_EQ(ctx[16], uint8_t{0});
 }
 
+static void test_126_127_132_locale_settings() {
+    std::fprintf(stderr, "126/127/132: Configured text/audio locale overrides\n");
+    reset_state();
+    reset_locale_state();
+
+    char legacy_text[32] = {};
+    char legacy_audio[32] = {};
+
+    // Settings-function bindings override 126, 127, and 132 even when game getters are unbound.
+    {
+        ol::cr::Bindings b = make_bindings();
+        b.set_fn("core.fn.log", reinterpret_cast<void(*)(void)>(&fake_core_log));
+        b.set_fn("game.fn.locale_code_to_index", reinterpret_cast<void(*)(void)>(&fake_qol_locale_lookup));
+        b.set_fn("game.fn.set_text_locale", reinterpret_cast<void(*)(void)>(&fake_set_text_locale));
+        b.set_fn("game.fn.launcher_text_locale", reinterpret_cast<void(*)(void)>(&fake_launcher_locale));
+        b.set_fn("core.settings.text_locale", reinterpret_cast<void(*)(void)>(&fake_qol_settings_text_locale));
+        b.set_fn("core.settings.audio_locale", reinterpret_cast<void(*)(void)>(&fake_qol_settings_audio_locale));
+        b.set_var("core.config.text_locale", legacy_text);
+        b.set_var("core.config.audio_locale", legacy_audio);
+
+        ol::cr::ExportTable exports;
+        ol_cr_register_noname(exports.get(), b.get());
+        auto fn_126 = exports.find_by_ordinal<uint32_t(void)>(126);
+        auto fn_127 = exports.find_by_ordinal<uint32_t(void)>(127);
+        auto fn_132 = exports.find_by_ordinal<ApplyLocaleExport>(132);
+        CR_CHECK(fn_126 && fn_127 && fn_132);
+
+        std::strcpy(legacy_text, "deDE");
+        std::strcpy(legacy_audio, "deDE");
+        g_qol_settings_text_locale = {};
+        g_qol_settings_audio_locale = {};
+        std::strcpy(g_qol_settings_text_locale.value, "frFR");
+        std::strcpy(g_qol_settings_audio_locale.value, "koKR");
+        g_launcher_locale = 8;
+
+        CR_CHECK_EQ(fn_126(), static_cast<uint32_t>(3));
+        CR_CHECK_EQ(fn_127(), static_cast<uint32_t>(5));
+        fn_132(1);
+        CR_CHECK_EQ(g_locale_applied.size(), size_t{1});
+        CR_CHECK_EQ(g_locale_applied[0], 3);
+        CR_CHECK(g_log_text.empty());
+
+        // Empty settings value does not fall back to legacy config variables.
+        g_qol_settings_text_locale.value[0] = '\0';
+        g_qol_settings_audio_locale.value[0] = '\0';
+        fn_132(1);
+        CR_CHECK_EQ(g_locale_applied.back(), 8);
+        CR_CHECK_EQ(fn_126(), 0xFFFFFFFFu);
+        CR_CHECK_EQ(fn_127(), 0xFFFFFFFFu);
+    }
+
+    // With game getters bound, empty settings fall through cleanly and valid settings short-circuit them.
+    {
+        g_log_levels.clear();
+        g_log_text.clear();
+        g_qol_text_locale_calls = 0;
+        g_qol_audio_locale_calls = 0;
+        g_qol_cur_text_locale = 4;
+        g_qol_cur_audio_locale = 7;
+
+        ol::cr::Bindings b = make_bindings();
+        b.set_fn("core.fn.log", reinterpret_cast<void(*)(void)>(&fake_core_log));
+        b.set_fn("game.fn.locale_code_to_index", reinterpret_cast<void(*)(void)>(&fake_qol_locale_lookup));
+        b.set_fn("game.fn.text_locale", reinterpret_cast<void(*)(void)>(&fake_qol_text_locale));
+        b.set_fn("game.fn.audio_locale", reinterpret_cast<void(*)(void)>(&fake_qol_audio_locale));
+        b.set_fn("core.settings.text_locale", reinterpret_cast<void(*)(void)>(&fake_qol_settings_text_locale));
+        b.set_fn("core.settings.audio_locale", reinterpret_cast<void(*)(void)>(&fake_qol_settings_audio_locale));
+
+        ol::cr::ExportTable exports;
+        ol_cr_register_noname(exports.get(), b.get());
+        auto fn_126 = exports.find_by_ordinal<uint32_t(void)>(126);
+        auto fn_127 = exports.find_by_ordinal<uint32_t(void)>(127);
+
+        std::strcpy(g_qol_settings_text_locale.value, "deDE");
+        std::strcpy(g_qol_settings_audio_locale.value, "frFR");
+        CR_CHECK_EQ(fn_126(), static_cast<uint32_t>(2));
+        CR_CHECK_EQ(fn_127(), static_cast<uint32_t>(3));
+        CR_CHECK_EQ(g_qol_text_locale_calls, 0);
+        CR_CHECK_EQ(g_qol_audio_locale_calls, 0);
+
+        g_qol_settings_text_locale.value[0] = '\0';
+        g_qol_settings_audio_locale.value[0] = '\0';
+        CR_CHECK_EQ(fn_126(), static_cast<uint32_t>(4));
+        CR_CHECK_EQ(fn_127(), static_cast<uint32_t>(7));
+        CR_CHECK_EQ(g_qol_text_locale_calls, 1);
+        CR_CHECK_EQ(g_qol_audio_locale_calls, 1);
+
+        // Invalid codes warn and fall through to game getters (preserving kLocaleNone).
+        g_qol_cur_text_locale = 0xFFFFFFFFu;
+        g_qol_cur_audio_locale = 0xFFFFFFFFu;
+        std::strcpy(g_qol_settings_text_locale.value, "xxXX");
+        std::strcpy(g_qol_settings_audio_locale.value, "yyYY");
+        CR_CHECK_EQ(fn_126(), 0xFFFFFFFFu);
+        CR_CHECK_EQ(fn_127(), 0xFFFFFFFFu);
+        CR_CHECK_EQ(g_log_levels, std::string("WARN;WARN;"));
+    }
+
+    // Legacy core.config.*_locale fallback works for 126 and 127 when settings functions are unbound.
+    {
+        g_qol_text_locale_calls = 0;
+        g_qol_audio_locale_calls = 0;
+        g_qol_cur_text_locale = 1;
+        g_qol_cur_audio_locale = 2;
+
+        ol::cr::Bindings b = make_bindings();
+        b.set_fn("game.fn.locale_code_to_index", reinterpret_cast<void(*)(void)>(&fake_qol_locale_lookup));
+        b.set_fn("game.fn.text_locale", reinterpret_cast<void(*)(void)>(&fake_qol_text_locale));
+        b.set_fn("game.fn.audio_locale", reinterpret_cast<void(*)(void)>(&fake_qol_audio_locale));
+        b.set_var("core.config.text_locale", legacy_text);
+        b.set_var("core.config.audio_locale", legacy_audio);
+
+        ol::cr::ExportTable exports;
+        ol_cr_register_noname(exports.get(), b.get());
+        auto fn_126 = exports.find_by_ordinal<uint32_t(void)>(126);
+        auto fn_127 = exports.find_by_ordinal<uint32_t(void)>(127);
+
+        std::strcpy(legacy_text, "frFR");
+        std::strcpy(legacy_audio, "koKR");
+        CR_CHECK_EQ(fn_126(), static_cast<uint32_t>(3));
+        CR_CHECK_EQ(fn_127(), static_cast<uint32_t>(5));
+        CR_CHECK_EQ(g_qol_text_locale_calls, 0);
+        CR_CHECK_EQ(g_qol_audio_locale_calls, 0);
+
+        legacy_text[0] = '\0';
+        legacy_audio[0] = '\0';
+        CR_CHECK_EQ(fn_126(), static_cast<uint32_t>(1));
+        CR_CHECK_EQ(fn_127(), static_cast<uint32_t>(2));
+    }
+
+    // Audio-only override in 111 preserves text locale across the one-shot startup
+    // audio->text sync call to 132, while still allowing subsequent explicit changes.
+    {
+        reset_forward_state();
+        g_qol_settings_text_locale = {};
+        g_qol_settings_audio_locale = {};
+        g_qol_cur_text_locale = 0xFFFFFFFFu;
+        g_qol_default_text_locale = -1;
+        g_qol_set_text_calls.clear();
+        g_qol_set_audio_calls.clear();
+
+        ol::cr::Bindings b = make_bindings();
+        bind_forwards(b);
+        b.set_fn("game.fn.locale_code_to_index", reinterpret_cast<void(*)(void)>(&fake_qol_locale_lookup));
+        b.set_fn("game.fn.set_text_locale", reinterpret_cast<void(*)(void)>(&fake_qol_set_text_locale));
+        b.set_fn("game.fn.set_audio_locale", reinterpret_cast<void(*)(void)>(&fake_qol_set_audio_locale));
+        b.set_fn("game.fn.text_locale", reinterpret_cast<void(*)(void)>(&fake_qol_text_locale));
+        b.set_fn("game.fn.default_text_locale", reinterpret_cast<void(*)(void)>(&fake_qol_default_text_locale));
+        b.set_fn("core.settings.text_locale", reinterpret_cast<void(*)(void)>(&fake_qol_settings_text_locale));
+        b.set_fn("core.settings.audio_locale", reinterpret_cast<void(*)(void)>(&fake_qol_settings_audio_locale));
+
+        ol::cr::ExportTable exports;
+        ol_cr_register_noname(exports.get(), b.get());
+        auto fn_111 = exports.find_by_ordinal<intptr_t(uint32_t, void*, void*)>(111);
+        auto fn_132 = exports.find_by_ordinal<void(int32_t)>(132);
+        CR_CHECK(fn_111 != nullptr);
+        CR_CHECK(fn_132 != nullptr);
+
+        uint8_t params[64] = {};
+        std::strcpy(g_qol_settings_audio_locale.value, "deDE"); // index 2 in fake_qol_locale_lookup
+        fn_111(0, nullptr, params);
+        CR_CHECK_EQ(g_qol_set_text_calls.size(), size_t{1});
+        CR_CHECK_EQ(g_qol_set_text_calls[0], 0);
+        CR_CHECK_EQ(g_qol_set_audio_calls.size(), size_t{1});
+        CR_CHECK_EQ(g_qol_set_audio_calls[0], 2);
+
+        // An earlier matching Settings load (0 == preserved) keeps the one-shot guard intact.
+        fn_132(0);
+        CR_CHECK_EQ(g_qol_set_text_calls.size(), size_t{2});
+        CR_CHECK_EQ(g_qol_set_text_calls[1], 0);
+
+        // Startup audio->text sync (2 == audio_idx) is overridden back to preserved 0 and consumed.
+        fn_132(2);
+        CR_CHECK_EQ(g_qol_set_text_calls.size(), size_t{3});
+        CR_CHECK_EQ(g_qol_set_text_calls[2], 0);
+
+        // A later explicit user change in Options to 2 succeeds now that the guard was consumed.
+        fn_132(2);
+        CR_CHECK_EQ(g_qol_set_text_calls.size(), size_t{4});
+        CR_CHECK_EQ(g_qol_set_text_calls[3], 2);
+
+        // Re-arming via 111 followed by an unrelated explicit selection clears the guard.
+        g_qol_set_text_calls.clear();
+        fn_111(0, nullptr, params);
+        CR_CHECK_EQ(g_qol_set_text_calls.size(), size_t{1});
+        CR_CHECK_EQ(g_qol_set_text_calls[0], 0);
+        fn_132(3);
+        CR_CHECK_EQ(g_qol_set_text_calls.size(), size_t{2});
+        CR_CHECK_EQ(g_qol_set_text_calls[1], 3);
+        fn_132(2);
+        CR_CHECK_EQ(g_qol_set_text_calls.size(), size_t{3});
+        CR_CHECK_EQ(g_qol_set_text_calls[2], 2);
+    }
+}
+
 static void test_214_automap_flags() {
     std::fprintf(stderr, "214: MultiplayerPanelText automap HUD flags\n");
     reset_state();
@@ -5699,27 +5996,33 @@ static void test_214_automap_flags() {
     uint8_t lp[16] = {};
     g_qol_launch_params = lp;
 
-    // TCP/IP (game_mode == 8): show_game_ip_address is applied.
-    lp[5] = 8;
-    g_qol_automap = ol::cr::noname::AutomapSettings{false, true, false, true, true, true, true};
-    std::memset(panel, 0x55, sizeof(panel));
-    CR_CHECK(std::strcmp(fn_214(panel), "panel-text") == 0);
-    CR_CHECK_EQ(panel[2], uint8_t{0});
-    CR_CHECK_EQ(panel[4], uint8_t{1});
-    CR_CHECK_EQ(panel[6], uint8_t{0});
-    CR_CHECK_EQ(panel[8], uint8_t{1});
-    CR_CHECK_EQ(panel[10], uint8_t{1});
+    // TCP/IP and LAN host modes (5 and 7): show_game_ip_address is enabled.
+    for (uint32_t mode : {5u, 7u}) {
+        std::memset(lp, 0, sizeof(lp));
+        std::memcpy(lp + 5, &mode, sizeof(mode));
+        g_qol_automap = ol::cr::noname::AutomapSettings{false, true, false, true, true, true, true};
+        std::memset(panel, 0x55, sizeof(panel));
+        CR_CHECK(std::strcmp(fn_214(panel), "panel-text") == 0);
+        CR_CHECK_EQ(panel[2], uint8_t{0});
+        CR_CHECK_EQ(panel[4], uint8_t{1});
+        CR_CHECK_EQ(panel[6], uint8_t{0});
+        CR_CHECK_EQ(panel[8], uint8_t{1});
+        CR_CHECK_EQ(panel[10], uint8_t{1});
+    }
 
-    // Non-TCP/IP (game_mode != 8): show_game_ip_address is forced off.
-    lp[5] = 1;
-    g_qol_automap = ol::cr::noname::AutomapSettings{true, false, true, true, false, true, true};
-    std::memset(panel, 0x55, sizeof(panel));
-    CR_CHECK(std::strcmp(fn_214(panel), "panel-text") == 0);
-    CR_CHECK_EQ(panel[2], uint8_t{1});
-    CR_CHECK_EQ(panel[4], uint8_t{0});
-    CR_CHECK_EQ(panel[6], uint8_t{1});
-    CR_CHECK_EQ(panel[8], uint8_t{0});
-    CR_CHECK_EQ(panel[10], uint8_t{0});
+    // Other game modes (0, 1, 2, 8): show_game_ip_address is forced off.
+    for (uint32_t mode : {0u, 1u, 2u, 8u}) {
+        std::memset(lp, 0, sizeof(lp));
+        std::memcpy(lp + 5, &mode, sizeof(mode));
+        g_qol_automap = ol::cr::noname::AutomapSettings{true, false, true, true, false, true, true};
+        std::memset(panel, 0x55, sizeof(panel));
+        CR_CHECK(std::strcmp(fn_214(panel), "panel-text") == 0);
+        CR_CHECK_EQ(panel[2], uint8_t{1});
+        CR_CHECK_EQ(panel[4], uint8_t{0});
+        CR_CHECK_EQ(panel[6], uint8_t{1});
+        CR_CHECK_EQ(panel[8], uint8_t{0});
+        CR_CHECK_EQ(panel[10], uint8_t{0});
+    }
 
     // Unbound settings/fields leave panel untouched.
     ol::cr::Bindings bare = make_bindings();
@@ -5731,6 +6034,221 @@ static void test_214_automap_flags() {
     CR_CHECK(std::strcmp(bare_214(panel), "panel-text") == 0);
     CR_CHECK_EQ(panel[2], uint8_t{0x77});
     CR_CHECK_EQ(panel[8], uint8_t{0x77});
+}
+
+static void test_214_automap_post_process() {
+    std::fprintf(stderr, "214: MultiplayerPanelText post-processing (ROTW, game ID, current mod)\n");
+    reset_state();
+
+    auto make_post_bindings = [](bool bind_mod, bool bind_game_id, bool bind_string_ops) {
+        ol::cr::Bindings b = make_bindings();
+        b.set_fn("game.fn.mp_panel_build_text", reinterpret_cast<void(*)(void)>(&fake_qol_mp_panel_build_text_buf));
+        b.set_fn("core.settings.automap", reinterpret_cast<void(*)(void)>(&fake_qol_automap));
+        if (bind_string_ops) {
+            b.set_field("game.field.mp_panel.info_text", static_cast<intptr_t>(offsetof(FakeMpPanel, info_text)));
+            b.set_field("game.field.string.data", static_cast<intptr_t>(offsetof(FakeGameString, data)));
+            b.set_field("game.field.string.size", static_cast<intptr_t>(offsetof(FakeGameString, size)));
+            b.set_fn("game.fn.string_assign", reinterpret_cast<void(*)(void)>(&fake_qol_string_assign));
+        }
+        if (bind_mod) {
+            b.set_fn("core.mod.name", reinterpret_cast<void(*)(void)>(&fake_qol_mod_name));
+        }
+        if (bind_game_id) {
+            b.set_fn("core.session.game_id", reinterpret_cast<void(*)(void)>(&fake_qol_session_game_id));
+        }
+        return b;
+    };
+
+    ol::cr::Bindings b = make_post_bindings(true, true, true);
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), b.get());
+    auto fn_214 = exports.find_by_ordinal<const char*(void*)>(214);
+    CR_CHECK(fn_214 != nullptr);
+
+    FakeMpPanel panel{};
+    g_qol_mp_null_data = false;
+
+    // Exact-line "Garden" rewrites to "ROTW"; non-exact lines stay untouched.
+    g_qol_automap = ol::cr::noname::AutomapSettings{true, false, true, false, true, false, false};
+    g_qol_mod_name = "TestMod";
+    g_qol_session_game_id = "4242";
+    g_qol_mp_initial_text = "Rogue Encampment\nGarden\nNormal";
+    g_qol_string_assign_calls = 0;
+    const char* out = fn_214(&panel);
+    CR_CHECK_EQ(g_qol_string_assign_calls, 1);
+    CR_CHECK(out == panel.info_text.data);
+    CR_CHECK_EQ(std::string(out), std::string("Rogue Encampment\nROTW\nNormal"));
+
+    g_qol_mp_initial_text = "Garden Path\nNormal";
+    g_qol_string_assign_calls = 0;
+    out = fn_214(&panel);
+    CR_CHECK_EQ(g_qol_string_assign_calls, 0);
+    CR_CHECK_EQ(std::string(out), std::string("Garden Path\nNormal"));
+
+    // show_game_id inserts right after "Game: " line when present, or appends when absent.
+    g_qol_automap = ol::cr::noname::AutomapSettings{true, false, true, false, false, true, false};
+    g_qol_session_game_id = "4242";
+    g_qol_mp_initial_text = "Rogue Encampment\nGame: Room1\nNormal";
+    g_qol_string_assign_calls = 0;
+    out = fn_214(&panel);
+    CR_CHECK_EQ(g_qol_string_assign_calls, 1);
+    CR_CHECK_EQ(std::string(out), std::string("Rogue Encampment\nGame: Room1\nID: 4242\nNormal"));
+
+    g_qol_mp_initial_text = "Rogue Encampment\nNormal";
+    g_qol_string_assign_calls = 0;
+    out = fn_214(&panel);
+    CR_CHECK_EQ(g_qol_string_assign_calls, 1);
+    CR_CHECK_EQ(std::string(out), std::string("Rogue Encampment\nNormal\nID: 4242"));
+
+    // Empty or null session game_id omits the ID line even when show_game_id is true.
+    g_qol_session_game_id = "";
+    g_qol_mp_initial_text = "Rogue Encampment\nNormal";
+    g_qol_string_assign_calls = 0;
+    out = fn_214(&panel);
+    CR_CHECK_EQ(g_qol_string_assign_calls, 0);
+    CR_CHECK_EQ(std::string(out), std::string("Rogue Encampment\nNormal"));
+
+    g_qol_session_game_id = nullptr;
+    g_qol_string_assign_calls = 0;
+    out = fn_214(&panel);
+    CR_CHECK_EQ(g_qol_string_assign_calls, 0);
+    CR_CHECK_EQ(std::string(out), std::string("Rogue Encampment\nNormal"));
+
+    // show_current_mod appends active mod name, or "OpenLoader" when empty or null.
+    g_qol_automap = ol::cr::noname::AutomapSettings{true, false, true, false, false, false, true};
+    g_qol_mod_name = "TestMod";
+    g_qol_mp_initial_text = "Rogue Encampment\nNormal";
+    g_qol_string_assign_calls = 0;
+    out = fn_214(&panel);
+    CR_CHECK_EQ(g_qol_string_assign_calls, 1);
+    CR_CHECK_EQ(std::string(out), std::string("Rogue Encampment\nNormal\nTestMod"));
+
+    g_qol_mod_name = "";
+    g_qol_string_assign_calls = 0;
+    out = fn_214(&panel);
+    CR_CHECK_EQ(g_qol_string_assign_calls, 1);
+    CR_CHECK_EQ(std::string(out), std::string("Rogue Encampment\nNormal\nOpenLoader"));
+
+    g_qol_mod_name = nullptr;
+    g_qol_string_assign_calls = 0;
+    out = fn_214(&panel);
+    CR_CHECK_EQ(g_qol_string_assign_calls, 1);
+    CR_CHECK_EQ(std::string(out), std::string("Rogue Encampment\nNormal\nOpenLoader"));
+
+    // Combined: Garden rewrite, trailing newline trim, show_game_id, and show_current_mod.
+    g_qol_automap = ol::cr::noname::AutomapSettings{true, false, true, false, true, true, true};
+    g_qol_mod_name = "TestMod";
+    g_qol_session_game_id = "7777";
+    g_qol_mp_initial_text = "Game: Alpha\nGarden\nHell\n";
+    g_qol_string_assign_calls = 0;
+    out = fn_214(&panel);
+    CR_CHECK_EQ(g_qol_string_assign_calls, 1);
+    CR_CHECK_EQ(std::string(out), std::string("Game: Alpha\nID: 7777\nROTW\nHell\nTestMod"));
+
+    // Empty initial info_text (both empty string and null data pointer).
+    g_qol_mp_initial_text.clear();
+    g_qol_string_assign_calls = 0;
+    out = fn_214(&panel);
+    CR_CHECK_EQ(g_qol_string_assign_calls, 1);
+    CR_CHECK_EQ(std::string(out), std::string("ID: 7777\nTestMod"));
+
+    g_qol_mp_null_data = true;
+    g_qol_string_assign_calls = 0;
+    out = fn_214(&panel);
+    g_qol_mp_null_data = false;
+    CR_CHECK_EQ(g_qol_string_assign_calls, 1);
+    CR_CHECK_EQ(std::string(out), std::string("ID: 7777\nTestMod"));
+
+    // Unbound core.mod.name falls back to "OpenLoader"; unbound core.session.game_id omits ID.
+    {
+        ol::cr::Bindings b_unb = make_post_bindings(false, false, true);
+        ol::cr::ExportTable exp_unb;
+        ol_cr_register_noname(exp_unb.get(), b_unb.get());
+        auto fn_unb = exp_unb.find_by_ordinal<const char*(void*)>(214);
+        g_qol_automap = ol::cr::noname::AutomapSettings{true, false, true, false, false, true, true};
+        g_qol_mp_initial_text = "Game: Beta\nNormal";
+        g_qol_string_assign_calls = 0;
+        out = fn_unb(&panel);
+        CR_CHECK_EQ(g_qol_string_assign_calls, 1);
+        CR_CHECK_EQ(std::string(out), std::string("Game: Beta\nNormal\nOpenLoader"));
+    }
+
+    // Unbound info_text/string_assign skips post-processing and returns raw builder text.
+    {
+        ol::cr::Bindings b_nostr = make_post_bindings(true, true, false);
+        ol::cr::ExportTable exp_nostr;
+        ol_cr_register_noname(exp_nostr.get(), b_nostr.get());
+        auto fn_nostr = exp_nostr.find_by_ordinal<const char*(void*)>(214);
+        g_qol_automap = ol::cr::noname::AutomapSettings{true, false, true, false, true, true, true};
+        g_qol_mp_initial_text = "Garden";
+        g_qol_string_assign_calls = 0;
+        out = fn_nostr(&panel);
+        CR_CHECK_EQ(g_qol_string_assign_calls, 0);
+        CR_CHECK_EQ(std::string(out), std::string("Garden"));
+    }
+
+    // Localized string-table entries are used for game ID label, vanilla mod label, and game-name prefix.
+    {
+        struct StringStoreResetGuard {
+            ~StringStoreResetGuard() {
+                (void)ol_cr_set_plugin_string_sources(nullptr, 0);
+                auto& st = ol::cr::tables::get_store(0);
+                std::lock_guard<std::mutex> lk(st.mtx);
+                st.by_key.clear();
+                st.native_by_key.clear();
+                st.id_to_key.clear();
+                st.id_text_cache.clear();
+                st.pool_cursor = 1;
+                st.loaded = false;
+            }
+        } reset_guard;
+
+        {
+            auto& st = ol::cr::tables::get_store(0);
+            std::lock_guard<std::mutex> lk(st.mtx);
+            st.native_by_key["d2r:automapgame"] = {"Game: ", 1, true, true};
+        }
+        static constexpr char kLocJson[] =
+            "["
+            "{\"Key\":\"d2rloader:D2RLoaderAutomapGameId\",\"enUS\":\"Partie ID\"},"
+            "{\"Key\":\"d2rloader:D2RLoaderAutomapVanilla\",\"enUS\":\"Mode Base\"},"
+            "{\"Key\":\"d2r:automapgame\",\"enUS\":\"Partie : \"}"
+            "]";
+        const ol_plugin_string_source src[] = {{
+            "testloc",
+            "data/local/lng/strings/testloc/automap.json",
+            kLocJson,
+            sizeof(kLocJson) - 1,
+        }};
+        CR_CHECK_EQ(ol_cr_set_plugin_string_sources(src, 1), 1);
+
+        ol::cr::ExportTable exp_loc;
+        ol_cr_register_noname(exp_loc.get(), b.get());
+        auto fn_loc = exp_loc.find_by_ordinal<const char*(void*)>(214);
+        CR_CHECK(fn_loc != nullptr);
+
+        g_qol_automap = ol::cr::noname::AutomapSettings{true, false, true, false, true, true, true};
+        g_qol_session_game_id = "8888";
+        g_qol_mod_name = "";
+        g_qol_mp_initial_text = "Camp des Rogues\nPartie : Salon1\nGarden\nEnfer";
+        g_qol_string_assign_calls = 0;
+        out = fn_loc(&panel);
+        CR_CHECK_EQ(g_qol_string_assign_calls, 1);
+        CR_CHECK(out == panel.info_text.data);
+        CR_CHECK_EQ(std::string(out),
+                    std::string("Camp des Rogues\nPartie : Salon1\nPartie ID: 8888\nROTW\nEnfer\nMode Base"));
+
+        // Non-matching English prefix appends the localized game ID instead of inserting after it.
+        g_qol_mp_initial_text = "Camp des Rogues\nGame: Salon1\nEnfer";
+        g_qol_string_assign_calls = 0;
+        out = fn_loc(&panel);
+        CR_CHECK_EQ(g_qol_string_assign_calls, 1);
+        CR_CHECK_EQ(std::string(out),
+                    std::string("Camp des Rogues\nGame: Salon1\nEnfer\nPartie ID: 8888\nMode Base"));
+    }
+    CR_CHECK(ol::cr::tables::text_lookup("d2r", "d2rloader:D2RLoaderAutomapGameId", true) == nullptr);
+    CR_CHECK(ol::cr::tables::text_lookup("d2r", "d2rloader:D2RLoaderAutomapVanilla", true) == nullptr);
+    CR_CHECK(ol::cr::tables::text_lookup("d2r", "d2r:automapgame", true) == nullptr);
 }
 
 int main() {
@@ -5831,8 +6349,10 @@ int main() {
     test_105_child_layout_splicing();
     test_111_launch_params_toggles();
     test_111_locale_overrides();
+    test_126_127_132_locale_settings();
     test_164_rotw_legacy_graphics_keybind();
     test_214_automap_flags();
+    test_214_automap_post_process();
 
     std::fprintf(stderr, "\n%d/%d passed\n",
                  cr_test::g_tests_run - cr_test::g_tests_failed,

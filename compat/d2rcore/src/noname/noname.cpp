@@ -16,6 +16,7 @@
 #include "noname_types.h"
 #include "session.h"
 #include "stash_state.hpp"
+#include "tables_text.h"
 
 #include <cctype>
 #include <cmath>
@@ -206,6 +207,7 @@ struct NonameBindings {
     void (*fn_mp_panel_on_message)(void* panel, const void* message);
     const char* (*fn_mp_panel_build_text)(void* panel);
     const char* (*fn_net_address_to_text)(char* buf, const void* address);
+    void (*fn_string_assign)(void* str, const char* data, size_t size);
 
     /* game.fn — renderer warning (222); optional, 222 is a no-op without it */
     void (*fn_log_message)(const char* file, int32_t level, const char* category, int32_t line, const char* fmt, ...);
@@ -247,6 +249,9 @@ struct NonameBindings {
     FieldBinding f_mp_panel_show_game_difficulty;
     FieldBinding f_mp_panel_show_game_ip_address;
     FieldBinding f_mp_panel_show_game_type_expansion;
+    FieldBinding f_mp_panel_info_text;
+    FieldBinding f_string_data;
+    FieldBinding f_string_size;
     FieldBinding f_widget_rect;
     FieldBinding f_widget_children;
     FieldBinding f_widget_children_count;
@@ -311,6 +316,10 @@ struct NonameBindings {
     bool (*settings_rotw_legacy_graphics_keybind)(void);
     bool (*settings_always_generate_new_maps)(void);
     ol::cr::noname::AutomapSettings (*settings_automap)(void);
+    ol::cr::noname::LocaleCode (*settings_text_locale)(void);
+    ol::cr::noname::LocaleCode (*settings_audio_locale)(void);
+    const char* (*fn_mod_name)(void);
+    const char* (*fn_session_game_id)(void);
 
     /* core.tls (accessible per-thread; for the test harness we use globals) */
     bool* tls_capture_mode;
@@ -597,6 +606,26 @@ static int32_t resolve_locale_config(const char* code, const char* export_name, 
     return -1;
 }
 
+static int32_t resolve_text_locale_config(const char* export_name) {
+    if (g_nb.settings_text_locale) {
+        ol::cr::noname::LocaleCode code = g_nb.settings_text_locale();
+        code.value[sizeof(code.value) - 1] = '\0';
+        return resolve_locale_config(code.value, export_name, "text_locale");
+    }
+    return resolve_locale_config(g_nb.config_text_locale, export_name, "text_locale");
+}
+
+static int32_t resolve_audio_locale_config(const char* export_name) {
+    if (g_nb.settings_audio_locale) {
+        ol::cr::noname::LocaleCode code = g_nb.settings_audio_locale();
+        code.value[sizeof(code.value) - 1] = '\0';
+        return resolve_locale_config(code.value, export_name, "audio_locale");
+    }
+    return resolve_locale_config(g_nb.config_audio_locale, export_name, "audio_locale");
+}
+
+static std::atomic<int32_t> g_audio_only_preserved_text_locale{-1};
+
 static intptr_t NONAME_111(uint32_t argc, void* argv, void* params) {
     if (!g_nb.fn_parse_launch_params) {
         log_unbound("ParseLaunchParams", "game.fn.parse_launch_params");
@@ -620,8 +649,9 @@ static intptr_t NONAME_111(uint32_t argc, void* argv, void* params) {
                 if (*p == 0 && g_nb.settings_rotw_legacy_graphics_keybind()) *p = 1;
             }
         }
-        const int32_t text_idx = resolve_locale_config(g_nb.config_text_locale, "ParseLaunchParams", "text_locale");
-        const int32_t audio_idx = resolve_locale_config(g_nb.config_audio_locale, "ParseLaunchParams", "audio_locale");
+        const int32_t text_idx = resolve_text_locale_config("ParseLaunchParams");
+        const int32_t audio_idx = resolve_audio_locale_config("ParseLaunchParams");
+        g_audio_only_preserved_text_locale.store(-1, std::memory_order_release);
         if (text_idx >= 0 && g_nb.fn_set_text_locale) {
             g_nb.fn_set_text_locale(text_idx);
         }
@@ -644,9 +674,9 @@ static intptr_t NONAME_111(uint32_t argc, void* argv, void* params) {
                     const int32_t def_idx = g_nb.fn_default_text_locale();
                     if (valid_locale_index(def_idx)) preserved = def_idx;
                 }
-                if (preserved >= 0) {
-                    g_nb.fn_set_text_locale(preserved);
-                }
+                if (preserved < 0) preserved = 0;
+                g_audio_only_preserved_text_locale.store(preserved, std::memory_order_release);
+                g_nb.fn_set_text_locale(preserved);
             }
             g_nb.fn_set_audio_locale(audio_idx);
         }
@@ -655,24 +685,34 @@ static intptr_t NONAME_111(uint32_t argc, void* argv, void* params) {
 }
 
 static uint32_t NONAME_126(void) {
-    if (!g_nb.fn_text_locale) {
-        log_unbound("TextLocale", "game.fn.text_locale");
-        return kLocaleNone;
-    }
-    return g_nb.fn_text_locale();
+    try {
+        const int32_t cfg = resolve_text_locale_config("TextLocale");
+        if (cfg >= 0) return static_cast<uint32_t>(cfg);
+        if (!g_nb.fn_text_locale) {
+            log_unbound("TextLocale", "game.fn.text_locale");
+            return kLocaleNone;
+        }
+        return g_nb.fn_text_locale();
+    } catch (...) {}
+    return kLocaleNone;
 }
 
 static uint32_t NONAME_127(void) {
-    if (!g_nb.fn_audio_locale) {
-        log_unbound("AudioLocale", "game.fn.audio_locale");
-        return kLocaleNone;
-    }
-    const uint32_t locale = g_nb.fn_audio_locale();
-    return locale < kLocaleCount ? locale : 0;
+    try {
+        const int32_t cfg = resolve_audio_locale_config("AudioLocale");
+        if (cfg >= 0) return static_cast<uint32_t>(cfg);
+        if (!g_nb.fn_audio_locale) {
+            log_unbound("AudioLocale", "game.fn.audio_locale");
+            return kLocaleNone;
+        }
+        const uint32_t locale = g_nb.fn_audio_locale();
+        return locale < kLocaleCount ? locale : kLocaleNone;
+    } catch (...) {}
+    return kLocaleNone;
 }
 
 static int32_t locale_override_index() {
-    const int32_t cfg_idx = resolve_locale_config(g_nb.config_text_locale, "ApplyTextLocale", "text_locale");
+    const int32_t cfg_idx = resolve_text_locale_config("ApplyTextLocale");
     if (cfg_idx >= 0) return cfg_idx;
     if (g_nb.fn_launcher_text_locale) {
         const int32_t index = g_nb.fn_launcher_text_locale();
@@ -688,7 +728,25 @@ static void NONAME_132(int32_t index) {
             return;
         }
         const int32_t override_index = locale_override_index();
-        g_nb.fn_set_text_locale(override_index >= 0 ? override_index : index);
+        if (override_index >= 0) {
+            g_audio_only_preserved_text_locale.store(-1, std::memory_order_release);
+            g_nb.fn_set_text_locale(override_index);
+            return;
+        }
+        int32_t preserved = g_audio_only_preserved_text_locale.load(std::memory_order_acquire);
+        if (preserved >= 0) {
+            const int32_t audio_idx = resolve_audio_locale_config("ApplyTextLocale");
+            if (audio_idx >= 0 && index == audio_idx) {
+                if (g_audio_only_preserved_text_locale.compare_exchange_strong(
+                        preserved, -1, std::memory_order_acq_rel)) {
+                    g_nb.fn_set_text_locale(preserved);
+                    return;
+                }
+            } else if (index != preserved) {
+                g_audio_only_preserved_text_locale.store(-1, std::memory_order_release);
+            }
+        }
+        g_nb.fn_set_text_locale(index);
     } catch (...) {}
 }
 
@@ -2029,14 +2087,22 @@ static uint8_t NONAME_208(void* ctx) {
     return 0;
 }
 
+static const char* lookup_text_or(const char* key, const char* fallback) {
+    const char* text = ol::cr::tables::text_lookup("d2r", key, true);
+    return (text && text[0]) ? text : fallback;
+}
+
 static const char* NONAME_214(void* panel) {
     try {
         if (!g_nb.fn_mp_panel_build_text) {
             log_unbound("MultiplayerPanelText", "game.fn.mp_panel_build_text");
             return kEmptyText;
         }
+        bool has_automap = false;
+        ol::cr::noname::AutomapSettings automap{};
         if (panel && g_nb.settings_automap) {
-            const ol::cr::noname::AutomapSettings automap = g_nb.settings_automap();
+            automap = g_nb.settings_automap();
+            has_automap = true;
             auto* bytes = static_cast<uint8_t*>(panel);
             if (g_nb.f_mp_panel_show_area_name.bound) {
                 bytes[g_nb.f_mp_panel_show_area_name.offset] = automap.show_area_name ? 1 : 0;
@@ -2051,7 +2117,9 @@ static const char* NONAME_214(void* panel) {
                 bool is_tcpip = false;
                 if (g_nb.fn_get_launch_parameters && g_nb.f_launch_game_mode.bound) {
                     if (const auto* lp = static_cast<const uint8_t*>(g_nb.fn_get_launch_parameters())) {
-                        is_tcpip = (lp[g_nb.f_launch_game_mode.offset] == 8u);
+                        uint32_t mode = 0;
+                        std::memcpy(&mode, lp + g_nb.f_launch_game_mode.offset, sizeof(mode));
+                        is_tcpip = (mode == 5u || mode == 7u);
                     }
                 }
                 bytes[g_nb.f_mp_panel_show_game_ip_address.offset] = (automap.show_game_ip_address && is_tcpip) ? 1 : 0;
@@ -2060,12 +2128,84 @@ static const char* NONAME_214(void* panel) {
                 bytes[g_nb.f_mp_panel_show_game_type_expansion.offset] = automap.show_game_type_expansion ? 1 : 0;
             }
         }
-        return g_nb.fn_mp_panel_build_text(panel);
+        const char* result = g_nb.fn_mp_panel_build_text(panel);
+        if (has_automap && g_nb.f_mp_panel_info_text.bound && g_nb.f_string_data.bound &&
+            g_nb.f_string_size.bound && g_nb.fn_string_assign) {
+            auto* info_str = static_cast<uint8_t*>(panel) + g_nb.f_mp_panel_info_text.offset;
+            const char* data_ptr = nullptr;
+            size_t size = 0;
+            std::memcpy(&data_ptr, info_str + g_nb.f_string_data.offset, sizeof(data_ptr));
+            std::memcpy(&size, info_str + g_nb.f_string_size.offset, sizeof(size));
+            const std::string text = (data_ptr && size > 0) ? std::string(data_ptr, size) : std::string();
+
+            std::string_view sv(text);
+            while (!sv.empty() && sv.back() == '\n') {
+                sv.remove_suffix(1);
+            }
+            std::vector<std::string> lines;
+            if (!sv.empty()) {
+                size_t pos = 0;
+                while (pos <= sv.size()) {
+                    const size_t nl = sv.find('\n', pos);
+                    if (nl == std::string_view::npos) {
+                        lines.emplace_back(sv.substr(pos));
+                        break;
+                    }
+                    lines.emplace_back(sv.substr(pos, nl - pos));
+                    pos = nl + 1;
+                }
+            }
+
+            for (std::string& line : lines) {
+                if (line == "Garden") {
+                    line = "ROTW";
+                }
+            }
+
+            if (automap.show_game_id && g_nb.fn_session_game_id) {
+                const char* game_id = g_nb.fn_session_game_id();
+                if (game_id && game_id[0]) {
+                    std::string id_line(lookup_text_or("d2rloader:D2RLoaderAutomapGameId", "ID"));
+                    id_line.append(": ");
+                    id_line.append(game_id);
+                    const std::string game_prefix(lookup_text_or("d2r:automapgame", "Game: "));
+                    auto insert_at = lines.end();
+                    for (auto cur = lines.begin(); cur != lines.end(); ++cur) {
+                        if (cur->starts_with(game_prefix)) {
+                            insert_at = cur + 1;
+                            break;
+                        }
+                    }
+                    lines.insert(insert_at, std::move(id_line));
+                }
+            }
+
+            if (automap.show_current_mod) {
+                const char* mod_name = g_nb.fn_mod_name ? g_nb.fn_mod_name() : nullptr;
+                if (!mod_name || !mod_name[0]) {
+                    mod_name = lookup_text_or("d2rloader:D2RLoaderAutomapVanilla", "OpenLoader");
+                }
+                lines.emplace_back(mod_name);
+            }
+
+            std::string composed;
+            for (size_t i = 0; i < lines.size(); ++i) {
+                if (i > 0) composed.push_back('\n');
+                composed.append(lines[i]);
+            }
+            if (composed != text) {
+                g_nb.fn_string_assign(info_str, composed.data(), composed.size());
+                const char* updated = nullptr;
+                std::memcpy(&updated, info_str + g_nb.f_string_data.offset, sizeof(updated));
+                return updated ? updated : kEmptyText;
+            }
+        }
+        return result;
     } catch (...) {}
     return kEmptyText;
 }
 
-/* The forward target is unconfirmed, so unbound is not fatal: an empty line, buf untouched, one log. */
+// Optional forward: when unbound, leave buf untouched, log once, and return an empty string.
 static const char* NONAME_215(char* buf, const void* address) {
     try {
         if (!g_nb.fn_net_address_to_text) {
@@ -3057,6 +3197,7 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     g_plugin_channel_logged.store(false);
     g_game_name_unbound_logged.store(false);
     g_tcpip_host_port_override.store(0, std::memory_order_release);
+    g_audio_only_preserved_text_locale.store(-1, std::memory_order_release);
 
     /* game.fn */
     g_nb.fn_fatal_error = get_slot<decltype(g_nb.fn_fatal_error)>(bindings, "game.fn.fatal_error");
@@ -3190,6 +3331,7 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     g_nb.fn_mp_panel_on_message = get_slot<decltype(g_nb.fn_mp_panel_on_message)>(bindings, "game.fn.mp_panel_on_message");
     g_nb.fn_mp_panel_build_text = get_slot<decltype(g_nb.fn_mp_panel_build_text)>(bindings, "game.fn.mp_panel_build_text");
     g_nb.fn_net_address_to_text = get_slot<decltype(g_nb.fn_net_address_to_text)>(bindings, "game.fn.net_address_to_text");
+    g_nb.fn_string_assign = get_slot<decltype(g_nb.fn_string_assign)>(bindings, "game.fn.string_assign");
     g_nb.fn_log_message = get_slot<decltype(g_nb.fn_log_message)>(bindings, "game.fn.log_message");
 
     /* game.slot — UI panel/layout */
@@ -3238,6 +3380,9 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     g_nb.f_mp_panel_show_game_difficulty = get_field_binding(bindings, "game.field.mp_panel.show_game_difficulty");
     g_nb.f_mp_panel_show_game_ip_address = get_field_binding(bindings, "game.field.mp_panel.show_game_ip_address");
     g_nb.f_mp_panel_show_game_type_expansion = get_field_binding(bindings, "game.field.mp_panel.show_game_type_expansion");
+    g_nb.f_mp_panel_info_text = get_field_binding(bindings, "game.field.mp_panel.info_text");
+    g_nb.f_string_data = get_field_binding(bindings, "game.field.string.data");
+    g_nb.f_string_size = get_field_binding(bindings, "game.field.string.size");
     g_nb.f_widget_rect = get_field_binding(bindings, "game.field.widget.rect");
     g_nb.f_widget_children = get_field_binding(bindings, "game.field.widget.children");
     g_nb.f_widget_children_count = get_field_binding(bindings, "game.field.widget.children_count");
@@ -3295,6 +3440,10 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     g_nb.settings_rotw_legacy_graphics_keybind = get_slot<decltype(g_nb.settings_rotw_legacy_graphics_keybind)>(bindings, "core.settings.player_always_enable_rotw_legacy_graphics_keybind");
     g_nb.settings_always_generate_new_maps = get_slot<decltype(g_nb.settings_always_generate_new_maps)>(bindings, "core.settings.always_generate_new_maps");
     g_nb.settings_automap = get_slot<decltype(g_nb.settings_automap)>(bindings, "core.settings.automap");
+    g_nb.settings_text_locale = get_slot<decltype(g_nb.settings_text_locale)>(bindings, "core.settings.text_locale");
+    g_nb.settings_audio_locale = get_slot<decltype(g_nb.settings_audio_locale)>(bindings, "core.settings.audio_locale");
+    g_nb.fn_mod_name = get_slot<decltype(g_nb.fn_mod_name)>(bindings, "core.mod.name");
+    g_nb.fn_session_game_id = get_slot<decltype(g_nb.fn_session_game_id)>(bindings, "core.session.game_id");
 
     /* core.tls */
     g_nb.tls_capture_mode = static_cast<bool*>(get_var(bindings, "core.tls.capture_mode"));

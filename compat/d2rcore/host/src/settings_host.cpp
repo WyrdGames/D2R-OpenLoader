@@ -34,6 +34,15 @@ void CopyLocale(char (&dst)[kLocaleBufferSize], const std::array<char, kLocaleBu
 	dst[kLocaleBufferSize - 1] = '\0';
 }
 
+static_assert(std::is_trivially_copyable_v<ol::cr::noname::LocaleCode>);
+static_assert(sizeof(ol::cr::noname::LocaleCode::value) == kLocaleBufferSize);
+
+ol::cr::noname::LocaleCode ToLocaleCode(const std::array<char, kLocaleBufferSize>& src) noexcept {
+	ol::cr::noname::LocaleCode out {};
+	CopyLocale(out.value, src);
+	return out;
+}
+
 class Reader {
 public:
 	explicit Reader(const core::ConfigDocument& document) : document_(document) {}
@@ -166,6 +175,12 @@ struct SettingsHost::Entries {
 		const SettingsHost* host = g_active.load(std::memory_order_acquire);
 		return host ? host->sources_.modDataDir.c_str() : "";
 	}
+	static const char* ModName() {
+		const SettingsHost* host = g_active.load(std::memory_order_acquire);
+		return host ? host->sources_.modName.c_str() : "";
+	}
+	static ol::cr::noname::LocaleCode TextLocale() { return ToLocaleCode(Now().textLocale); }
+	static ol::cr::noname::LocaleCode AudioLocale() { return ToLocaleCode(Now().audioLocale); }
 };
 
 namespace {
@@ -193,11 +208,14 @@ std::span<const HostBinding> SettingsHost::Table() noexcept {
 		Function("svc.settings.items", &Entries::Items),
 		Function("core.paths.mod_settings_file", &Entries::ModSettingsPath),
 		Function("core.paths.mod_data_dir", &Entries::ModDataDir),
+		Function("core.mod.name", &Entries::ModName),
 		Variable("core.config.floor_item_display_limit", &g_floorLimit),
 		Function("core.settings.player_enable_respec", &Entries::PlayerEnableRespec),
 		Function("core.settings.player_always_enable_rotw_legacy_graphics_keybind", &Entries::PlayerAlwaysEnableRotwLegacyGraphicsKeybind),
 		Function("core.settings.always_generate_new_maps", &Entries::AlwaysGenerateNewMaps),
 		Function("core.settings.automap", &Entries::Automap),
+		Function("core.settings.text_locale", &Entries::TextLocale),
+		Function("core.settings.audio_locale", &Entries::AudioLocale),
 		Variable("core.config.text_locale", g_textLocale),
 		Variable("core.config.audio_locale", g_audioLocale),
 	};

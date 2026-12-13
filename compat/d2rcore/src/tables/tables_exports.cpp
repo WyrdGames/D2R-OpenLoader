@@ -11,6 +11,11 @@
 
 using namespace ol::cr::tables;
 
+namespace ol::cr::tables {
+void ApplyDisplayItemLevels();
+void ResetDisplayItemLevels();
+} // namespace ol::cr::tables
+
 // =====================================================================
 // Section 2: Excel entry points (compiler entry points at contract depth)
 // =====================================================================
@@ -85,6 +90,8 @@ static void Exp_InitializeDataTables(bool quiet) {
     if (g_tcs.FinishLoad) g_tcs.FinishLoad();
     if (g_tcs.ReleaseScratch) g_tcs.ReleaseScratch();
     if (g_tcs.PublishCompilePlan) g_tcs.PublishCompilePlan();
+    ResetDisplayItemLevels();
+    ApplyDisplayItemLevels();
 }
 
 // 2.2 LoadExcelTable (1038)
@@ -1867,6 +1874,7 @@ void ol_cr_register_tables(ol_cr_export_table_t* exports,
                            const ol_cr_bindings_t* bindings) {
     ol::cr::tables::g_bind = bindings;
     ol::cr::tables::g_tcs.RebuildStringStore = &ol::cr::tables::RebuildStringStore;
+    ol::cr::tables::ResetDisplayItemLevels();
 
 #define R(ord, name, fn) \
     ol_cr_export_table_register(exports, ord, name, ol::cr::record::export_fn<fn>())

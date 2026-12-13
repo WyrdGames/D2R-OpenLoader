@@ -14,6 +14,10 @@ struct AutomapSettings {
     bool show_current_mod         = true;
 };
 
+struct LocaleCode {
+    char value[32] = {};
+};
+
 } // namespace ol::cr::noname
 
 extern "C" void ol_cr_noname_apply_rotw_legacy_graphics_keybind(void);
