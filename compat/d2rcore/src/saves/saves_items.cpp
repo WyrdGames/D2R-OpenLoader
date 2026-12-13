@@ -44,8 +44,10 @@ static bool probe_item(const uint8_t* data, int64_t size, int32_t fromSave,
     uint32_t flags = rd32(data + off);
     if (!(flags & kItemFormatBit)) return true;
     *wide = true;
+    // Mirror SerializeItem: standalone save-format items follow settings().extended outside a save read.
+    bool allowWide = fromSave == 0 || (tl_read_context ? tl_read_context->wide : settings().extended);
     return version >= kWideItemMinVersion && size > off + 4 &&
-           data[off + 4] == kItemFormatByte && (fromSave == 0 || read_wide());
+           data[off + 4] == kItemFormatByte && allowWide;
 }
 
 /* 1211 */
