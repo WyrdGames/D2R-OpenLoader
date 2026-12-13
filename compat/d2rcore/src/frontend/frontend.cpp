@@ -37,6 +37,7 @@ extern "C" const ol_cr_required_binding_t ol_cr_frontend_launch_required[] = {
     {"game.fn.save_handle_release", OL_CR_BIND_FN},
     {"game.fn.savefile_write", OL_CR_BIND_FN},
     {"core.fn.active_save_directory", OL_CR_BIND_FN},
+    {"core.fn.leave_critical_section", OL_CR_BIND_FN},
     {"game.var.frontend_character_list", OL_CR_BIND_VAR},
     {"game.var.root_ui", OL_CR_BIND_VAR},
     {"game.var.main_menu_panel_vtable", OL_CR_BIND_VAR},
@@ -59,7 +60,9 @@ extern "C" const ol_cr_required_binding_t ol_cr_frontend_launch_required[] = {
     {"game.field.widget.children_count", OL_CR_BIND_FIELD},
     {"game.field.vector.data", OL_CR_BIND_FIELD},
     {"game.field.vector.count", OL_CR_BIND_FIELD},
+    {"game.field.save_handle.lock", OL_CR_BIND_FIELD},
     {"game.field.save_handle.container", OL_CR_BIND_FIELD},
+    {"game.field.save_handle.engaged", OL_CR_BIND_FIELD},
     {"game.field.save_system.records", OL_CR_BIND_FIELD},
     {"game.field.save_system.record_count", OL_CR_BIND_FIELD},
     {"game.field.save_record.name", OL_CR_BIND_FIELD},
@@ -302,6 +305,21 @@ bool dialog_layout_fits() {
            argument + static_cast<intptr_t>(sizeof(void*)) <= message;
 }
 
+bool handle_layout_fits() {
+    const intptr_t sz = b_cst("game.const.save_handle_size");
+    const intptr_t lock = b_fld("game.field.save_handle.lock");
+    const intptr_t container = b_fld("game.field.save_handle.container");
+    const intptr_t engaged = b_fld("game.field.save_handle.engaged");
+    constexpr auto kPtr = static_cast<intptr_t>(sizeof(void*));
+    if (sz <= 0 || sz > static_cast<intptr_t>(kMaxHandleSize)) return false;
+    if (lock < 0 || lock > sz - kPtr) return false;
+    if (container < 0 || container > sz - kPtr) return false;
+    if (engaged < 0 || engaged >= sz) return false;
+    if (engaged >= lock && engaged < lock + kPtr) return false;
+    if (engaged >= container && engaged < container + kPtr) return false;
+    return true;
+}
+
 bool widget_update_bound() {
     if (ol_cr_bindings_is_bound(g_bind, "game.const.widget_vtable_update", OL_CR_BIND_CONST)) {
         const intptr_t vslot = b_cst("game.const.widget_vtable_update");
@@ -313,7 +331,7 @@ bool widget_update_bound() {
 bool launch_bindings_bound() {
     for (const ol_cr_required_binding_t* r = ol_cr_frontend_launch_required; r->name; ++r)
         if (!ol_cr_bindings_is_bound(g_bind, r->name, r->kind)) return false;
-    return widget_update_bound() && dialog_layout_fits();
+    return widget_update_bound() && dialog_layout_fits() && handle_layout_fits();
 }
 
 bool refresh_available() {
@@ -331,7 +349,10 @@ bool refresh_available() {
     }
     if (!g_warned_unbound) {
         g_warned_unbound = true;
-        const std::string why = missing.empty() ? "the bound UI message layout does not fit" : "unbound " + missing;
+        std::string why;
+        if (!missing.empty()) why = "unbound " + missing;
+        else if (!dialog_layout_fits()) why = "the bound UI message layout does not fit";
+        else why = "the bound save handle layout does not fit";
         log_line("WARN", ("pre-launch re-read unavailable: " + why).c_str());
     }
     return false;
@@ -418,7 +439,18 @@ class SaveHandle {
 public:
     SaveHandle() { std::memset(bytes_, 0, sizeof(bytes_)); }
     ~SaveHandle() {
+        if (locked_) {
+            void* const lock = lock_;
+            lock_ = nullptr;
+            locked_ = false;
+            try {
+                b_fn<void(void*)>("core.fn.leave_critical_section")(lock);
+            } catch (...) {
+                log_line("ERROR", "Offline character load: unlocking the save container threw.");
+            }
+        }
         if (!opened_) return;
+        opened_ = false;
         try {
             b_fn<void(void*)>("game.fn.save_handle_release")(bytes_);
         } catch (...) {
@@ -429,17 +461,26 @@ public:
     SaveHandle& operator=(const SaveHandle&) = delete;
 
     bool open(void* system, const char* name) {
-        if (static_cast<size_t>(b_cst("game.const.save_handle_size")) > sizeof(bytes_)) return false;
+        if (opened_ || !handle_layout_fits()) return false;
         b_fn<void*(void*, void*, uint32_t, const char*)>("game.fn.save_container_open")(system, bytes_, kLocalSaveSlot,
                                                                                       name);
+        // Native open leaves the engaged flag clear; release is a no-op unless it is set.
+        fld_wr<uint8_t>(bytes_, b_fld("game.field.save_handle.engaged"), 1);
         opened_ = true;
+        void* const lock = fld_rd<void*>(bytes_, b_fld("game.field.save_handle.lock"));
+        if (!lock || fld_rd<void*>(bytes_, b_fld("game.field.save_handle.container")) == nullptr) return false;
         const bool ready = b_fn<bool(void*, void*)>("game.fn.save_container_wait_ready")(bytes_, bytes_);
-        return ready && fld_rd<void*>(bytes_, b_fld("game.field.save_handle.container")) != nullptr;
+        if (!ready) return false;
+        lock_ = lock;
+        locked_ = true;
+        return fld_rd<void*>(bytes_, b_fld("game.field.save_handle.container")) != nullptr;
     }
 
 private:
     alignas(16) uint8_t bytes_[kMaxHandleSize];
+    void* lock_ = nullptr;
     bool opened_ = false;
+    bool locked_ = false;
 };
 
 bool ends_with_d2s(const std::string& s) {

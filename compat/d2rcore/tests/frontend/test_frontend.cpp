@@ -66,10 +66,13 @@ struct FakeSelection {
 };
 
 struct FakeHandle {
-    void* container;
-    void* control;
     void* lock;
+    void* control;
+    void* container;
+    uint8_t engaged;
+    uint8_t pad[7];
 };
+static_assert(sizeof(FakeHandle) == 0x20);
 
 struct FakeFile {
     const uint8_t* data;
@@ -125,16 +128,31 @@ FakeSlot g_slots[2];
 std::vector<std::unique_ptr<CachedRecord>> g_records;
 std::vector<void*> g_record_ptrs;
 int g_container = 0;
+int g_lock_obj = 0;
+int g_control_obj = 0;
 bool g_system_ok = true;
+bool g_lock_ok = true;
 bool g_container_ok = true;
+bool g_clear_container_on_wait = false;
 bool g_wait_ok = true;
 int g_open_calls = 0;
 uint32_t g_open_index = 99;
+int g_wait_calls = 0;
+int g_unlock_calls = 0;
 int g_release_calls = 0;
+int g_release_noop_calls = 0;
 int g_write_calls = 0;
+int g_lock_depth = 0;
+int g_ref_count = 0;
+uint8_t g_last_engaged_before_release = 0;
+uint8_t g_last_engaged_after_release = 0xFF;
+std::vector<std::string> g_handle_events;
 std::string g_dir;
 bool g_corrupt_write = false;
 bool g_short_write = false;
+bool g_wait_throws = false;
+bool g_write_throws = false;
+bool g_unlock_throws = false;
 
 int g_prepare_calls = 0;
 FakeRef g_prepare_ref;
@@ -258,19 +276,59 @@ void* fake_system_get() { return g_system_ok ? g_slots : nullptr; }
 void* fake_open(void*, void* handle, uint32_t index, const char*) {
     ++g_open_calls;
     g_open_index = index;
-    static_cast<FakeHandle*>(handle)->container = g_container_ok ? &g_container : nullptr;
+    g_handle_events.push_back("open");
+    auto* h = static_cast<FakeHandle*>(handle);
+    h->lock = g_lock_ok ? &g_lock_obj : nullptr;
+    h->control = &g_control_obj;
+    h->container = g_container_ok ? &g_container : nullptr;
+    h->engaged = 0;
+    ++g_ref_count;
     return handle;
 }
 
-bool fake_wait(void*, void*) { return g_wait_ok; }
+bool fake_wait(void* handle, void*) {
+    ++g_wait_calls;
+    g_handle_events.push_back("wait");
+    auto* h = static_cast<FakeHandle*>(handle);
+    CR_CHECK(h->lock != nullptr);
+    CR_CHECK_EQ(h->engaged, 1);
+    if (g_wait_throws) throw std::bad_alloc();
+    if (!g_wait_ok) return false;
+    ++g_lock_depth;
+    if (g_clear_container_on_wait) h->container = nullptr;
+    return true;
+}
 
-void fake_release(void*) {
+void fake_leave_cs(void* lock) {
+    ++g_unlock_calls;
+    g_handle_events.push_back("unlock");
+    CR_CHECK(lock == &g_lock_obj);
+    CR_CHECK(g_lock_depth > 0);
+    --g_lock_depth;
+    if (g_unlock_throws) throw std::bad_alloc();
+}
+
+void fake_release(void* handle) {
     ++g_release_calls;
+    g_handle_events.push_back("release");
+    auto* h = static_cast<FakeHandle*>(handle);
+    g_last_engaged_before_release = h->engaged;
+    if (h->engaged == 0) {
+        ++g_release_noop_calls;
+        g_last_engaged_after_release = h->engaged;
+        return;
+    }
+    CR_CHECK_EQ(g_lock_depth, 0);
+    h->engaged = 0;
+    g_last_engaged_after_release = h->engaged;
+    --g_ref_count;
     if (g_release_throws) throw std::bad_alloc();
 }
 
 size_t fake_write(void* file, const uint8_t* bytes, size_t n) {
     ++g_write_calls;
+    g_handle_events.push_back("write");
+    if (g_write_throws) throw std::bad_alloc();
     auto* c = reinterpret_cast<CachedFile*>(file);
     c->bytes.assign(bytes, bytes + n);
     if (g_corrupt_write) c->bytes[0] ^= 0xFF;
@@ -383,7 +441,10 @@ void bind_refresh(ol::cr::Bindings& b) {
     b.set_fn("game.fn.save_handle_release", reinterpret_cast<V>(fake_release));
     b.set_fn("game.fn.savefile_write", reinterpret_cast<V>(fake_write));
     b.set_fn("core.fn.active_save_directory", reinterpret_cast<V>(fake_save_dir));
+    b.set_fn("core.fn.leave_critical_section", reinterpret_cast<V>(fake_leave_cs));
+    b.set_field("game.field.save_handle.lock", offsetof(FakeHandle, lock));
     b.set_field("game.field.save_handle.container", offsetof(FakeHandle, container));
+    b.set_field("game.field.save_handle.engaged", offsetof(FakeHandle, engaged));
     b.set_field("game.field.save_system.records", offsetof(FakeSlot, records));
     b.set_field("game.field.save_system.record_count", offsetof(FakeSlot, count));
     b.set_field("game.field.save_record.name", offsetof(FakeRecord, name));
@@ -530,14 +591,19 @@ void reset_world() {
     g_selection = {};
     g_records.clear();
     sync_cache();
-    g_system_ok = g_container_ok = g_wait_ok = true;
-    g_open_calls = g_release_calls = g_write_calls = 0;
+    g_system_ok = g_lock_ok = g_container_ok = g_wait_ok = true;
+    g_clear_container_on_wait = false;
+    g_open_calls = g_wait_calls = g_unlock_calls = g_release_calls = g_release_noop_calls = g_write_calls = 0;
+    g_lock_depth = g_ref_count = 0;
+    g_last_engaged_before_release = 0;
+    g_last_engaged_after_release = 0xFF;
+    g_handle_events.clear();
     g_open_index = 99;
     g_corrupt_write = g_short_write = false;
     g_prepare_calls = g_launch_calls = g_selected_calls = g_select_calls = 0;
     g_prepare_opens_modal = false;
     g_original_throws = false;
-    g_log_throws = g_release_throws = g_dialog_removes_other = false;
+    g_log_throws = g_wait_throws = g_write_throws = g_unlock_throws = g_release_throws = g_dialog_removes_other = false;
     g_select_index = -1;
     g_logs.clear();
     g_enable_calls = 0;
@@ -871,15 +937,25 @@ void test_V18_summary_name_differs() {
 
 void test_V19_save_container_unavailable() {
     FakeRef ref{1, 0, 0};
-    for (int mode = 0; mode < 3; ++mode) {
+    for (int mode = 0; mode < 5; ++mode) {
         Fixture f(true);
         seed_ann();
         if (mode == 0) g_system_ok = false;
         if (mode == 1) g_container_ok = false;
         if (mode == 2) g_wait_ok = false;
+        if (mode == 3) g_lock_ok = false;
+        if (mode == 4) g_clear_container_on_wait = true;
         f.prepare(&ref);
         CR_CHECK(cancelled(kCancelPrepare, "save-container-unavailable"));
         CR_CHECK_EQ(g_release_calls, mode == 0 ? 0 : 1);
+        CR_CHECK_EQ(g_unlock_calls, mode == 4 ? 1 : 0);
+        CR_CHECK_EQ(g_wait_calls, (mode == 2 || mode == 4) ? 1 : 0);
+        CR_CHECK_EQ(g_lock_depth, 0);
+        CR_CHECK_EQ(g_ref_count, 0);
+        if (mode == 0) CR_CHECK(g_handle_events.empty());
+        if (mode == 1 || mode == 3) CR_CHECK(g_handle_events == (std::vector<std::string>{"open", "release"}));
+        if (mode == 2) CR_CHECK(g_handle_events == (std::vector<std::string>{"open", "wait", "release"}));
+        if (mode == 4) CR_CHECK(g_handle_events == (std::vector<std::string>{"open", "wait", "unlock", "release"}));
     }
 }
 
@@ -954,7 +1030,7 @@ void test_V23_any_missing_binding_launches_untouched() {
         CR_CHECK(std::memcmp(&before, &g_entries[0], sizeof(before)) == 0);
         CR_CHECK_EQ(count_prefix(std::string("WARN pre-launch re-read unavailable: unbound ") + r->name), 1u);
     }
-    CR_CHECK_EQ(listed, 59u);
+    CR_CHECK_EQ(listed, 62u);
 }
 
 void test_V28_cancel_shows_load_failed_modal() {
@@ -1350,6 +1426,211 @@ void test_V41_utf8_cached_filename() {
     }
 }
 
+void test_V42_save_handle_lock_and_release_lifecycle() {
+    FakeRef ref{1, 0, 0};
+    const std::vector<std::string> kFullCycle{"open", "wait", "write", "unlock", "release"};
+    const std::vector<std::string> kEarlyCycle{"open", "wait", "unlock", "release"};
+    {
+        Fixture f(true);
+        seed_ann();
+        f.prepare(&ref);
+        CR_CHECK_EQ(g_prepare_calls, 1);
+        CR_CHECK(g_handle_events == kFullCycle);
+        CR_CHECK_EQ(g_last_engaged_before_release, 1);
+        CR_CHECK_EQ(g_last_engaged_after_release, 0);
+        CR_CHECK_EQ(g_release_noop_calls, 0);
+        CR_CHECK_EQ(g_unlock_calls, 1);
+        CR_CHECK_EQ(g_release_calls, 1);
+        CR_CHECK_EQ(g_lock_depth, 0);
+        CR_CHECK_EQ(g_ref_count, 0);
+    }
+    for (int mode = 0; mode < 4; ++mode) {
+        Fixture f(true);
+        seed_ann();
+        if (mode == 0) std::filesystem::remove(std::filesystem::path(g_dir) / "Ann.d2s");
+        if (mode == 1) {
+            g_records.clear();
+            sync_cache();
+        }
+        if (mode == 2) write_d2s("Ann", make_d2s("Zed"));
+        if (mode == 3) g_corrupt_write = true;
+        f.prepare(&ref);
+        CR_CHECK_EQ(g_prepare_calls, 0);
+        CR_CHECK(cancelled(kCancelPrepare, (mode == 1 || mode == 3) ? "cache-file-not-found" : "disk-read-failed"));
+        CR_CHECK(g_handle_events == (mode == 3 ? kFullCycle : kEarlyCycle));
+        CR_CHECK_EQ(g_last_engaged_before_release, 1);
+        CR_CHECK_EQ(g_last_engaged_after_release, 0);
+        CR_CHECK_EQ(g_release_noop_calls, 0);
+        CR_CHECK_EQ(g_unlock_calls, 1);
+        CR_CHECK_EQ(g_release_calls, 1);
+        CR_CHECK_EQ(g_lock_depth, 0);
+        CR_CHECK_EQ(g_ref_count, 0);
+    }
+    {
+        Fixture f(true);
+        seed_ann();
+        g_wait_throws = true;
+        f.prepare(&ref);
+        CR_CHECK_EQ(g_prepare_calls, 0);
+        CR_CHECK(g_handle_events == (std::vector<std::string>{"open", "wait", "release"}));
+        CR_CHECK_EQ(g_unlock_calls, 0);
+        CR_CHECK_EQ(g_release_calls, 1);
+        CR_CHECK_EQ(g_release_noop_calls, 0);
+        CR_CHECK_EQ(g_lock_depth, 0);
+        CR_CHECK_EQ(g_ref_count, 0);
+        CR_CHECK_EQ(count_prefix("ERROR Offline character launch failed: an internal exception was caught."), 1u);
+    }
+    {
+        Fixture f(true);
+        seed_ann();
+        g_write_throws = true;
+        f.prepare(&ref);
+        CR_CHECK_EQ(g_prepare_calls, 0);
+        CR_CHECK(g_handle_events == kFullCycle);
+        CR_CHECK_EQ(g_unlock_calls, 1);
+        CR_CHECK_EQ(g_release_calls, 1);
+        CR_CHECK_EQ(g_release_noop_calls, 0);
+        CR_CHECK_EQ(g_lock_depth, 0);
+        CR_CHECK_EQ(g_ref_count, 0);
+        CR_CHECK_EQ(count_prefix("ERROR Offline character launch failed: an internal exception was caught."), 1u);
+    }
+    {
+        Fixture f(true);
+        seed_ann();
+        g_unlock_throws = true;
+        f.prepare(&ref);
+        CR_CHECK_EQ(g_prepare_calls, 1);
+        CR_CHECK(g_handle_events == kFullCycle);
+        CR_CHECK_EQ(g_unlock_calls, 1);
+        CR_CHECK_EQ(g_release_calls, 1);
+        CR_CHECK_EQ(g_release_noop_calls, 0);
+        CR_CHECK_EQ(g_lock_depth, 0);
+        CR_CHECK_EQ(g_ref_count, 0);
+        CR_CHECK_EQ(count_prefix("ERROR Offline character load: unlocking the save container threw."), 1u);
+    }
+    {
+        Fixture f(true);
+        seed_ann();
+        g_release_throws = true;
+        f.prepare(&ref);
+        CR_CHECK_EQ(g_prepare_calls, 1);
+        CR_CHECK(g_handle_events == kFullCycle);
+        CR_CHECK_EQ(g_unlock_calls, 1);
+        CR_CHECK_EQ(g_release_calls, 1);
+        CR_CHECK_EQ(g_release_noop_calls, 0);
+        CR_CHECK_EQ(g_lock_depth, 0);
+        CR_CHECK_EQ(g_ref_count, 0);
+        CR_CHECK_EQ(count_prefix("ERROR Offline character load: releasing the save handle threw."), 1u);
+    }
+    {
+        Fixture f(true);
+        seed_ann();
+        g_selection = {{1, 0, 0}, true};
+        f.prepare(&ref);
+        CR_CHECK(f.launch(1, &ref));
+        f.launch_selected(7, 2);
+        CR_CHECK_EQ(g_prepare_calls, 1);
+        CR_CHECK_EQ(g_launch_calls, 1);
+        CR_CHECK_EQ(g_selected_calls, 1);
+        CR_CHECK_EQ(g_open_calls, 3);
+        CR_CHECK_EQ(g_wait_calls, 3);
+        CR_CHECK_EQ(g_write_calls, 3);
+        CR_CHECK_EQ(g_unlock_calls, 3);
+        CR_CHECK_EQ(g_release_calls, 3);
+        CR_CHECK_EQ(g_release_noop_calls, 0);
+        CR_CHECK_EQ(g_lock_depth, 0);
+        CR_CHECK_EQ(g_ref_count, 0);
+        std::vector<std::string> expected;
+        for (int i = 0; i < 3; ++i) expected.insert(expected.end(), kFullCycle.begin(), kFullCycle.end());
+        CR_CHECK(g_handle_events == expected);
+    }
+    {
+        Fixture f(true);
+        set_entry(0, "Ann", 0, 2, 0x111);
+        set_entry(1, "Bob", 0, 2, 0x222);
+        g_list.count = 2;
+        D2sSpec ann_spec;
+        ann_spec.level = 42;
+        D2sSpec bob_spec;
+        bob_spec.level = 77;
+        write_d2s("Ann", make_d2s("Ann", ann_spec));
+        write_d2s("Bob", make_d2s("Bob", bob_spec));
+        add_cached("Ann", "Ann.d2s", 0x111);
+        add_cached("Bob", "Bob.d2s", 0x222);
+        FakeRef ref_ann{1, 0, 0};
+        FakeRef ref_bob{1, 0, 1};
+        f.prepare(&ref_ann);
+        CR_CHECK(f.launch(1, &ref_bob));
+        CR_CHECK_EQ(g_prepare_calls, 1);
+        CR_CHECK_EQ(g_launch_calls, 1);
+        CR_CHECK_EQ(g_entries[0].level, 42);
+        CR_CHECK_EQ(g_entries[1].level, 77);
+        CR_CHECK_EQ(g_open_calls, 2);
+        CR_CHECK_EQ(g_unlock_calls, 2);
+        CR_CHECK_EQ(g_release_calls, 2);
+        CR_CHECK_EQ(g_release_noop_calls, 0);
+        CR_CHECK_EQ(g_lock_depth, 0);
+        CR_CHECK_EQ(g_ref_count, 0);
+        std::vector<std::string> expected;
+        for (int i = 0; i < 2; ++i) expected.insert(expected.end(), kFullCycle.begin(), kFullCycle.end());
+        CR_CHECK(g_handle_events == expected);
+    }
+}
+
+void test_V43_unusable_handle_layout_disables_reread() {
+    constexpr auto kPtr = static_cast<intptr_t>(sizeof(void*));
+    constexpr auto kSize = static_cast<intptr_t>(sizeof(FakeHandle));
+    constexpr auto kLock = static_cast<intptr_t>(offsetof(FakeHandle, lock));
+    constexpr auto kContainer = static_cast<intptr_t>(offsetof(FakeHandle, container));
+    constexpr auto kEngaged = static_cast<intptr_t>(offsetof(FakeHandle, engaged));
+    struct BadLayout {
+        intptr_t size;
+        intptr_t lock;
+        intptr_t container;
+        intptr_t engaged;
+    };
+    const BadLayout cases[] = {
+        {0, kLock, kContainer, kEngaged},
+        {-8, kLock, kContainer, kEngaged},
+        {65, kLock, kContainer, kEngaged},
+        {0x100, kLock, kContainer, kEngaged},
+        {kSize, -1, kContainer, kEngaged},
+        {kSize, kSize - kPtr + 1, kContainer, kEngaged},
+        {kSize, kLock, -1, kEngaged},
+        {kSize, kLock, kSize - kPtr + 1, kEngaged},
+        {kSize, kLock, kContainer, -1},
+        {kSize, kLock, kContainer, kSize},
+        {kSize, kLock, kContainer, kLock},
+        {kSize, kLock, kContainer, kLock + kPtr - 1},
+        {kSize, kLock, kContainer, kContainer},
+        {kSize, kLock, kContainer, kContainer + kPtr - 1},
+    };
+    FakeRef ref{1, 0, 0};
+    for (const BadLayout& c : cases) {
+        Fixture f(true);
+        f.b.set_const("game.const.save_handle_size", c.size);
+        f.b.set_field("game.field.save_handle.lock", c.lock);
+        f.b.set_field("game.field.save_handle.container", c.container);
+        f.b.set_field("game.field.save_handle.engaged", c.engaged);
+        seed_ann();
+        std::filesystem::remove(std::filesystem::path(g_dir) / "Ann.d2s");
+        g_selection = {{1, 0, 0}, true};
+        f.prepare(&ref);
+        CR_CHECK(f.launch(2, &ref));
+        f.launch_selected(7, 2);
+        f.update_widget(&g_main_menu);
+        CR_CHECK_EQ(g_prepare_calls, 1);
+        CR_CHECK_EQ(g_launch_calls, 1);
+        CR_CHECK_EQ(g_selected_calls, 1);
+        CR_CHECK_EQ(g_open_calls, 0);
+        CR_CHECK_EQ(g_unlock_calls, 0);
+        CR_CHECK_EQ(g_release_calls, 0);
+        CR_CHECK_EQ(g_dialog_calls, 0);
+        CR_CHECK(!ol_cr_frontend_load_failed());
+        CR_CHECK_EQ(count_prefix("WARN pre-launch re-read unavailable: the bound save handle layout does not fit"), 1u);
+    }
+}
+
 int main() {
     g_dir = (std::filesystem::temp_directory_path() / "ol_cr_frontend_tests").string();
     test_V1_prepare_null();
@@ -1393,6 +1674,8 @@ int main() {
     test_V39_throwing_logger_never_changes_the_launch();
     test_V40_widget_vtable_update_enables_reread();
     test_V41_utf8_cached_filename();
+    test_V42_save_handle_lock_and_release_lifecycle();
+    test_V43_unusable_handle_layout_disables_reread();
     std::filesystem::remove_all(g_dir);
     std::printf("frontend: %d checks, %d failed\n", cr_test::g_tests_run, cr_test::g_tests_failed);
     return cr_test::g_tests_failed == 0 ? 0 : 1;
