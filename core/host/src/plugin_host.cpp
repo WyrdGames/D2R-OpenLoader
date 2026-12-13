@@ -452,9 +452,6 @@ void HostSession::LoadScopes(const LaunchScope& launch) {
 	if (!attach_.pluginDir.empty()) {
 		log_.Write(LogLevel::Warn, "The supplied plugin directory is not used: plugins load from the game folder's scopes.");
 	}
-	if (!settings_.dependencies.empty()) {
-		log_.Write(LogLevel::Warn, "[plugins.requires] is not applied when plugins load from the game folder's scopes.");
-	}
 	report_ = core_->LoadStartupPlugins(startup.loader);
 }
 

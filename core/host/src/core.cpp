@@ -101,6 +101,37 @@ std::pair<std::string_view, std::string_view> SplitCommand(std::string_view inpu
 	return {input.substr(0, nameEnd), input.substr(argsStart)};
 }
 
+std::vector<OrderInput> BuildOrderInputs(const std::vector<PluginCandidate>& candidates,
+                                         const std::map<std::string, std::vector<std::string>>& dependencies) {
+	std::vector<OrderInput> inputs;
+	inputs.reserve(candidates.size());
+	for (const auto& candidate : candidates) {
+		OrderInput input;
+		input.id    = candidate.id;
+		input.scope = candidate.scope;
+		const auto appendUnique = [&](std::string_view dep) {
+			if (std::find(input.dependsOn.begin(), input.dependsOn.end(), dep) == input.dependsOn.end()) {
+				input.dependsOn.push_back(std::string(dep));
+			}
+		};
+		if (const auto found = dependencies.find(candidate.id); found != dependencies.end()) {
+			for (const std::string& dep : found->second) {
+				appendUnique(dep);
+			}
+		}
+		if (candidate.kind == PluginKind::OpenApi) {
+			const OpenManifestCopy& manifest = candidate.open.manifest;
+			for (uint32_t i = 0; i < manifest.dependencyCount; ++i) {
+				if (manifest.dependencies[i].kind == OL_DEP_REQUIRES) {
+					appendUnique(manifest.dependencies[i].id);
+				}
+			}
+		}
+		inputs.push_back(std::move(input));
+	}
+	return inputs;
+}
+
 }
 
 std::vector<OwnerKey> OrderOwnersForUnload(const std::vector<OwnerKey>&                      reverseLoadOrder,
@@ -263,16 +294,8 @@ LoadReport Core::LoadStartupPlugins(const LoaderSettings& settings) {
 			                         Format("Skipping %s plugins", ScopeName(scope)), DescribeScopeGate(gate, scope)));
 		}
 	}
-	if (HasExplicitPluginIds(settings.loadOrder)) {
-		LoadWithExplicitOrder(settings, enabled, report);
-	} else {
-		for (const auto scope : {D2RL::LoadScope::Mod, D2RL::LoadScope::Global}) {
-			if (std::find(enabled.begin(), enabled.end(), scope) != enabled.end()) {
-				LoadScopeDirect(settings, scope, report);
-			}
-		}
-	}
-	FinishLoadRound(report);
+	const size_t excluded = LoadEnabledScopes(settings, enabled, report);
+	FinishLoadRound(report, excluded);
 	return report;
 }
 
@@ -302,37 +325,7 @@ void Core::FinishLoadRound(const LoadReport& report, size_t excluded) {
 	openApi_->Events().FireAllLoaded(static_cast<uint32_t>(report.Count(LoadEventKind::Loaded)), static_cast<uint32_t>(notLoaded));
 }
 
-void Core::LoadScopeDirect(const LoaderSettings& settings, D2RL::LoadScope scope, LoadReport& report) {
-	const ScopeLayout       layout = ResolveScope(settings, scope);
-	const EnumerationResult files  = EnumeratePluginDlls(layout.pluginDirectory);
-	if (!files.ok) {
-		Report(report, MakeEvent(LoadEventKind::ScopeError, layout.pluginDirectory.wstring(), scope, {},
-		                         Format("Could not check %s plugins: Windows error %lu", ScopeName(scope), files.windowsError), {}));
-		return;
-	}
-	const LoadedScopeLookup lookup = [this](std::string_view id) { return FindLoadedScope(id); };
-	for (size_t i = 0; i < files.files.size(); ++i) {
-		const std::wstring path  = files.files[i].wstring();
-		ProbeResult        probe = ProbePluginCandidate(path, scope, i, lookup);
-		switch (probe.outcome) {
-		case ProbeOutcome::Accepted:
-			ActivateCandidate(*probe.candidate, MakeEnv(settings, scope), report);
-			break;
-		case ProbeOutcome::Rejected:
-			Report(report, MakeEvent(LoadEventKind::Rejected, path, scope, {}, probe.title, probe.detail));
-			break;
-		case ProbeOutcome::Failed:
-			Report(report, MakeEvent(LoadEventKind::Failed, path, scope, {}, probe.title, probe.detail));
-			break;
-		case ProbeOutcome::Skipped:
-			Report(report, MakeEvent(LoadEventKind::Skipped, path, scope, {}, probe.title, probe.detail));
-			break;
-		}
-	}
-}
-
-void Core::LoadWithExplicitOrder(const LoaderSettings& settings, const std::vector<D2RL::LoadScope>& scopes, LoadReport& report) {
-	// CollectPluginCandidates: probe every enabled scope first.
+size_t Core::LoadEnabledScopes(const LoaderSettings& settings, const std::vector<D2RL::LoadScope>& scopes, LoadReport& report) {
 	std::vector<PluginCandidate> candidates;
 	const LoadedScopeLookup      lookup = [this](std::string_view id) { return FindLoadedScope(id); };
 	for (const auto scope : scopes) {
@@ -347,6 +340,14 @@ void Core::LoadWithExplicitOrder(const LoaderSettings& settings, const std::vect
 			const std::wstring path  = files.files[i].wstring();
 			ProbeResult        probe = ProbePluginCandidate(path, scope, i, lookup);
 			if (probe.outcome == ProbeOutcome::Accepted) {
+				if (HeldFromEarlierLoad(*probe.candidate)) {
+					Report(report, MakeEvent(LoadEventKind::Rejected, probe.candidate->path, probe.candidate->scope,
+					                         probe.candidate->id, "Plugin is still held from an earlier load",
+					                         Format("Plugin '%s' still has an active service lease from an earlier load",
+					                                probe.candidate->id.c_str())));
+					probe.candidate->module.Reset();
+					continue;
+				}
 				candidates.push_back(std::move(*probe.candidate));
 				continue;
 			}
@@ -357,14 +358,9 @@ void Core::LoadWithExplicitOrder(const LoaderSettings& settings, const std::vect
 		}
 	}
 
-	std::vector<OrderCandidate> order;
-	order.reserve(candidates.size());
-	for (const auto& candidate : candidates) {
-		order.push_back(OrderCandidate {candidate.id, candidate.scope});
-	}
-	const CandidateSelection selection = SelectAndOrderCandidates(order, settings.loadOrder);
-
-	for (const auto& [index, reason] : selection.dropped) {
+	const std::vector<OrderInput> inputs = BuildOrderInputs(candidates, settings.dependencies);
+	const OrderResult             order  = OrderPlugins(inputs, settings.loadOrder);
+	for (const auto& [index, reason] : order.dropped) {
 		PluginCandidate& candidate = candidates[index];
 		if (reason == DropReason::SameScopeDuplicate) {
 			Report(report, MakeEvent(LoadEventKind::Discarded, candidate.path, candidate.scope, candidate.id,
@@ -377,13 +373,34 @@ void Core::LoadWithExplicitOrder(const LoaderSettings& settings, const std::vect
 		}
 		candidate.module.Reset();
 	}
-	for (const auto& entry : selection.unmatched) {
-		Report(report, MakeEvent(LoadEventKind::OrderEntryUnmatched, {}, std::nullopt, entry, "Plugin load order",
-		                         Format("Plugin load order entry '%s' does not match an enabled plugin", entry.c_str())));
+	for (const OrderIssue& issue : order.issues) {
+		if (issue.kind == OrderIssueKind::UnmatchedOrderEntry) {
+			Report(report, MakeEvent(LoadEventKind::OrderEntryUnmatched, {}, std::nullopt, issue.id, "Plugin load order",
+			                         Format("Plugin load order entry '%s' does not match an enabled plugin", issue.id.c_str())));
+		} else if (issue.kind != OrderIssueKind::DuplicateId) {
+			Report(report, MakeEvent(LoadEventKind::DependencyIssue, {}, std::nullopt, issue.id, issue.text, {}));
+		}
 	}
-	for (const size_t index : selection.ordered) {
-		ActivateCandidate(candidates[index], MakeEnv(settings, candidates[index].scope), report);
+	for (const size_t index : order.excluded) {
+		candidates[index].module.Reset();
 	}
+	std::set<std::string> loadedIds;
+	for (const size_t index : order.ordered) {
+		PluginCandidate& candidate = candidates[index];
+		// A dependency that failed to load keeps its dependents out as well.
+		const auto missing = std::find_if(inputs[index].dependsOn.begin(), inputs[index].dependsOn.end(),
+		                                  [&](const std::string& id) { return !loadedIds.contains(id); });
+		if (missing != inputs[index].dependsOn.end()) {
+			Report(report, MakeEvent(LoadEventKind::DependencyIssue, candidate.path, candidate.scope, candidate.id,
+			                         "OL-ORDER-BLOCKED " + candidate.id + " requires " + *missing, {}));
+			candidate.module.Reset();
+			continue;
+		}
+		if (ActivateCandidate(candidate, MakeEnv(settings, candidate.scope), report)) {
+			loadedIds.insert(candidate.id);
+		}
+	}
+	return order.excluded.size();
 }
 
 Core::ActivationEnv Core::MakeEnv(const LoaderSettings& settings, D2RL::LoadScope scope) {
@@ -954,6 +971,14 @@ LoadReport Core::LoadPluginDirectory(const DirectoryLoadRequest& request) {
 		const std::wstring path  = files.files[i].wstring();
 		ProbeResult        probe = ProbePluginCandidate(path, D2RL::LoadScope::Global, i, lookup);
 		if (probe.outcome == ProbeOutcome::Accepted) {
+			if (HeldFromEarlierLoad(*probe.candidate)) {
+				Report(report, MakeEvent(LoadEventKind::Rejected, probe.candidate->path, probe.candidate->scope,
+				                         probe.candidate->id, "Plugin is still held from an earlier load",
+				                         Format("Plugin '%s' still has an active service lease from an earlier load",
+				                                probe.candidate->id.c_str())));
+				probe.candidate->module.Reset();
+				continue;
+			}
 			candidates.push_back(std::move(*probe.candidate));
 			continue;
 		}
@@ -963,25 +988,8 @@ LoadReport Core::LoadPluginDirectory(const DirectoryLoadRequest& request) {
 		Report(report, MakeEvent(kind, path, D2RL::LoadScope::Global, {}, probe.title, probe.detail));
 	}
 
-	std::vector<OrderInput> inputs;
-	inputs.reserve(candidates.size());
-	for (const auto& candidate : candidates) {
-		OrderInput input;
-		input.id = candidate.id;
-		if (const auto found = request.dependencies.find(candidate.id); found != request.dependencies.end()) {
-			input.dependsOn = found->second;
-		}
-		if (candidate.kind == PluginKind::OpenApi) {
-			const OpenManifestCopy& manifest = candidate.open.manifest;
-			for (uint32_t i = 0; i < manifest.dependencyCount; ++i) {
-				if (manifest.dependencies[i].kind == OL_DEP_REQUIRES) {
-					input.dependsOn.emplace_back(manifest.dependencies[i].id);
-				}
-			}
-		}
-		inputs.push_back(std::move(input));
-	}
-	const OrderResult order = OrderPlugins(inputs, request.loadOrder);
+	const std::vector<OrderInput> inputs = BuildOrderInputs(candidates, request.dependencies);
+	const OrderResult             order  = OrderPlugins(inputs, request.loadOrder);
 	for (const auto& [index, reason] : order.dropped) {
 		(void)reason;
 		PluginCandidate& candidate = candidates[index];

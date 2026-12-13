@@ -9,6 +9,7 @@
 #include <openloader/core/multiplayer_ui_layout.h>
 #include <openloader/core/owners.h>
 #include <openloader/core/plugin_id.h>
+#include <openloader/core/plugin_order.h>
 #include <openloader/core/services.h>
 #include <openloader/core/settings_ui.h>
 #include <openloader/core/settings_ui_layout.h>
@@ -233,7 +234,8 @@ void TestStartupSettings() {
 	const auto  game = FreshFolder(L"ol-startup-settings");
 	const auto  toml = game / L"mods" / L"examplemod" / L"d2rloader" / L"config" / L"d2rloader.toml";
 	HostSettings host;
-	host.loadOrder = {"host-first", "*"};
+	host.loadOrder    = {"host-first", "*"};
+	host.dependencies = {{"plugin.a", {"plugin.b"}}, {"plugin.b", {"plugin.c"}}};
 
 	LaunchScope launch;
 	launch.gameDirectory = game;
@@ -244,6 +246,7 @@ void TestStartupSettings() {
 	CHECK(result.warnings.empty());
 	CHECK(result.loader.gameDirectory == game && result.loader.activeMod == "examplemod" && result.loader.exeBase == 0x1000);
 	CHECK((result.loader.loadOrder == host.loadOrder));
+	CHECK(result.loader.dependencies == host.dependencies);
 	CHECK(!result.loader.modDisablesGlobal);
 	CHECK(GetScopeGate(result.loader, LoadScope::Global) == ScopeGate::Enabled);
 
@@ -252,6 +255,7 @@ void TestStartupSettings() {
 	result = ReadStartupSettings(launch, host, 0);
 	CHECK(result.warnings.empty());
 	CHECK((result.loader.loadOrder == std::vector<std::string> {"mod-first", "*"}));
+	CHECK(result.loader.dependencies == host.dependencies);
 	CHECK(result.loader.modDisablesGlobal);
 	CHECK(GetScopeGate(result.loader, LoadScope::Global) == ScopeGate::DisabledByMod);
 	CHECK(GetScopeGate(result.loader, LoadScope::Mod) == ScopeGate::Enabled);
@@ -260,17 +264,20 @@ void TestStartupSettings() {
 	WriteText(toml, "[d2rloader.plugins]\nload_order = []\n");
 	result = ReadStartupSettings(launch, host, 0);
 	CHECK(result.loader.loadOrder.empty() && !result.loader.modDisablesGlobal);
+	CHECK(result.loader.dependencies == host.dependencies);
 
 	// Invalid values warn and leave the host's order.
 	WriteText(toml, "[d2rloader.advanced]\nsuppress_global_extensions = 1\n[d2rloader.plugins]\nload_order = [\"Bad\"]\n");
 	result = ReadStartupSettings(launch, host, 0);
 	CHECK_EQ(result.warnings.size(), size_t {2});
 	CHECK((result.loader.loadOrder == host.loadOrder) && !result.loader.modDisablesGlobal);
+	CHECK(result.loader.dependencies == host.dependencies);
 
 	// No active mod: the file is not read.
 	launch.activeMod.clear();
 	result = ReadStartupSettings(launch, host, 0);
 	CHECK(result.warnings.empty() && (result.loader.loadOrder == host.loadOrder));
+	CHECK(result.loader.dependencies == host.dependencies);
 	CHECK(GetScopeGate(result.loader, LoadScope::Mod) == ScopeGate::NoActiveMod);
 
 	// Host extension toggles flow into LoaderSettings while preserving mod suppression.
@@ -880,6 +887,200 @@ void TestSelection() {
 
 	auto noStar = SelectAndOrderCandidates(candidates, {"c", "a"});
 	CHECK_EQ(Ids(candidates, noStar.ordered), (std::vector<std::string> {"c@global", "a@mod", "b@mod", "d@global"}));
+}
+
+void TestScopedOrderPlugins() {
+	using DroppedList = std::vector<std::pair<size_t, DropReason>>;
+	const auto scopedIds = [](const std::vector<OrderInput>& plugins, const std::vector<size_t>& indices) {
+		std::vector<std::string> ids;
+		ids.reserve(indices.size());
+		for (const size_t index : indices) {
+			ids.push_back(plugins[index].id + (plugins[index].scope == LoadScope::Mod ? "@mod" : "@global"));
+		}
+		return ids;
+	};
+
+	const std::vector<OrderInput> modFirst {
+		{"mod.dup", {}, LoadScope::Mod},
+		{"shared.a", {}, LoadScope::Mod},
+		{"mod.dup", {}, LoadScope::Mod},
+		{"shared.a", {}, LoadScope::Global},
+		{"global.dup", {}, LoadScope::Global},
+		{"global.dup", {}, LoadScope::Global},
+	};
+	const auto        modFirstResult = OrderPlugins(modFirst, {});
+	const DroppedList expectedModFirstDropped {
+		{size_t {2}, DropReason::SameScopeDuplicate},
+		{size_t {3}, DropReason::ModSelected},
+		{size_t {5}, DropReason::SameScopeDuplicate},
+	};
+	CHECK_EQ(scopedIds(modFirst, modFirstResult.ordered), (std::vector<std::string> {"mod.dup@mod", "shared.a@mod", "global.dup@global"}));
+	CHECK(modFirstResult.excluded.empty());
+	CHECK_EQ(modFirstResult.dropped, expectedModFirstDropped);
+	CHECK_EQ(modFirstResult.issues.size(), size_t {3});
+	CHECK(modFirstResult.issues[0].kind == OrderIssueKind::DuplicateId);
+	CHECK_EQ(modFirstResult.issues[0].id, std::string("mod.dup"));
+	CHECK_EQ(modFirstResult.issues[0].text, std::string("OL-ORDER-DUPLICATE mod.dup"));
+	CHECK(modFirstResult.issues[1].kind == OrderIssueKind::DuplicateId);
+	CHECK_EQ(modFirstResult.issues[1].id, std::string("shared.a"));
+	CHECK_EQ(modFirstResult.issues[1].text, std::string("OL-ORDER-DUPLICATE shared.a"));
+	CHECK(modFirstResult.issues[2].kind == OrderIssueKind::DuplicateId);
+	CHECK_EQ(modFirstResult.issues[2].id, std::string("global.dup"));
+	CHECK_EQ(modFirstResult.issues[2].text, std::string("OL-ORDER-DUPLICATE global.dup"));
+
+	const std::vector<OrderInput> globalFirst {
+		{"shared.a", {}, LoadScope::Global},
+		{"global.only", {}, LoadScope::Global},
+		{"shared.a", {}, LoadScope::Mod},
+		{"shared.a", {}, LoadScope::Mod},
+	};
+	const auto        globalFirstResult = OrderPlugins(globalFirst, {});
+	const DroppedList expectedGlobalFirstDropped {
+		{size_t {0}, DropReason::ModSelected},
+		{size_t {3}, DropReason::SameScopeDuplicate},
+	};
+	CHECK_EQ(scopedIds(globalFirst, globalFirstResult.ordered), (std::vector<std::string> {"global.only@global", "shared.a@mod"}));
+	CHECK(globalFirstResult.excluded.empty());
+	CHECK_EQ(globalFirstResult.dropped, expectedGlobalFirstDropped);
+	CHECK_EQ(globalFirstResult.issues.size(), size_t {2});
+	CHECK(globalFirstResult.issues[0].kind == OrderIssueKind::DuplicateId);
+	CHECK_EQ(globalFirstResult.issues[0].id, std::string("shared.a"));
+	CHECK_EQ(globalFirstResult.issues[0].text, std::string("OL-ORDER-DUPLICATE shared.a"));
+	CHECK(globalFirstResult.issues[1].kind == OrderIssueKind::DuplicateId);
+	CHECK_EQ(globalFirstResult.issues[1].id, std::string("shared.a"));
+	CHECK_EQ(globalFirstResult.issues[1].text, std::string("OL-ORDER-DUPLICATE shared.a"));
+
+	const std::vector<OrderInput> shadowedModFirst {
+		{"shared.plugin", {"dep.ok"}, LoadScope::Mod},
+		{"dep.ok", {}, LoadScope::Global},
+		{"shared.plugin", {"dep.missing"}, LoadScope::Global},
+	};
+	const auto shadowedModFirstResult = OrderPlugins(shadowedModFirst, {});
+	CHECK_EQ(scopedIds(shadowedModFirst, shadowedModFirstResult.ordered), (std::vector<std::string> {"dep.ok@global", "shared.plugin@mod"}));
+	CHECK(shadowedModFirstResult.excluded.empty());
+	CHECK_EQ(shadowedModFirstResult.dropped, (DroppedList {{size_t {2}, DropReason::ModSelected}}));
+	CHECK_EQ(shadowedModFirstResult.issues.size(), size_t {1});
+	CHECK(shadowedModFirstResult.issues[0].kind == OrderIssueKind::DuplicateId);
+	CHECK_EQ(shadowedModFirstResult.issues[0].id, std::string("shared.plugin"));
+	CHECK_EQ(shadowedModFirstResult.issues[0].text, std::string("OL-ORDER-DUPLICATE shared.plugin"));
+
+	const std::vector<OrderInput> shadowedGlobalFirst {
+		{"shared.plugin", {"dep.missing"}, LoadScope::Global},
+		{"shared.plugin", {"dep.ok"}, LoadScope::Mod},
+		{"dep.ok", {}, LoadScope::Global},
+	};
+	const auto shadowedGlobalFirstResult = OrderPlugins(shadowedGlobalFirst, {});
+	CHECK_EQ(scopedIds(shadowedGlobalFirst, shadowedGlobalFirstResult.ordered), (std::vector<std::string> {"dep.ok@global", "shared.plugin@mod"}));
+	CHECK(shadowedGlobalFirstResult.excluded.empty());
+	CHECK_EQ(shadowedGlobalFirstResult.dropped, (DroppedList {{size_t {0}, DropReason::ModSelected}}));
+	CHECK_EQ(shadowedGlobalFirstResult.issues.size(), size_t {1});
+	CHECK(shadowedGlobalFirstResult.issues[0].kind == OrderIssueKind::DuplicateId);
+	CHECK_EQ(shadowedGlobalFirstResult.issues[0].id, std::string("shared.plugin"));
+	CHECK_EQ(shadowedGlobalFirstResult.issues[0].text, std::string("OL-ORDER-DUPLICATE shared.plugin"));
+
+	const std::vector<OrderInput> crossScope {
+		{"mod.needs.global", {"global.base"}, LoadScope::Mod},
+		{"mod.free", {}, LoadScope::Mod},
+		{"global.needs.mod", {"mod.needs.global"}, LoadScope::Global},
+		{"global.base", {}, LoadScope::Global},
+		{"global.free", {}, LoadScope::Global},
+	};
+	const std::vector<OrderInput> globalNeedsMod {
+		{"global.needs.mod", {"mod.base"}, LoadScope::Global},
+		{"mod.base", {}, LoadScope::Mod},
+	};
+	const std::vector<std::vector<std::string>> implicitOrders {{}, {"*"}};
+	for (const auto& order : implicitOrders) {
+		const auto crossResult = OrderPlugins(crossScope, order);
+		CHECK_EQ(scopedIds(crossScope, crossResult.ordered),
+		         (std::vector<std::string> {"mod.free@mod", "global.base@global", "mod.needs.global@mod", "global.needs.mod@global",
+		                                    "global.free@global"}));
+		CHECK(crossResult.excluded.empty());
+		CHECK(crossResult.dropped.empty());
+		CHECK(crossResult.issues.empty());
+
+		const auto reverseResult = OrderPlugins(globalNeedsMod, order);
+		CHECK_EQ(scopedIds(globalNeedsMod, reverseResult.ordered), (std::vector<std::string> {"mod.base@mod", "global.needs.mod@global"}));
+		CHECK(reverseResult.excluded.empty());
+		CHECK(reverseResult.dropped.empty());
+		CHECK(reverseResult.issues.empty());
+	}
+
+	const std::vector<OrderInput> explicitOrder {
+		{"mod.first", {"global.late"}, LoadScope::Mod},
+		{"mod.mid", {}, LoadScope::Mod},
+		{"global.early", {}, LoadScope::Global},
+		{"global.late", {}, LoadScope::Global},
+		{"global.unlisted", {}, LoadScope::Global},
+	};
+	const auto explicitStar = OrderPlugins(explicitOrder, {"mod.first", "global.early", "*", "global.late", "mod.mid", "ghost.plugin"});
+	CHECK_EQ(scopedIds(explicitOrder, explicitStar.ordered),
+	         (std::vector<std::string> {"global.early@global", "global.unlisted@global", "global.late@global", "mod.first@mod", "mod.mid@mod"}));
+	CHECK(explicitStar.excluded.empty());
+	CHECK(explicitStar.dropped.empty());
+	CHECK_EQ(explicitStar.issues.size(), size_t {1});
+	CHECK(explicitStar.issues[0].kind == OrderIssueKind::UnmatchedOrderEntry);
+	CHECK_EQ(explicitStar.issues[0].id, std::string("ghost.plugin"));
+	CHECK(explicitStar.issues[0].other.empty());
+	CHECK(explicitStar.issues[0].chain.empty());
+	CHECK_EQ(explicitStar.issues[0].text, std::string("OL-ORDER-UNMATCHED ghost.plugin"));
+
+	const auto explicitNoStar = OrderPlugins(explicitOrder, {"mod.first", "global.late"});
+	CHECK_EQ(scopedIds(explicitOrder, explicitNoStar.ordered),
+	         (std::vector<std::string> {"global.late@global", "mod.first@mod", "mod.mid@mod", "global.early@global", "global.unlisted@global"}));
+	CHECK(explicitNoStar.excluded.empty());
+	CHECK(explicitNoStar.dropped.empty());
+	CHECK(explicitNoStar.issues.empty());
+
+	const std::vector<OrderInput> failures {
+		{"mod.cascade", {"global.needs.orphan"}, LoadScope::Mod},
+		{"mod.orphan", {"absent.plugin"}, LoadScope::Mod},
+		{"mod.cycle", {"global.cycle"}, LoadScope::Mod},
+		{"mod.ok", {"global.ok"}, LoadScope::Mod},
+		{"global.needs.orphan", {"mod.orphan"}, LoadScope::Global},
+		{"global.cycle", {"mod.cycle"}, LoadScope::Global},
+		{"global.needs.cycle", {"mod.cycle"}, LoadScope::Global},
+		{"global.ok", {}, LoadScope::Global},
+	};
+	const auto failureResult = OrderPlugins(failures, {});
+	CHECK_EQ(failureResult.ordered, (std::vector<size_t> {7, 3}));
+	CHECK_EQ(scopedIds(failures, failureResult.ordered), (std::vector<std::string> {"global.ok@global", "mod.ok@mod"}));
+	CHECK_EQ(failureResult.excluded, (std::vector<size_t> {0, 1, 2, 4, 5, 6}));
+	CHECK_EQ(scopedIds(failures, failureResult.excluded),
+	         (std::vector<std::string> {"mod.cascade@mod", "mod.orphan@mod", "mod.cycle@mod", "global.needs.orphan@global", "global.cycle@global",
+	                                    "global.needs.cycle@global"}));
+	CHECK(failureResult.dropped.empty());
+	CHECK_EQ(failureResult.issues.size(), size_t {5});
+
+	CHECK(failureResult.issues[0].kind == OrderIssueKind::MissingDependency);
+	CHECK_EQ(failureResult.issues[0].id, std::string("mod.orphan"));
+	CHECK_EQ(failureResult.issues[0].other, std::string("absent.plugin"));
+	CHECK(failureResult.issues[0].chain.empty());
+	CHECK_EQ(failureResult.issues[0].text, std::string("OL-ORDER-MISSING mod.orphan requires absent.plugin"));
+
+	CHECK(failureResult.issues[1].kind == OrderIssueKind::DependencyCycle);
+	CHECK_EQ(failureResult.issues[1].id, std::string("mod.cycle"));
+	CHECK(failureResult.issues[1].other.empty());
+	CHECK_EQ(failureResult.issues[1].chain, (std::vector<std::string> {"mod.cycle", "global.cycle", "mod.cycle"}));
+	CHECK_EQ(failureResult.issues[1].text, std::string("OL-ORDER-CYCLE mod.cycle -> global.cycle -> mod.cycle"));
+
+	CHECK(failureResult.issues[2].kind == OrderIssueKind::BlockedByDependency);
+	CHECK_EQ(failureResult.issues[2].id, std::string("global.needs.orphan"));
+	CHECK_EQ(failureResult.issues[2].other, std::string("mod.orphan"));
+	CHECK(failureResult.issues[2].chain.empty());
+	CHECK_EQ(failureResult.issues[2].text, std::string("OL-ORDER-BLOCKED global.needs.orphan requires mod.orphan"));
+
+	CHECK(failureResult.issues[3].kind == OrderIssueKind::BlockedByDependency);
+	CHECK_EQ(failureResult.issues[3].id, std::string("global.needs.cycle"));
+	CHECK_EQ(failureResult.issues[3].other, std::string("mod.cycle"));
+	CHECK(failureResult.issues[3].chain.empty());
+	CHECK_EQ(failureResult.issues[3].text, std::string("OL-ORDER-BLOCKED global.needs.cycle requires mod.cycle"));
+
+	CHECK(failureResult.issues[4].kind == OrderIssueKind::BlockedByDependency);
+	CHECK_EQ(failureResult.issues[4].id, std::string("mod.cascade"));
+	CHECK_EQ(failureResult.issues[4].other, std::string("global.needs.orphan"));
+	CHECK(failureResult.issues[4].chain.empty());
+	CHECK_EQ(failureResult.issues[4].text, std::string("OL-ORDER-BLOCKED mod.cascade requires global.needs.orphan"));
 }
 
 D2RL::PluginInfo MakeInfo() {
@@ -1558,6 +1759,7 @@ int main() {
 	TestModInfoJson();
 	TestCrashDumpGate();
 	TestSelection();
+	TestScopedOrderPlugins();
 	TestValidatePluginInfo();
 	TestOwnerRegistry();
 	TestServiceRegistry();
