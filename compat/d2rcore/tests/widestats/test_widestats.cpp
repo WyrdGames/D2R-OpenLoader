@@ -1039,14 +1039,57 @@ void test_read_family() {
         g_isc_rows[39].flags |= kIscFlagFMin;
         g_isc_rows[39].minAccr = 2;
         g_isc_rows[39].valShift = 8;
-        FakeUnit owner{}; owner.type = kPlayer;
-        FakeStatList sl(kExt, kPlayer, &owner);
+        FakeStatList sl(kExt, kPlayer, nullptr);
+        FakeUnit owner = make_unit(kPlayer, &sl);
+        sl.ownerUnit = &owner;
         add_both(&sl, 39, 0, 1);
+        CR_CHECK_EQ(ex<ReadEffFn>(1241)(0, &sl, 39, 0), 512);
+        CR_CHECK_EQ(ex<UnitReadFn>(1242)(&owner, 39, 0), 512);
+        CR_CHECK_EQ(ex<UnitReadFn>(1243)(&owner, 39, 0), 512);
+        CR_CHECK_EQ(ex<ReadEffFn>(1281)(0, &sl, 39, 0), 512);
         CR_CHECK_EQ(ex<ReadEffFn>(1282)(0, &sl, 39, 0), 512);
+        add_both(&sl, 39, 0, 0);
+        CR_CHECK_EQ(ex<ReadEffFn>(1241)(0, &sl, 39, 0), 512);
+        CR_CHECK_EQ(ex<UnitReadFn>(1242)(&owner, 39, 0), 512);
+        CR_CHECK_EQ(ex<UnitReadFn>(1243)(&owner, 39, 0), 512);
+        add_both(&sl, 39, 0, -5);
+        CR_CHECK_EQ(ex<UnitReadFn>(1242)(&owner, 39, 0), 512);
+        CR_CHECK_EQ(ex<UnitReadFn>(1243)(&owner, 39, 0), 512);
+        add_both(&sl, 39, 0, 1);
         owner.type = kMonster;
         CR_CHECK_EQ(ex<ReadEffFn>(1282)(0, &sl, 39, 0), 512);
         owner.type = kItem;
         CR_CHECK_EQ(ex<ReadEffFn>(1282)(0, &sl, 39, 0), 1);
+        owner.type = kPlayer;
+        sl.flags = 0;
+        CR_CHECK_EQ(ex<ReadEffFn>(1241)(0, &sl, 39, 0), 1);
+        CR_CHECK_EQ(ex<UnitReadFn>(1242)(&owner, 39, 0), 1);
+        CR_CHECK_EQ(ex<UnitReadFn>(1243)(&owner, 39, 0), 1);
+    }
+    /* fMin does not apply when the key is absent from the searched array */ {
+        reset_test_state();
+        g_isc_rows[0].flags |= kIscFlagFMin;
+        g_isc_rows[0].minAccr = 1;
+        g_isc_rows[0].valShift = 0;
+        g_isc_rows[39].flags |= kIscFlagFMin;
+        g_isc_rows[39].minAccr = 2;
+        g_isc_rows[39].valShift = 8;
+        FakeStatList sl(kExt, kPlayer, nullptr);
+        FakeUnit u = make_unit(kPlayer, &sl);
+        sl.ownerUnit = &u;
+        CR_CHECK_EQ(ex<ReadEffFn>(1241)(0, &sl, 0, 0), 0);
+        CR_CHECK_EQ(ex<UnitReadFn>(1242)(&u, 0, 0), 0);
+        CR_CHECK_EQ(ex<UnitReadFn>(1243)(&u, 0, 0), 0);
+        CR_CHECK_EQ(ex<ReadEffFn>(1281)(0, &sl, 0, 0), 0);
+        CR_CHECK_EQ(ex<ReadEffFn>(1282)(0, &sl, 0, 0), 0);
+        CR_CHECK_EQ(ex<ReadEffFn>(1241)(0, &sl, 39, 0), 0);
+        CR_CHECK_EQ(ex<UnitReadFn>(1242)(&u, 39, 0), 0);
+        CR_CHECK_EQ(ex<UnitReadFn>(1243)(&u, 39, 0), 0);
+        add_full_entry(&sl, 39, 0, 1);
+        CR_CHECK_EQ(ex<ReadEffFn>(1241)(0, &sl, 39, 0), 0);
+        CR_CHECK_EQ(ex<UnitReadFn>(1242)(&u, 39, 0), 0);
+        CR_CHECK_EQ(ex<UnitReadFn>(1243)(&u, 39, 0), 512);
+        CR_CHECK_EQ(ex<UnitReadFn>(1275)(&u, 39, 0), 512);
     }
     /* R7 */ {
         reset_test_state();
@@ -1082,12 +1125,19 @@ void test_read_family() {
     }
     /* R11-R12 */ {
         reset_test_state();
-        FakeStatList modList(kExt, kPlayer, nullptr);
-        modList.stateId = 105;
-        add_full_entry(&modList, 172, 0, 3);
-        g_state_lists[105] = &modList;
+        g_isc_rows[172].flags |= kIscFlagFMin;
+        g_isc_rows[172].minAccr = 2;
+        g_isc_rows[172].valShift = 0;
         FakeStatList sl(kExt, kPlayer, nullptr);
         FakeUnit u = make_unit(kPlayer, &sl);
+        sl.ownerUnit = &u;
+        FakeStatList modList(kExt, kPlayer, &u);
+        modList.stateId = 105;
+        g_state_lists[105] = &modList;
+        CR_CHECK_EQ(ex<int32_t (*)(void*)>(1276)(&u), 0);
+        add_full_entry(&modList, 172, 0, 0);
+        CR_CHECK_EQ(ex<int32_t (*)(void*)>(1276)(&u), 2);
+        add_full_entry(&modList, 172, 0, 3);
         CR_CHECK_EQ(ex<int32_t (*)(void*)>(1276)(&u), 3);
         g_state_lists.clear();
         u.type = kObject;

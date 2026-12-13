@@ -255,36 +255,25 @@ int main(int argc, char **argv) {
     const size_t registration_missed = registration_misses.size();
     oracle::Engine engine(exports, std::move(forwarders), protos);
     {
-        // The few game constants the packet rules read, when the fake game or the bindings table binds them.
-        std::map<std::string, intptr_t> packet_constants;
-        for (const char *name : oracle::packet_rule_constants()) {
+        std::map<std::string, intptr_t> replay_constants;
+        for (const char *name : oracle::replay_constant_names()) {
             ol_cr_binding_kind_t kind;
             ol_cr_binding_value_t value{};
             if (ol_cr_bindings_get(bindings, name, &kind, &value) && kind == OL_CR_BIND_CONST)
-                packet_constants[name] = value.constant;
+                replay_constants[name] = value.constant;
         }
-        engine.set_constants(std::move(packet_constants));
+        engine.set_constants(std::move(replay_constants));
     }
     {
-        std::vector<oracle::StatField> fields;
-        for (const char *name : {"game.field.Unit.statList", "game.field.StatList.unit", "game.field.StatList.ownerUnit",
-                                 "game.field.StatList.parent", "game.field.StatList.firstModifier",
-                                 "game.field.StatList.secondModifierHead", "game.field.StatList.next",
-                                 "game.field.StatList.prev", "game.field.StatList.baseStats",
-                                 "game.field.StatList.fullStats", "game.field.StatList.changedKeys",
-                                 "game.field.StatList.poisonSources"}) {
+        std::map<std::string, intptr_t> replay_fields;
+        for (const char *name : oracle::replay_field_names()) {
             ol_cr_binding_kind_t kind;
             ol_cr_binding_value_t value{};
             if (ol_cr_bindings_get(bindings, name, &kind, &value) && kind == OL_CR_BIND_FIELD)
-                fields.push_back({value.field, name});
+                replay_fields[name] = value.field;
         }
-        {
-            ol_cr_binding_kind_t kind;
-            ol_cr_binding_value_t value{};
-            if (ol_cr_bindings_get(bindings, "game.field.Unit.dataCtx", &kind, &value) && kind == OL_CR_BIND_FIELD)
-                fields.push_back({value.field, "game.field.Unit.dataCtx", false});
-        }
-        engine.set_stat_layout(std::move(stat_ords), std::move(fields));
+        engine.set_fields(std::move(replay_fields));
+        engine.set_stat_layout(std::move(stat_ords), {});
     }
     engine.set_registration_misses(std::move(registration_misses));
     const oracle::GraphLayout graph_fields = oracle::graph_layout(bindings);

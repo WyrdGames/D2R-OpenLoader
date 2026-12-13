@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 #include "value_bindings.hpp"
 
+#include "fake_game.hpp"
+
 #include <cctype>
 #include <cerrno>
 #include <cstdint>
@@ -138,13 +140,17 @@ void finish(Entry &e, ol_cr_bindings_t *b, ValueBindingStats *stats) {
     } else {
         ol_cr_binding_kind_t bound_kind;
         ol_cr_binding_value_t bound{};
-        if (ol_cr_bindings_get(b, e.name.c_str(), &bound_kind, &bound)) {
+        // Synthetic-only default in fake_game.cpp; a real bindings table supplies the game's BitStream offset.
+        const bool allow_override = is_field && e.name == "game.field.bit_reader.overflow";
+        if (!allow_override && ol_cr_bindings_get(b, e.name.c_str(), &bound_kind, &bound)) {
             ++stats->kept_fake;
         } else if (is_const) {
             ol_cr_bindings_set_const(b, e.name.c_str(), e.value);
             ++stats->consts;
         } else {
             ol_cr_bindings_set_field(b, e.name.c_str(), e.value);
+            if (e.name == "game.field.BitStream.buffer" || e.name == "game.field.bit_reader.overflow")
+                fake_game_set_real_bitstream(true);
             ++stats->fields;
         }
     }

@@ -50,7 +50,7 @@ The head of the unit's effect chain (§6) is `game.field.Unit.effects(unit)`: th
 - **Base read** `base(list, s, l)`: the value at key (s, l) in `list.baseStats`, else 0.
 - **Effective read** `eff(list, s, l)`: search `list.fullStats` if the list is extended, otherwise `list.baseStats`.
 - **fMin rule**, applied by every read export unless stated otherwise:
-  - Applies when the list is extended, the ItemStatCost row for `s` has `fMin`, `list.ownerUnit` is non-null with type ≤ `game.const.UnitTypeMonster`, and value < `row.minAccr`.
+  - Applies only when an entry is present in the searched array (a missing key returns 0 without clamping), the list is extended, the ItemStatCost row for `s` has `fMin`, `list.ownerUnit` is non-null with type ≤ `game.const.UnitTypeMonster`, and value < `row.minAccr`.
   - Then the result is `row.minAccr << row.valShift`.
 - **Guards**, common to all reads: statId ≥ 32768, a null list, or a missing ItemStatCost row each return 0 (or null for pointer-returning reads).
 

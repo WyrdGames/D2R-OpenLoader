@@ -37,7 +37,7 @@ inline constexpr std::string_view kGraphCallbacksUnrecorded = "callbacks_unrecor
 
 bool pointer_like(uint64_t v);
 
-// Released per-ordinal rule applied after the signature: ret 'v' ignores rax, 'b' compares AL, 0 keeps the signature's; unreplayable says why a call cannot run.
+// Released per-ordinal rule applied after the signature: ret 'v' ignores rax, 'b' compares AL, 'B' requires clean 32-bit 0/1 on replay against recorded AL, 0 keeps the signature's; unreplayable says why a call cannot run.
 struct OrdinalRule {
     uint32_t ord;
     char ret;
@@ -104,8 +104,10 @@ struct SizedBuffer {
 
 const SizedBuffer *sized_buffer(uint32_t ord, int arg);
 
-// The names of the game constants the packet rules may read; main binds them from the bindings table when it has one.
+// Game constants read by packet, sized-buffer, deep-read, and pointer-arithmetic rules.
 std::vector<const char *> packet_rule_constants();
+std::vector<const char *> replay_constant_names();
+std::vector<const char *> replay_field_names();
 
 struct Outcome {
     Outcome(std::string_view s, std::string d, std::string miss = {})
@@ -128,7 +130,7 @@ struct StatField {
     bool pointer = true;
 };
 
-inline constexpr size_t kUnrecordedPointers = 128;
+inline constexpr size_t kUnrecordedPointers = 256;
 
 // Integer-typed documented pointers and undumped stat-structure pointers, kept for blaming a later fault.
 struct RawPointers {
@@ -186,8 +188,8 @@ public:
 
     bool has_export(uint32_t ord) const;
 
-    // Values of the game constants the packet rules name (packet_rule_constants); a name left out is unknown.
     void set_constants(std::map<std::string, intptr_t> values) { constants_ = std::move(values); }
+    void set_fields(std::map<std::string, intptr_t> values) { fields_ = std::move(values); }
 
     // For these ordinals, a fault near an undumped pointer held by one of these fields is game memory the trace lacks.
     void set_stat_layout(std::set<uint32_t> ords, std::vector<StatField> fields) {
@@ -218,9 +220,15 @@ private:
     Prepared prepare(const Call &c, const Proto *proto, RawPointers *raw);
     uint64_t resolve(uint64_t v) const;
     uint64_t resolve_embedded(uint64_t v) const;
+    std::optional<intptr_t> field_offset(const char *name) const;
     void relocate_bytes(uint8_t *dst, const uint8_t *src, size_t n) const;
+    void relocate_known_unaligned(uint32_t ord, int arg, uint8_t *dst, const uint8_t *src, size_t n) const;
+    void relocate_embedded_in_sub(const Dump &d, uint32_t ord) const;
+    void evict_freed_handles();
     std::string packet_gap(const PacketRule &rule, const Dump &dump) const;
     std::string sized_gap(const SizedBuffer &rule, const Call &c, const Proto &proto, const Dump &dump) const;
+    std::string pointer_arithmetic_gap(const Call &c, const Prepared &p) const;
+    std::string deep_read_gap(const Call &c) const;
     bool bound_value(const Bound &b, int *out) const;
     bool pointer_unread(const Call &c, const Proto *proto, int arg) const;
     void capture(const Call &c);
@@ -237,6 +245,7 @@ private:
     std::map<uint32_t, std::string> forwarders_;
     std::map<uint32_t, std::string> registration_misses_;
     std::map<std::string, intptr_t> constants_;
+    std::map<std::string, intptr_t> fields_;
     std::set<uint32_t> stat_ords_;
     std::vector<StatField> stat_fields_;
     const Protos &protos_;
