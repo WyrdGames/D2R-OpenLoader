@@ -811,7 +811,7 @@ Each passes its four arguments to its game slot and returns the slot's bool (fal
 |-|-|
 | 102 | Game panels; hook that delegates to `game.slot.load_panel` after adding D2RLoader panels. |
 | 103 | Controller and plugin layouts; serves plugin-published resources via ordinal 105 (so overridden stock layouts also receive child injection) and otherwise delegates to `game.slot.load_controller_layout`. |
-| 105 | UI layout builder; when `svc.panel.visit_child_layouts` and `core.fn.read_plugin_resource` are bound and the normalized layout path matches one of the four `PlayerInventory` stock layouts (KB/M or controller, original or expansion), reads each registered child layout (controller prefers `controller/<child>hd.json` with fallback to `<child>hd.json`), skips missing/malformed entries with a WARN log, splices valid child objects into the parent JSON using a comment- and trailing-comma-tolerant bracket scanner, and passes the patched buffer to `game.slot.build_layout`. |
+| 105 | UI layout builder; (1) when `svc.panel.visit_controller_routes` is bound, the normalized layout path matches `data/global/ui/layouts/controller/controlleroverlayhd.json` or `controlleroverlaylayouthd.json`, and any route (staged or active) is registered, bumps `"tabCount"` inside the `"UISwitcherTabs"` child object to `8` when `< 8` (without clearing `dirty`); (2) when the normalized layout path matches `data/global/ui/layouts/controller/mainmenupanelhd.json`, moves a direct top-level `"OnlinePlaySettingsButton"` child object verbatim into `"QuickPlayButton"."children"` (idempotent no-op if either widget is absent or `"QuickPlayButton"` already defines `"children"`); (3) when `svc.panel.visit_child_layouts` and `core.fn.read_plugin_resource` are bound and the normalized layout path matches one of the four `PlayerInventory` stock layouts (KB/M or controller, original or expansion), reads each registered child layout (controller prefers `controller/<child>hd.json` with fallback to `<child>hd.json`), skips missing/malformed entries with a WARN log, splices valid child objects into the parent JSON using a comment- and trailing-comma-tolerant bracket scanner, and passes the patched buffer to `game.slot.build_layout`. |
 
 ### 8.2 Title-screen labels (ordinals 112–115)
 
@@ -826,7 +826,7 @@ Each passes its four arguments to its game slot and returns the slot's bool (fal
 no-op that logs once at ERROR (`EnvironmentLabel: game.fn.label_set_text is unbound`) and the label keeps its
 layout text.
 
-### 8.3 Main-menu and ControllerOverlay panel hooks (ordinals 186–190, 1068)
+### 8.3 Main-menu, UISwitcher, and ControllerOverlay panel hooks (ordinals 186–190, 1068)
 
 ```
 void panel_hook_186(void* panel, void* message)   -> game.fn.panel_186
@@ -837,10 +837,54 @@ void panel_hook_190(void* panel, void* message)   -> game.fn.panel_190
 void panel_hook_1068(void* panel)                 -> game.fn.panel_1068
 ```
 
-Each replaces a title or overlay panel method in the game's vtables. Each forwards its arguments
-unchanged to the game's original method through its `game.fn` binding, so title panel messages,
-updates and draws run as in the unmodified game. The loader's own menu items and overlay
-elements are not added. 1068 is reached from inside the original that 189 forwards to.
+Each replaces a panel method in the game's vtables and forwards to its required `game.fn.panel_*` binding.
+Ordinal 186 always forwards unchanged. Ordinals 187–190 and 1068 also drive the optional plugin controller-route
+state machine when every controller-route service, game-function, variable, field, and constant binding (§16) is
+present; if any optional controller-route binding is unbound, all five fail closed and forward directly to their
+`game.fn.panel_*` originals.
+
+Module-local route state (`route_open`, `injected_tab_idx`, `stock_panel_count`, `paired_inv_opened`,
+`last_switcher`, `active_panel_name`, `capacity_warned`) resets on group registration, on per-game reset (ordinal
+108), via `ol_cr_noname_reset_for_tests()`, and whenever the `UISwitcher` pointer changes (notifying
+`svc.panel.set_controller_route_active(0)` if a route was open on the previous instance).
+
+- **Tab rebuild (`RebuildSwitcherTabs`):** checks `0 <= panel_count <= 7` and `panel_count + 1 <= tab_bar.tab_count`
+  (strict `<=`, logging a one-shot WARN and leaving `injected_tab_idx = -1` when capacity is insufficient). Inserts
+  an `AfterPlayerInventory` route (`placement == 1`) immediately after `game.const.ui_panel_inventory` (or at
+  `panel_count` otherwise), clears tabs via `game.fn.controller_overlay_clear_tabs`, re-adds stock tabs preserving
+  each stock tab's enabled state, adds the custom tab via `game.fn.controller_overlay_add_custom_tab` with localized
+  label (`game.fn.string_lookup_by_key`, falling back to `labelKey`), stack `GameString`s freed through
+  `game.fn.default_allocator` / `game.const.allocator_free_slot` if heap-grown, and an 8-byte disengaged optional
+  panel id, then calls ordinal 1068 to sync selection.
+- **Activation / deactivation:** activation saves the prior `UISwitcher` index, sets active index `-1`, opens
+  `game.const.ui_panel_inventory` when `flags & 1` (`PairWithPlayerInventory`), calls
+  `svc.panel.set_controller_route_active(1)` (rolling back the companion panel and prior index on `0`), refreshes
+  `ControllerOverlay` with `dual_bg_frame` or `refresh_arg`, focuses the custom panel via `game.fn.panel_focus`, and
+  selects/unhighlights the injected tab. Deactivation unfocuses the custom panel via `game.fn.widget_unfocus`, calls
+  `svc.panel.set_controller_route_active(0)`, and closes the companion inventory when requested and previously opened.
+- **188 (`UISwitcherPanel::OnShow`):** deactivates any open custom route, forwards to `game.fn.panel_188`, then if an
+  active route is reported by `svc.panel.visit_controller_routes(1, ...)`, snapshots `tab_bar.tab_enabled` and runs
+  `RebuildSwitcherTabs`; otherwise clears `injected_tab_idx = -1`.
+- **187 (`UISwitcherPanel::OnMessage`):** while a custom tab is injected, deactivates on
+  `SystemMessage`/`InputMethodChanged`; intercepts non-repeat, non-modal, non-text-input
+  `InputMessage`/`ControllerActionBegin` for `ctrl_action_prev_tab`/`ctrl_action_next_tab` across the unified
+  circular ring of `panel_count + 1` tabs (skipping disabled stock tabs, activating/deactivating the custom route,
+  and consuming via `game.fn.ui_consume_message`); deactivates on `ctrl_action_cancel` or `ctrl_action_toggle_menu`
+  while open before forwarding; and focuses the custom panel on `InputMessage`/`FocusPanel` while open before
+  forwarding.
+- **189 (`ControllerOverlay::Update`):** while `route_open`, deactivates if `UISwitcher` is absent/hidden, its
+  active index left `-1`, the active route vanished or changed panel name, or the custom panel is absent/hidden
+  (keeping the companion inventory open only when `UISwitcher` is visible and switched directly to inventory). On a
+  visible `UISwitcher`, watches `dirty` or active/injected state mismatch to consume `dirty` and live-rebuild tabs
+  (or restore stock index `0` and stock-only tabs on route removal) before forwarding to `game.fn.panel_189`.
+- **190 (`ControllerOverlay::OnMessage`):** on non-repeat, non-modal `InputMessage`/`ControllerActionBegin` with
+  `ctrl_action_accept` while `UISwitcher` is visible and `UISwitcherTabs` is hovered (`game.fn.widget_is_hovered`),
+  activates/selects the custom route and consumes the message when `hovered_tab_index == injected_tab_idx`, or
+  deactivates an open custom route before forwarding when another tab is hovered.
+- **1068 (`ControllerOverlay::SyncActiveTab`):** when `UISwitcher` is visible and either `route_open` holds or
+  `active_index < 0`, calls `game.fn.controller_overlay_show_active_tab_bar`, selects and unhighlights
+  `injected_tab_idx` when `route_open` and within `tab_count`, and returns without calling `game.fn.panel_1068`
+  (preventing a null-dereference when `active_index < 0`). Otherwise forwards to `game.fn.panel_1068`.
 
 ### 8.4 Key-binding panel list (ordinal 197)
 
@@ -1280,28 +1324,30 @@ arguments to an internal function.
 ### 13.1 Inventory-grid stubs (ordinals 1047, 1051, 1052)
 
 ```
-uint32_t inventory_grid_hook(intptr_t p1, uint32_t page, bool flag)   // plus the caller's owner register
+uint32_t inventory_grid_hook(intptr_t p1, uint32_t page, bool flag)   // plus the caller's widget register
 ```
 
-The three exports share one body. The game's call site passes `p1` in the first argument register, a zero-extended page
-byte in the second and a bool in the third (`flag`: only its low byte is defined). It also keeps the inventory owner
-object it is working on in a register of its own and never writes the fourth argument register:
+The three exports share one body. The game's call site passes the owner `Unit*` (`p1`) in the first argument register,
+a zero-extended page byte in the second and a bool in the third (`flag`: only its low byte is defined). It also keeps
+the `InventoryGridWidget*` it is working on in a register of its own and never writes the fourth argument register:
 
-| Ordinal | Register holding the owner |
+| Ordinal | Register holding `InventoryGridWidget*` |
 |-|-|
 | 1047 | `rsi` |
 | 1051 | `rbp` |
 | 1052 | `rdi` |
 
 On the Windows target each export is a small assembly entry that moves its register into the fourth argument register
-and jumps to the C body, which receives it as `void* owner`. Host-neutral builds register the C body directly, with
-`owner` as a fourth argument.
+and jumps to the C body, which receives it as `void* widget`. Host-neutral builds register the C body directly, with
+`widget` as a fourth argument.
 
 If the low byte of `page` equals `game.const.inventory_page_stash`, both `game.const.inventory_page_stash` and
-`game.const.inventory_grid_sentinel` are bound and `core.fn.check_inventory_page(owner)` returns true, return
-`game.const.inventory_grid_sentinel`. Otherwise forward `(p1, page, flag)` unchanged to `game.slot.inventory_grid` and
-return its 32-bit result. The helper is asked only for the stash page. A constant that is not bound is not 0, so with
-either one missing every page goes to the game's own routine.
+`game.const.inventory_grid_sentinel` are bound, `svc.panel.classify_grid_widget` is bound and
+`svc.panel.classify_grid_widget(widget, nullptr)` returns `Bound` (`1`), and `core.fn.check_inventory_page` is bound
+and `core.fn.check_inventory_page(p1)` returns true, return `game.const.inventory_grid_sentinel`. Otherwise forward
+`(p1, page, flag)` unchanged to `game.slot.inventory_grid` and return its 32-bit result. The classifier and page
+helper are consulted only for the stash page. A constant that is not bound is not 0, so with either constant or either
+callback missing every page goes to the game's own routine.
 
 ### 13.2 Icon stubs (ordinals 1064, 1065)
 
@@ -1597,11 +1643,12 @@ most 15 entries.
 
 | Kind | Names |
 |-|-|
-| `game.fn` | `keybind_panel_build_list`, `keybind_panel_on_message`, `keybind_assign`, `keybind_clear`, `keybind_action_name`, `keybind_key_text`, `keybind_is_bound`, `net_client_session_start`, `mp_panel_refresh_password`, `mp_panel_on_message`, `mp_panel_build_text`, `net_address_to_text`, `string_assign`, `log_message`, `broadcast_to_clients`, `room_level_id`, `room_level_id_drlg`, `spawn_monster_minions`, `monster_treasure_class`, `apply_monster_tier`, `roll_monster_modifiers`, `assign_monster_modifier`, `label_set_text`, `register_input_handler`, `enumerate_language_pack`, `key_show_items`, `network_init`, `fatal_error`, `platform_factory`, `parse_launch_params`, `get_launch_parameters`, `get_render_context`, `begin_thread`, `text_locale`, `audio_locale`, `set_text_locale`, `set_audio_locale`, `default_text_locale`, `launcher_text_locale`, `locale_code_to_index`, `memory_budget`, `table_bin_build`, `native_game_task`, `key_down`, `key_up`, `panel_186`, `panel_187`, `panel_188`, `panel_189`, `panel_190`, `panel_1068`, `set_unit_state`, `server_dispatch_client_message`, `client_main_loop`, `mp_panel_refresh_game_name`, `stage_ui_extensions`, `stage_console_and_plugins`, `stage_mount_archives`, `stage_common_data_overlay`, `stage_frontend_launch_task`, `stage_platform_services`, `stage_task_manager`, `stage_job_system`, `stage_huffman_tables`, `stage_language_settings`, `stage_startup_action`, `stage_input_events`, `stage_ui_system`, `stage_sound_tables`, `stage_ui_panels`, `stage_string_tables`, `stage_graphics_context`, `stage_render_context`, `stage_shutdown`, `request_queue_withdraw`, `span_op_complete`, `payload_release` |
+| `game.fn` | `keybind_panel_build_list`, `keybind_panel_on_message`, `keybind_assign`, `keybind_clear`, `keybind_action_name`, `keybind_key_text`, `keybind_is_bound`, `net_client_session_start`, `mp_panel_refresh_password`, `mp_panel_on_message`, `mp_panel_build_text`, `net_address_to_text`, `string_assign`, `log_message`, `broadcast_to_clients`, `room_level_id`, `room_level_id_drlg`, `spawn_monster_minions`, `monster_treasure_class`, `apply_monster_tier`, `roll_monster_modifiers`, `assign_monster_modifier`, `label_set_text`, `register_input_handler`, `enumerate_language_pack`, `key_show_items`, `network_init`, `fatal_error`, `platform_factory`, `parse_launch_params`, `get_launch_parameters`, `get_render_context`, `begin_thread`, `text_locale`, `audio_locale`, `set_text_locale`, `set_audio_locale`, `default_text_locale`, `launcher_text_locale`, `locale_code_to_index`, `memory_budget`, `table_bin_build`, `native_game_task`, `key_down`, `key_up`, `panel_186`, `panel_187`, `panel_188`, `panel_189`, `panel_190`, `panel_1068`, `set_unit_state`, `server_dispatch_client_message`, `client_main_loop`, `mp_panel_refresh_game_name`, `stage_ui_extensions`, `stage_console_and_plugins`, `stage_mount_archives`, `stage_common_data_overlay`, `stage_frontend_launch_task`, `stage_platform_services`, `stage_task_manager`, `stage_job_system`, `stage_huffman_tables`, `stage_language_settings`, `stage_startup_action`, `stage_input_events`, `stage_ui_system`, `stage_sound_tables`, `stage_ui_panels`, `stage_string_tables`, `stage_graphics_context`, `stage_render_context`, `stage_shutdown`, `request_queue_withdraw`, `span_op_complete`, `payload_release`, `ui_find_panel`, `string_lookup_by_key`, `default_allocator`, `controller_overlay_refresh`, `panel_focus`, `tab_bar_select_tab`, `controller_overlay_clear_tabs`, `controller_overlay_add_tab`, `controller_overlay_add_custom_tab`, `controller_overlay_set_tab_enabled`, `controller_overlay_show_active_tab_bar`, `uiswitcher_set_active_index`, `widget_unfocus`, `widget_is_hovered`, `tab_bar_set_highlight`, `panel_manager_open_panel`, `panel_manager_close_panel`, `ui_consume_message`, `ui_modal_blocked`, `focus_manager_get` |
 | `game.slot` | `suppressed_118`, `suppressed_119`, `suppressed_120`, `suppressed_195`, `excel_read_archive`, `archive_open`, `archive_lookup`, `archive_open_logged`, `write_original`, `casc_file_manager`, `casc_prefetch_summary`, `casc_fetch_keep`, `casc_archive_init`, `casc_residency`, `casc_materialize`, `casc_progress_cb`, `casc_prefetch_cb`, `casc_index_manifest`, `casc_metadata_batch`, `casc_selected_files`, `casc_make_resident_req`, `casc_make_resident_wait`, `casc_resolve_metadata`, `casc_tvfs_parse`, `casc_file_manifest`, `casc_open_tact`, `casc_file_lookup`, `protocol_original`, `frame_passthrough`, `host_param_original`, `host_getter_original`, `inventory_grid`, `draw_name_icon`, `unit_state_1072`, `state_query`, `table_query`, `query_1135`, `release_1135`, `encounter_1070`, `load_panel`, `load_controller_layout`, `build_layout`, `load_string_file`, `dispatch_outbound`, `dispatch_inbound`, `async_cancel_by_id`, `data_request_complete`, `monster_death_original` |
-| `game.var` | `client_session`, `debug_disabled`, `frame_advance_enabled`, `frame_advance_pending_steps` |
-| `game.field` | `level_table`, `level_entry.activation_count`, `client_session_active_game`, `session.protocol_byte`, `launch_params.reset_offline_maps`, `launch_params.enable_respec`, `launch_params.rotw_legacy_graphics`, `launch_params.game_mode`, `launch_params.locale_code`, `render_context.rotw_legacy_graphics`, `mp_panel.show_area_name`, `mp_panel.show_game_version`, `mp_panel.show_game_difficulty`, `mp_panel.show_game_ip_address`, `mp_panel.show_game_type_expansion`, `mp_panel.info_text`, `string.data`, `string.size`, `archive_request.build_info_path`, `archive_request.data_path`, `archive_request.app_id_backed`, `archive_request.static_config`, `async_manager.container`, `async_op.cancel_flag`, `death_event.unit`, `death_event.killer`, `game.id`, `game.difficulty`, `unit.kind`, `unit.class_id`, `unit.id`, `unit.data`, `monster_data.level_id`, `span_op.state`, `span_op.pending_request`, `span_op.owner`, `span_op.completion_interface`, `span_owner.request_queue` |
-| `game.const` | `server_manager.start_listener_slot` (byte offset into the server manager's method table), `max_level_default`, `extended_limits_threshold`, `loader_plugin_magic` (4-byte ASCII tag), `loader_plugin_protocol_version` (1), `loader_plugin_frame_size` (fixed frame size), `protocol_marker` (the loader's protocol byte), `plugin_channel_packet_id` (the plugin channel's packet id), `stored_table_index`, `unit_state_1072`, `item_quality_set`, `item_quality_unique`, `inventory_page_stash`, `inventory_grid_sentinel`, `span_op_state_finished`, `unit_kind_monster` |
+| `game.var` | `client_session`, `debug_disabled`, `frame_advance_enabled`, `frame_advance_pending_steps`, `root_ui` |
+| `game.field` | `level_table`, `level_entry.activation_count`, `client_session_active_game`, `session.protocol_byte`, `launch_params.reset_offline_maps`, `launch_params.enable_respec`, `launch_params.rotw_legacy_graphics`, `launch_params.game_mode`, `launch_params.locale_code`, `render_context.rotw_legacy_graphics`, `mp_panel.show_area_name`, `mp_panel.show_game_version`, `mp_panel.show_game_difficulty`, `mp_panel.show_game_ip_address`, `mp_panel.show_game_type_expansion`, `mp_panel.info_text`, `string.data`, `string.size`, `string.capacity`, `string.inline_buffer`, `archive_request.build_info_path`, `archive_request.data_path`, `archive_request.app_id_backed`, `archive_request.static_config`, `async_manager.container`, `async_op.cancel_flag`, `death_event.unit`, `death_event.killer`, `game.id`, `game.difficulty`, `unit.kind`, `unit.class_id`, `unit.id`, `unit.data`, `monster_data.level_id`, `span_op.state`, `span_op.pending_request`, `span_op.owner`, `span_op.completion_interface`, `span_owner.request_queue`, `widget.visible`, `ui_message.target`, `ui_message.command`, `ui_message.text`, `controller_overlay.refresh_arg`, `controller_overlay.dual_bg_frame`, `controller_overlay.switcher_tabs`, `uiswitcher.panels`, `uiswitcher.panel_count`, `uiswitcher.active_index`, `tab_bar.hovered_tab_index`, `tab_bar.tab_count`, `tab_bar.tab_enabled`, `focus_manager.text_input_active`, `input_event.action`, `input_event.is_repeat` |
+| `game.const` | `server_manager.start_listener_slot` (byte offset into the server manager's method table), `max_level_default`, `extended_limits_threshold`, `loader_plugin_magic` (4-byte ASCII tag), `loader_plugin_protocol_version` (1), `loader_plugin_frame_size` (fixed frame size), `protocol_marker` (the loader's protocol byte), `plugin_channel_packet_id` (the plugin channel's packet id), `stored_table_index`, `unit_state_1072`, `item_quality_set`, `item_quality_unique`, `inventory_page_stash`, `inventory_grid_sentinel`, `span_op_state_finished`, `unit_kind_monster`, `string_inline_capacity`, `allocator_free_slot`, `ui_panel_inventory`, `ctrl_action_accept`, `ctrl_action_cancel`, `ctrl_action_prev_tab`, `ctrl_action_next_tab`, `ctrl_action_toggle_menu` |
+| `svc.panel` | `classify_grid_widget`, `visit_child_layouts`, `visit_controller_routes`, `set_controller_route_active` |
 | `core.fn` | `parse_cheatsettings`, `check_inventory_page`, `encounter_cheat_helper`, `is_loader_plugin_message`, `log`, `dispatch_monster_death`, `task_container_snapshot`, `task_container_remove`, `task_container_close_if_empty`, `task_item_claim_cancel`, `task_item_cancel`, `task_item_finished`, `task_item_release` |
 | `core.mod` | `name` |
 | `core.session` | `game_id` |
@@ -1718,16 +1765,16 @@ the unbound paths.
 
 #### V15-08: Inventory-grid stubs (ordinals 1047, 1051, 1052)
 
-**Setup:** `core.fn.check_inventory_page(owner)` returns true for one synthetic owner object; `game.const.inventory_page_stash` is `12`; synthetic `game.const.inventory_grid_sentinel = 0x80000000`.
-**Call:** each of ordinals 1047, 1051 and 1052 with the page `12` and its owner register (`rsi`, `rbp`, `rdi`) holding that owner.
+**Setup:** `svc.panel.classify_grid_widget(widget, nullptr)` returns `Bound` (`1`) for one synthetic `InventoryGridWidget*` and non-bound (`0`, `2`, `3`) otherwise; `core.fn.check_inventory_page(p1)` returns true for one distinct synthetic local player `Unit*`; `game.const.inventory_page_stash` is `12`; synthetic `game.const.inventory_grid_sentinel = 0x80000000`.
+**Call:** each of ordinals 1047, 1051 and 1052 with `p1` set to the local player `Unit*`, page `12`, and its widget register (`rsi`, `rbp`, `rdi`) holding the bound `InventoryGridWidget*`.
 **Expected:** returns `game.const.inventory_grid_sentinel`; the original is not called.
 
 **Setup:** as above.
-**Call:** each of the three with the page `12`, another owner in the owner register and a flag register whose upper bits are garbage.
+**Call:** each of the three with page `12` and any of: a non-bound widget (`Native`, `NativeWhileBound`, or `Orphan`), another `Unit*` in `p1`, swapped `(p1, widget)` arguments, or either `svc.panel.classify_grid_widget` or `core.fn.check_inventory_page` unbound, including a flag register whose upper bits are garbage.
 **Expected:** the original receives `(p1, 12, low byte of the flag)` and its result is returned.
 
-**Call:** each of the three with any other page and the stash owner in the owner register.
-**Expected:** the helper is not called; the original is.
+**Call:** each of the three with any other page, the local player `Unit*` in `p1`, and the bound widget in the widget register.
+**Expected:** neither `svc.panel.classify_grid_widget` nor `core.fn.check_inventory_page` is called; the original is.
 
 #### V15-08b: Unit-state stub (ordinal 1072)
 

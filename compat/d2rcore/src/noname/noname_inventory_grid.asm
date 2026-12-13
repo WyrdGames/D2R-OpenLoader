@@ -1,4 +1,4 @@
-; Ordinals 1047, 1051 and 1052: the game's call site keeps the inventory owner in rsi, rbp or rdi and never writes r9.
+; Ordinals 1047, 1051 and 1052: rcx holds Unit*, while rsi, rbp or rdi holds InventoryGridWidget* and r9 is unused.
 
 EXTERN ol_cr_noname_inventory_grid_body:PROC
 

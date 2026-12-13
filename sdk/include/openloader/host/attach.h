@@ -312,11 +312,15 @@ typedef struct ol_resolved_page {
 
 typedef struct ol_item_tooltip_contribution {
     uint32_t structSize;
-    uint32_t placement;
+    uint32_t placement; /* ItemTooltipPosition: 0=Top, 1=Bottom, 2=AboveAnchor, 3=BelowAnchor */
     int32_t priority;
     uint32_t reserved;
     const char* text;
     const char* anchor;
+    uint32_t region;   /* ItemTooltipRegion: 0=Description, 1=Attributes, 2=ActionFooter */
+    uint32_t anchorId; /* ItemTooltipAnchor: 0..10 */
+    uint32_t fallback; /* ItemTooltipFallback: 0=Omit, 1=RegionTop, 2=RegionBottom */
+    int32_t slot;
 } ol_item_tooltip_contribution;
 
 typedef void (OL_CALL *ol_item_tooltip_contribution_visitor_fn)(
@@ -440,6 +444,33 @@ typedef void (OL_CALL *ol_keybind_panel_event_cb)(
     uint32_t eventKind,
     uint32_t arg) OL_NOEXCEPT_TYPE;
 
+typedef struct ol_panel_controller_route {
+    uint32_t structSize;
+    uint32_t placement; /* 1 = AfterPlayerInventory */
+    uint32_t flags;     /* 1 = PairWithPlayerInventory */
+    uint32_t reserved;
+    const char* panelName;
+    const char* labelKey;
+    uint8_t dirty;
+    uint8_t applied;
+    uint8_t active; /* 1 = Published/Active, 0 = Staged */
+    uint8_t reserved2[5];
+} ol_panel_controller_route;
+
+typedef void (OL_CALL *ol_panel_controller_route_visitor_fn)(
+    const ol_panel_controller_route* route,
+    void* userData);
+
+typedef uint8_t (OL_CALL *ol_panel_visit_controller_routes_cb)(
+    void* userData,
+    uint8_t clearDirty,
+    ol_panel_controller_route_visitor_fn visitor,
+    void* visitorUserData) OL_NOEXCEPT_TYPE;
+
+typedef uint8_t (OL_CALL *ol_panel_set_controller_route_active_cb)(
+    void* userData,
+    uint8_t active) OL_NOEXCEPT_TYPE;
+
 /* The host sets structSize to the size of its buffer (>= V1 size) before the
  * call. On OL_OK the core zero-fills and fills the fields it knows that fit,
  * and sets structSize to the number of bytes it wrote; on any error every
@@ -490,6 +521,8 @@ typedef struct ol_core_callbacks {
     ol_keybind_key_text_cb onKeybindKeyText;
     ol_keybind_is_bound_cb onKeybindIsBound;
     ol_keybind_panel_event_cb onKeybindPanelEvent;
+    ol_panel_visit_controller_routes_cb onPanelVisitControllerRoutes;
+    ol_panel_set_controller_route_active_cb onPanelSetControllerRouteActive;
 } ol_core_callbacks;
 
 /* ---- v1 sizes and the growth rule ---------------------------------------- */
@@ -502,6 +535,8 @@ typedef struct ol_core_callbacks {
     ((uint32_t)(offsetof(ol_core_callbacks, onShutdown) + sizeof(ol_shutdown_cb)))
 #define OL_ITEM_GRID_EVENT_V1_SIZE \
     ((uint32_t)(offsetof(ol_item_grid_event, cellY) + sizeof(int32_t)))
+#define OL_ITEM_TOOLTIP_CONTRIBUTION_V1_SIZE \
+    ((uint32_t)(offsetof(ol_item_tooltip_contribution, anchor) + sizeof(const char*)))
 
 /* True when `field` of the struct at `ptr` (of type `type`) lies inside the
  * struct's structSize, i.e. the writer knew about it. */
@@ -513,6 +548,7 @@ OL_STATIC_ASSERT(OL_HOST_ATTACH_INFO_V1_SIZE == 64u, "ol_host_attach_info v1 lay
 OL_STATIC_ASSERT(OL_HOST_SERVICES_V1_SIZE == 40u, "ol_host_services v1 layout changed");
 OL_STATIC_ASSERT(OL_CORE_CALLBACKS_V1_SIZE == 48u, "ol_core_callbacks v1 layout changed");
 OL_STATIC_ASSERT(OL_ITEM_GRID_EVENT_V1_SIZE == 52u, "ol_item_grid_event v1 layout changed");
+OL_STATIC_ASSERT(OL_ITEM_TOOLTIP_CONTRIBUTION_V1_SIZE == 32u, "ol_item_tooltip_contribution v1 layout changed");
 #endif
 
 /* ---- Exports of OpenLoaderCore.dll --------------------------------------- */

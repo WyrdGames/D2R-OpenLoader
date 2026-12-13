@@ -1,5 +1,6 @@
 #include "units_inventory_game.h"
 
+#include <openloader/core/core.h>
 #include <openloader/core/game_symbols.h>
 #include <openloader_internal/thread_queue.h>
 
@@ -9,6 +10,7 @@
 #include <chrono>
 #include <climits>
 #include <condition_variable>
+#include <cstdio>
 #include <cstring>
 #include <memory>
 #include <mutex>
@@ -134,6 +136,8 @@ using FindClientUnitFn = void* (*)(uint32_t id, int32_t type);
 using LocalIndexFn     = uint32_t (*)();
 using PlayerByIndexFn  = void* (*)(uint32_t index);
 using HasStateFn       = int32_t (*)(void* unit, int32_t state);
+using UnitInventoryFn  = void* (*)(void* unit, const char* file, int line);
+using InventoryItemFn  = void* (*)(void* inventory);
 
 // Port of GameUnits: finds units and reads the identity fields handles are built from.
 class SymbolUnits final : public gamedata::GameUnits {
@@ -145,13 +149,22 @@ public:
 		  localIndex_(r.Fn<LocalIndexFn>("game.fn.client_local_player_index")),
 		  playerByIndex_(r.Fn<PlayerByIndexFn>("game.fn.client_player_by_index")),
 		  hasState_(r.Fn<HasStateFn>("game.fn.unit_has_state")),
+		  unitInventory_(r.Fn<UnitInventoryFn>("game.fn.unit_get_inventory")),
+		  cursorItem_(r.Fn<InventoryItemFn>("game.fn.inventory_get_cursor_item")),
+		  firstStashTab_(r.Fn<InventoryItemFn>("game.fn.shared_stash_first_tab")),
 		  kind_(r.Field("game.field.unit.kind")),
 		  id_(r.Field("game.field.unit.id")),
 		  data_(r.Field("game.field.unit.data")),
 		  seed0_(r.Field("game.field.item_data.seed")),
 		  seed1_(r.Field("game.field.item_data.seed_secondary")),
 		  ownerInventory_(r.Field("game.field.item_data.owner_inventory")),
+		  itemDataNext_(r.Field("game.field.item_data.next_item")),
+		  inventoryTag_(r.Field("game.field.Inventory.tag")),
+		  inventoryFirstItem_(r.Field("game.field.inventory.first_item")),
 		  inventoryOwner_(r.Field("game.field.inventory.owner")),
+		  tabUnitId_(r.Field("game.field.stash_tab.unit_id")),
+		  tabNext_(r.Field("game.field.stash_tab.next")),
+		  inventoryTagValue_(r.Const("game.const.InventoryTag")),
 		  kindPlayer_(static_cast<int32_t>(r.Const("game.const.unit_kind_player"))),
 		  kindItem_(static_cast<int32_t>(r.Const("game.const.unit_kind_item"))),
 		  stateSharedStash_(static_cast<int32_t>(r.Const("game.const.state_shared_stash"))) {}
@@ -166,37 +179,245 @@ public:
 	}
 
 	void* FindPlayer(uint32_t unitId) noexcept override {
-		void* unit = Find(kindPlayer_, unitId);
-		return IsKind(unit, kindPlayer_) && Read<uint32_t>(unit, id_) == unitId ? unit : nullptr;
+		void*    unit = Find(kindPlayer_, unitId);
+		uint32_t id   = 0;
+		return IsKind(unit, kindPlayer_) && TryRead(unit, id_, id) && id == unitId ? unit : nullptr;
 	}
 
 	void* FindItem(const ItemIdentity& identity) noexcept override {
-		void*        unit = Find(kindItem_, identity.unitId);
-		ItemIdentity found;
-		if (!ReadIdentity(unit, found, false)) {
+		const gamedata::GameRuntime* runtime = game_.runtime;
+		if (runtime == nullptr) {
+			LogFindItemMiss(identity, false);
 			return nullptr;
 		}
-		return found.unitId == identity.unitId && found.seed0 == identity.seed0 && found.seed1 == identity.seed1 ? unit : nullptr;
+		void* scheduled = runtime->ScheduledGame();
+		void* unit      = scheduled != nullptr
+		                      ? (findServer_ != nullptr ? Call(findServer_, nullptr, scheduled, kindItem_, identity.unitId) : nullptr)
+		                      : (runtime->OnUiThread() && findClient_ != nullptr ? Call(findClient_, nullptr, identity.unitId, kindItem_)
+		                                                                         : nullptr);
+		if (MatchesItem(unit, identity)) {
+			return unit;
+		}
+		bool fallbackChecked = false;
+		if (scheduled != nullptr && unit != nullptr) {
+			// Single-player UI handles carry client seeds while server_find_unit returns the server item; bridge via a live client match.
+			ItemIdentity serverId {};
+			if (ReadIdentity(unit, serverId, true) && serverId.unitId == identity.unitId &&
+			    OwnersCompatible(serverId.ownerUnitId, identity.ownerUnitId) && runtime->OnUiThread()) {
+				fallbackChecked = true;
+				if (FindClientItem(identity) != nullptr) {
+					return unit;
+				}
+			}
+		} else if (runtime->OnUiThread()) {
+			fallbackChecked = true;
+			if (void* clientUnit = scheduled != nullptr ? FindClientItem(identity) : FindInLocalInventories(identity);
+			    clientUnit != nullptr) {
+				return clientUnit;
+			}
+		}
+		LogFindItemMiss(identity, fallbackChecked);
+		return nullptr;
 	}
 
-	uint32_t PlayerUnitId(void* player) noexcept override { return player != nullptr ? Read<uint32_t>(player, id_) : 0; }
+	uint32_t PlayerUnitId(void* player) noexcept override {
+		uint32_t id = 0;
+		return player != nullptr && TryRead(player, id_, id) ? id : 0;
+	}
 
 	bool ReadItemIdentity(void* item, ItemIdentity& identity) noexcept override { return ReadIdentity(item, identity, true); }
 
 private:
+	static constexpr size_t MaxFallbackItems = 512;
+	static constexpr size_t MaxFallbackTabs  = 64;
+	static constexpr auto   MissLogCooldown  = std::chrono::seconds(5);
+
+	static bool OwnersCompatible(uint32_t serverOwnerUnitId, uint32_t identityOwnerUnitId) noexcept {
+		return serverOwnerUnitId == 0 || identityOwnerUnitId == 0 || serverOwnerUnitId == identityOwnerUnitId;
+	}
+
 	void* Find(int32_t type, uint32_t id) noexcept {
 		const gamedata::GameRuntime* runtime = game_.runtime;
 		if (runtime == nullptr) {
 			return nullptr;
 		}
 		if (void* scheduled = runtime->ScheduledGame(); scheduled != nullptr) {
-			return Call(findServer_, nullptr, scheduled, type, id);
+			return findServer_ != nullptr ? Call(findServer_, nullptr, scheduled, type, id) : nullptr;
 		}
-		return runtime->OnUiThread() ? Call(findClient_, nullptr, id, type) : nullptr;
+		return runtime->OnUiThread() && findClient_ != nullptr ? Call(findClient_, nullptr, id, type) : nullptr;
+	}
+
+	void* FindClientPlayer(uint32_t unitId) noexcept {
+		const gamedata::GameRuntime* runtime = game_.runtime;
+		if (runtime == nullptr || !runtime->OnUiThread() || findClient_ == nullptr) {
+			return nullptr;
+		}
+		void*    unit = Call(findClient_, nullptr, unitId, kindPlayer_);
+		uint32_t id   = 0;
+		return IsKind(unit, kindPlayer_) && TryRead(unit, id_, id) && id == unitId ? unit : nullptr;
+	}
+
+	void* FindClientItem(const ItemIdentity& identity) noexcept {
+		const gamedata::GameRuntime* runtime = game_.runtime;
+		if (runtime == nullptr || !runtime->OnUiThread()) {
+			return nullptr;
+		}
+		if (findClient_ != nullptr) {
+			if (void* candidate = Call(findClient_, nullptr, identity.unitId, kindItem_); MatchesItem(candidate, identity)) {
+				return candidate;
+			}
+		}
+		return FindInLocalInventories(identity);
 	}
 
 	bool IsKind(const void* unit, int32_t kind) const noexcept {
-		return unit != nullptr && Read<int32_t>(unit, kind_) == kind;
+		int32_t actual = -1;
+		return unit != nullptr && TryRead(unit, kind_, actual) && actual == kind;
+	}
+
+	bool MatchesItem(void* candidate, const ItemIdentity& identity) noexcept {
+		ItemIdentity found;
+		return ReadIdentity(candidate, found, false) && found.unitId == identity.unitId && found.seed0 == identity.seed0 &&
+		       found.seed1 == identity.seed1;
+	}
+
+	void* ValidInventory(void* unit) const noexcept {
+		if (unit == nullptr) {
+			return nullptr;
+		}
+		void*    inventory = Call(unitInventory_, nullptr, unit, __FILE__, __LINE__);
+		uint32_t tag       = 0;
+		return inventory != nullptr && TryRead(inventory, inventoryTag_, tag) && tag == inventoryTagValue_ ? inventory : nullptr;
+	}
+
+	void* NextItem(const void* item) const noexcept {
+		const void* data = nullptr;
+		if (!TryRead(item, data_, data) || data == nullptr) {
+			return nullptr;
+		}
+		void* next = nullptr;
+		return TryRead(data, itemDataNext_, next) ? next : nullptr;
+	}
+
+	void* FindInInventory(void* inventory, const ItemIdentity& identity) noexcept {
+		if (inventory == nullptr) {
+			return nullptr;
+		}
+		if (void* cursor = Call(cursorItem_, nullptr, inventory); MatchesItem(cursor, identity)) {
+			return cursor;
+		}
+		void* first = nullptr;
+		if (!TryRead(inventory, inventoryFirstItem_, first) || first == nullptr) {
+			return nullptr;
+		}
+		void* slow = first;
+		void* item = first;
+		for (size_t steps = 0; item != nullptr && steps < MaxFallbackItems; ++steps) {
+			if (!IsKind(item, kindItem_)) {
+				break;
+			}
+			if (MatchesItem(item, identity)) {
+				return item;
+			}
+			void* next = NextItem(item);
+			if (next == nullptr || next == item) {
+				break;
+			}
+			item = next;
+			if ((steps & 1u) != 0) {
+				slow = NextItem(slow);
+			}
+			if (item == slow) {
+				break;
+			}
+		}
+		return nullptr;
+	}
+
+	void* FindInLocalInventories(const ItemIdentity& identity) noexcept {
+		void* player = LocalPlayer();
+		if (player == nullptr) {
+			return nullptr;
+		}
+		void* playerInv = ValidInventory(player);
+		if (playerInv == nullptr) {
+			return nullptr;
+		}
+		if (void* found = FindInInventory(playerInv, identity); found != nullptr) {
+			return found;
+		}
+		const void* seenTabs[MaxFallbackTabs] {};
+		size_t      tabCount = 0;
+		for (void* node = Call(firstStashTab_, nullptr, playerInv); node != nullptr && tabCount < MaxFallbackTabs;) {
+			bool seen = false;
+			for (size_t i = 0; i < tabCount; ++i) {
+				if (seenTabs[i] == node) {
+					seen = true;
+					break;
+				}
+			}
+			if (seen) {
+				break;
+			}
+			seenTabs[tabCount++] = node;
+			uint32_t tabUnitId   = 0;
+			if (!TryRead(node, tabUnitId_, tabUnitId)) {
+				break;
+			}
+			if (void* tabUnit = FindClientPlayer(tabUnitId); tabUnit != nullptr && Call(hasState_, 0, tabUnit, stateSharedStash_) != 0) {
+				if (void* found = FindInInventory(ValidInventory(tabUnit), identity); found != nullptr) {
+					return found;
+				}
+			}
+			void* nextNode = nullptr;
+			if (!TryRead(node, tabNext_, nextNode)) {
+				break;
+			}
+			node = nextNode;
+		}
+		return nullptr;
+	}
+
+	void LogFindItemMiss(const ItemIdentity& identity, bool fallbackChecked) const noexcept {
+		Core* core = Core::Active();
+		if (core == nullptr) {
+			return;
+		}
+		uint32_t suppressed = 0;
+		try {
+			std::lock_guard lock(missLogMutex_);
+			const auto      now  = std::chrono::steady_clock::now();
+			const bool      same = hasLastMiss_ && lastMissFallback_ == fallbackChecked &&
+			                       lastMissIdentity_.unitId == identity.unitId &&
+			                       lastMissIdentity_.seed0 == identity.seed0 &&
+			                       lastMissIdentity_.seed1 == identity.seed1 &&
+			                       lastMissIdentity_.ownerUnitId == identity.ownerUnitId;
+			if (same && (now - lastMissTime_) < MissLogCooldown) {
+				++suppressedMisses_;
+				return;
+			}
+			suppressed        = same ? suppressedMisses_ : 0;
+			hasLastMiss_      = true;
+			lastMissIdentity_ = identity;
+			lastMissFallback_ = fallbackChecked;
+			lastMissTime_     = now;
+			suppressedMisses_ = 0;
+		} catch (...) {
+			return;
+		}
+		char message[224];
+		if (suppressed > 0) {
+			std::snprintf(message, sizeof(message),
+			              "SymbolUnits::FindItem miss (unitId=%u, seed0=0x%08x, seed1=0x%08x, ownerUnitId=%u, fallback=%s, suppressed=%u).",
+			              identity.unitId, identity.seed0, identity.seed1, identity.ownerUnitId,
+			              fallbackChecked ? "checked" : "skipped", suppressed);
+		} else {
+			std::snprintf(message, sizeof(message),
+			              "SymbolUnits::FindItem miss (unitId=%u, seed0=0x%08x, seed1=0x%08x, ownerUnitId=%u, fallback=%s).",
+			              identity.unitId, identity.seed0, identity.seed1, identity.ownerUnitId,
+			              fallbackChecked ? "checked" : "skipped");
+		}
+		core->Log().Write(LogLevel::Warn, message);
 	}
 
 	// The owner is the player holding the item, except a shared-stash tab body, which does not count as one.
@@ -204,21 +425,30 @@ private:
 		if (!IsKind(item, kindItem_)) {
 			return false;
 		}
-		const void* data = Read<void*>(item, data_);
-		if (data == nullptr) {
+		const void* data = nullptr;
+		if (!TryRead(item, data_, data) || data == nullptr) {
+			return false;
+		}
+		uint32_t unitId = 0;
+		uint32_t seed0  = 0;
+		uint32_t seed1  = 0;
+		if (!TryRead(item, id_, unitId) || !TryRead(data, seed0_, seed0) || !TryRead(data, seed1_, seed1)) {
 			return false;
 		}
 		identity        = {};
-		identity.unitId = Read<uint32_t>(item, id_);
-		identity.seed0  = Read<uint32_t>(data, seed0_);
-		identity.seed1  = Read<uint32_t>(data, seed1_);
+		identity.unitId = unitId;
+		identity.seed0  = seed0;
+		identity.seed1  = seed1;
 		if (!withOwner) {
 			return true;
 		}
-		const void* inventory = Read<void*>(data, ownerInventory_);
-		void*       owner     = inventory != nullptr ? Read<void*>(inventory, inventoryOwner_) : nullptr;
-		if (IsKind(owner, kindPlayer_) && Call(hasState_, 1, owner, stateSharedStash_) == 0) {
-			identity.ownerUnitId = PlayerUnitId(owner);
+		const void* inventory = nullptr;
+		if (TryRead(data, ownerInventory_, inventory) && inventory != nullptr) {
+			void* owner = nullptr;
+			if (TryRead(inventory, inventoryOwner_, owner) && IsKind(owner, kindPlayer_) &&
+			    Call(hasState_, 1, owner, stateSharedStash_) == 0) {
+				identity.ownerUnitId = PlayerUnitId(owner);
+			}
 		}
 		return true;
 	}
@@ -229,12 +459,21 @@ private:
 	LocalIndexFn              localIndex_;
 	PlayerByIndexFn           playerByIndex_;
 	HasStateFn                hasState_;
-	size_t                    kind_, id_, data_, seed0_, seed1_, ownerInventory_, inventoryOwner_;
-	int32_t                   kindPlayer_, kindItem_, stateSharedStash_;
+	UnitInventoryFn           unitInventory_;
+	InventoryItemFn           cursorItem_;
+	InventoryItemFn           firstStashTab_;
+	size_t                    kind_, id_, data_, seed0_, seed1_, ownerInventory_, itemDataNext_;
+	size_t                    inventoryTag_, inventoryFirstItem_, inventoryOwner_, tabUnitId_, tabNext_;
+	uint32_t                  inventoryTagValue_;
+	int32_t                                       kindPlayer_, kindItem_, stateSharedStash_;
+	mutable std::mutex                            missLogMutex_;
+	mutable ItemIdentity                          lastMissIdentity_ {};
+	mutable bool                                  lastMissFallback_ = false;
+	mutable bool                                  hasLastMiss_      = false;
+	mutable std::chrono::steady_clock::time_point lastMissTime_ {};
+	mutable uint32_t                              suppressedMisses_ = 0;
 };
 
-using UnitInventoryFn     = void* (*)(void* unit, const char* file, int line);
-using InventoryItemFn     = void* (*)(void* inventory);
 using EquippedItemFn      = void* (*)(void* inventory, int32_t bodyLocation);
 using ItemLocationFn      = void (*)(int32_t* location, void* item);
 using DataTablesFn        = uint8_t* (*)(uint32_t set);

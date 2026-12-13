@@ -66,12 +66,38 @@ static_assert(offsetof(ol_core_callbacks, onKeybindActionName) == 320);
 static_assert(offsetof(ol_core_callbacks, onKeybindKeyText) == 328);
 static_assert(offsetof(ol_core_callbacks, onKeybindIsBound) == 336);
 static_assert(offsetof(ol_core_callbacks, onKeybindPanelEvent) == 344);
-static_assert(sizeof(ol_core_callbacks) == 352);
+static_assert(offsetof(ol_core_callbacks, onPanelVisitControllerRoutes) == 352);
+static_assert(offsetof(ol_core_callbacks, onPanelSetControllerRouteActive) == 360);
+static_assert(sizeof(ol_core_callbacks) == 368);
 
 static_assert(sizeof(ol_page_use) == 24);
 static_assert(sizeof(ol_grid_claim) == 32);
 static_assert(sizeof(ol_resolved_page) == 16);
-static_assert(sizeof(ol_item_tooltip_contribution) == 32);
+
+static_assert(offsetof(ol_item_tooltip_contribution, structSize) == 0);
+static_assert(offsetof(ol_item_tooltip_contribution, placement) == 4);
+static_assert(offsetof(ol_item_tooltip_contribution, priority) == 8);
+static_assert(offsetof(ol_item_tooltip_contribution, reserved) == 12);
+static_assert(offsetof(ol_item_tooltip_contribution, text) == 16);
+static_assert(offsetof(ol_item_tooltip_contribution, anchor) == 24);
+static_assert(OL_ITEM_TOOLTIP_CONTRIBUTION_V1_SIZE == 32);
+static_assert(offsetof(ol_item_tooltip_contribution, region) == 32);
+static_assert(offsetof(ol_item_tooltip_contribution, anchorId) == 36);
+static_assert(offsetof(ol_item_tooltip_contribution, fallback) == 40);
+static_assert(offsetof(ol_item_tooltip_contribution, slot) == 44);
+static_assert(sizeof(ol_item_tooltip_contribution) == 48);
+
+static_assert(offsetof(ol_panel_controller_route, structSize) == 0);
+static_assert(offsetof(ol_panel_controller_route, placement) == 4);
+static_assert(offsetof(ol_panel_controller_route, flags) == 8);
+static_assert(offsetof(ol_panel_controller_route, reserved) == 12);
+static_assert(offsetof(ol_panel_controller_route, panelName) == 16);
+static_assert(offsetof(ol_panel_controller_route, labelKey) == 24);
+static_assert(offsetof(ol_panel_controller_route, dirty) == 32);
+static_assert(offsetof(ol_panel_controller_route, applied) == 33);
+static_assert(offsetof(ol_panel_controller_route, active) == 34);
+static_assert(offsetof(ol_panel_controller_route, reserved2) == 35);
+static_assert(sizeof(ol_panel_controller_route) == 40);
 
 static_assert(offsetof(ol_item_grid_event, structSize) == 0);
 static_assert(offsetof(ol_item_grid_event, flags) == 4);
@@ -131,6 +157,8 @@ static_assert(std::is_nothrow_invocable_r_v<const char*, ol_keybind_action_name_
 static_assert(std::is_nothrow_invocable_r_v<const char*, ol_keybind_key_text_cb, void*, int32_t, int32_t>);
 static_assert(std::is_nothrow_invocable_r_v<uint8_t, ol_keybind_is_bound_cb, void*, int32_t, int32_t>);
 static_assert(std::is_nothrow_invocable_r_v<void, ol_keybind_panel_event_cb, void*, uint32_t, uint32_t>);
+static_assert(std::is_nothrow_invocable_r_v<uint8_t, ol_panel_visit_controller_routes_cb, void*, uint8_t, ol_panel_controller_route_visitor_fn, void*>);
+static_assert(std::is_nothrow_invocable_r_v<uint8_t, ol_panel_set_controller_route_active_cb, void*, uint8_t>);
 
 int32_t resolveNothing(const char*, uint32_t, uint64_t*, void*) { return OL_SYM_NOT_FOUND; }
 
@@ -175,6 +203,8 @@ ol_core_callbacks everyCallback() {
     core.onKeybindKeyText = [](void*, int32_t, int32_t) noexcept -> const char* { return nullptr; };
     core.onKeybindIsBound = [](void*, int32_t, int32_t) noexcept -> uint8_t { return 0u; };
     core.onKeybindPanelEvent = [](void*, uint32_t, uint32_t) noexcept {};
+    core.onPanelVisitControllerRoutes = [](void*, uint8_t, ol_panel_controller_route_visitor_fn, void*) noexcept -> uint8_t { return 0u; };
+    core.onPanelSetControllerRouteActive = [](void*, uint8_t) noexcept -> uint8_t { return 0u; };
     return core;
 }
 
@@ -202,6 +232,30 @@ void test_older_host_keeps_its_tail() {
     for (size_t i = OL_CORE_CALLBACKS_V1_SIZE; i < sizeof(out); ++i) {
         CHECK(bytes[i] == 0xAB);
     }
+
+    std::memset(&out, 0xCD, sizeof(out));
+    out.structSize = static_cast<uint32_t>(offsetof(ol_core_callbacks, onPanelVisitControllerRoutes));
+    writeCallbacks(out, everyCallback());
+    CHECK(out.structSize == offsetof(ol_core_callbacks, onPanelVisitControllerRoutes));
+    CHECK(OL_STRUCT_HAS_FIELD(&out, ol_core_callbacks, onKeybindPanelEvent));
+    CHECK(!OL_STRUCT_HAS_FIELD(&out, ol_core_callbacks, onPanelVisitControllerRoutes));
+    CHECK(!OL_STRUCT_HAS_FIELD(&out, ol_core_callbacks, onPanelSetControllerRouteActive));
+    std::memcpy(bytes, &out, sizeof(out));
+    for (size_t i = offsetof(ol_core_callbacks, onPanelVisitControllerRoutes); i < sizeof(out); ++i) {
+        CHECK(bytes[i] == 0xCD);
+    }
+
+    ol_item_tooltip_contribution v1Tooltip{};
+    v1Tooltip.structSize = OL_ITEM_TOOLTIP_CONTRIBUTION_V1_SIZE;
+    CHECK(OL_STRUCT_HAS_FIELD(&v1Tooltip, ol_item_tooltip_contribution, anchor));
+    CHECK(!OL_STRUCT_HAS_FIELD(&v1Tooltip, ol_item_tooltip_contribution, region));
+    CHECK(!OL_STRUCT_HAS_FIELD(&v1Tooltip, ol_item_tooltip_contribution, slot));
+    ol_item_tooltip_contribution v2Tooltip{};
+    v2Tooltip.structSize = sizeof(v2Tooltip);
+    CHECK(OL_STRUCT_HAS_FIELD(&v2Tooltip, ol_item_tooltip_contribution, region));
+    CHECK(OL_STRUCT_HAS_FIELD(&v2Tooltip, ol_item_tooltip_contribution, anchorId));
+    CHECK(OL_STRUCT_HAS_FIELD(&v2Tooltip, ol_item_tooltip_contribution, fallback));
+    CHECK(OL_STRUCT_HAS_FIELD(&v2Tooltip, ol_item_tooltip_contribution, slot));
 }
 
 void test_newer_host_gets_every_event() {
@@ -216,6 +270,8 @@ void test_newer_host_gets_every_event() {
     CHECK(OL_STRUCT_HAS_FIELD(&out, ol_core_callbacks, onSharedEventRunItemTooltipListeners));
     CHECK(OL_STRUCT_HAS_FIELD(&out, ol_core_callbacks, onPanelVisitChildLayouts));
     CHECK(OL_STRUCT_HAS_FIELD(&out, ol_core_callbacks, onKeybindPanelEvent));
+    CHECK(OL_STRUCT_HAS_FIELD(&out, ol_core_callbacks, onPanelVisitControllerRoutes));
+    CHECK(OL_STRUCT_HAS_FIELD(&out, ol_core_callbacks, onPanelSetControllerRouteActive));
     CHECK(out.onOverlayFrame == core.onOverlayFrame && out.onKeyEvent == core.onKeyEvent);
     CHECK(out.onUiMessage == core.onUiMessage && out.onItemGridEvent == core.onItemGridEvent);
     CHECK(out.onPluginPacket == core.onPluginPacket);
@@ -236,6 +292,7 @@ void test_newer_host_gets_every_event() {
     CHECK(out.onKeybindAssign == core.onKeybindAssign && out.onKeybindClear == core.onKeybindClear);
     CHECK(out.onKeybindActionName == core.onKeybindActionName && out.onKeybindKeyText == core.onKeybindKeyText);
     CHECK(out.onKeybindIsBound == core.onKeybindIsBound && out.onKeybindPanelEvent == core.onKeybindPanelEvent);
+    CHECK(out.onPanelVisitControllerRoutes == core.onPanelVisitControllerRoutes && out.onPanelSetControllerRouteActive == core.onPanelSetControllerRouteActive);
     clearCallbacks(&out);
     CHECK(out.onOverlayFrame == nullptr && out.onKeyEvent == nullptr && out.onUiMessage == nullptr);
     CHECK(out.onItemGridEvent == nullptr && out.onPluginPacket == nullptr);
@@ -256,6 +313,7 @@ void test_newer_host_gets_every_event() {
     CHECK(out.onKeybindAssign == nullptr && out.onKeybindClear == nullptr);
     CHECK(out.onKeybindActionName == nullptr && out.onKeybindKeyText == nullptr);
     CHECK(out.onKeybindIsBound == nullptr && out.onKeybindPanelEvent == nullptr);
+    CHECK(out.onPanelVisitControllerRoutes == nullptr && out.onPanelSetControllerRouteActive == nullptr);
 }
 
 struct Case {

@@ -27,6 +27,7 @@ using namespace ol::cr::items;
 
 extern "C" void ol_cr_register_items(ol_cr_export_table_t* exports,
                                      const ol_cr_bindings_t* bindings);
+extern "C" void ol_cr_items_tick_controller_legend(void);
 
 /* ================================================================
  * Fakegame constants
@@ -95,6 +96,7 @@ enum : intptr_t {
     C_CMD_CHRON_OPCODE  = 42,
     C_EQUIP_ENFORCE     = 0x100,
     C_ISC_ROW_SIZE      = 8,
+    C_SL_CHARGE_HOLDER  = 0x40,
 };
 
 /* ================================================================
@@ -250,7 +252,7 @@ struct TS {
     uint8_t orig_commit = 0xEE;
 
     /* configurable returns */
-    const char* localize_map[16][2] = {};
+    const char* localize_map[32][2] = {};
     int localize_count = 0;
     const char* missing_text = nullptr;
 
@@ -360,6 +362,9 @@ struct TS {
     void*   controller_ret = nullptr;
     int32_t button_glyph_ret = 0;
     bool    legend_added = false;
+    int     legend_remove_calls = 0;
+    void*   legend_remove_legend = nullptr;
+    int32_t legend_remove_glyph = 0;
     bool    string_assigned = false;
     bool    assign_saw_empty_inline_string = false;
     FLegend legend_entry = {};
@@ -396,10 +401,35 @@ struct TS {
     int32_t item_suffixes[3] = {0, 0, 0};
     int32_t item_auto_affix = 0;
     struct RolledStatOverride { int32_t stat_id; int32_t param; int32_t value; };
-    RolledStatOverride rolled_stats[8] = {};
+    RolledStatOverride rolled_stats[16] = {};
     int rolled_stat_count = 0;
-    struct FakeFormatEntry { uint32_t stat_id; int32_t param; int32_t scale_mult; const char* fmt; };
-    FakeFormatEntry format_entries[8] = {};
+    int base_stat_calls = 0;
+    RolledStatOverride wide_rolled_stats[16] = {};
+    int wide_rolled_stat_count = 0;
+    int wide_stat_calls = 0;
+    struct MagicListEntry {
+        void*   unit;
+        void*   list_ptr;
+        int32_t stat_id;
+        int32_t param;
+        int32_t value;
+    };
+    MagicListEntry magic_stats[16] = {};
+    int magic_stat_count = 0;
+    int magic_list_calls = 0;
+    uint32_t last_find_mod_flag = 0;
+    uint8_t last_list_stat_dc = 0;
+    void* socket_items[16] = {};
+    int socket_item_count = 0;
+    void* socket_cycle_target = nullptr;
+    struct FakeFormatEntry {
+        uint32_t    stat_id;
+        int32_t     param;
+        int32_t     scale_mult;
+        const char* fmt;
+        const char* dgrp_fmt = nullptr;
+    };
+    FakeFormatEntry format_entries[16] = {};
     int format_entry_count = 0;
 
     ItemSettings settings = {false, false, true, true};
@@ -430,6 +460,7 @@ static int32_t fake_unit_get_mode(const void* u) {
     return static_cast<const FUnit*>(u)->mode;
 }
 static int32_t fake_base_stat(void*, intptr_t stat_id, int32_t param) {
+    ++ts.base_stat_calls;
     for (int i = 0; i < ts.rolled_stat_count; ++i) {
         if (ts.rolled_stats[i].stat_id == static_cast<int32_t>(stat_id) &&
             ts.rolled_stats[i].param == param) {
@@ -446,7 +477,7 @@ static int32_t fake_item_get_suffix(void*, int32_t slot) {
     return (slot >= 0 && slot < 3) ? ts.item_suffixes[slot] : 0;
 }
 static int32_t fake_item_get_auto_affix(void*) { return ts.item_auto_affix; }
-static FIscRow g_fake_isc_rows[8] = {};
+static FIscRow g_fake_isc_rows[16] = {};
 static void* fake_isc_row(uint8_t, uint32_t stat_id) {
     for (int i = 0; i < ts.format_entry_count; ++i) {
         if (ts.format_entries[i].stat_id == stat_id) {
@@ -465,13 +496,15 @@ static int32_t fake_scale_stat(void*, uint32_t stat_id, int32_t raw_val, void*, 
     return raw_val;
 }
 static uint8_t fake_format_stat_line(void*, void* row, int32_t scaled_val, uint32_t param,
-                                     uint8_t, char* out_buf, int32_t) {
+                                     uint8_t use_dgrp, char* out_buf, int32_t) {
     if (!row || !out_buf) return 0;
     const uint32_t stat_id = static_cast<const FIscRow*>(row)->stat_id;
     for (int i = 0; i < ts.format_entry_count; ++i) {
         const auto& e = ts.format_entries[i];
-        if (e.stat_id == stat_id && static_cast<uint32_t>(e.param) == param && e.fmt) {
-            std::snprintf(out_buf, 256, e.fmt, scaled_val);
+        if (e.stat_id == stat_id && static_cast<uint32_t>(e.param) == param) {
+            const char* fmt = use_dgrp ? e.dgrp_fmt : e.fmt;
+            if (!fmt) return 0;
+            std::snprintf(out_buf, 256, fmt, scaled_val);
             return 1;
         }
     }
@@ -486,6 +519,39 @@ static int32_t fake_check_req(void*, void*, void*, void*,
 }
 static bool fake_has_state(void*, intptr_t) { return ts.has_state_ret; }
 static void* fake_get_inventory(void*) { return ts.inventory_ret; }
+static void* fake_find_modifier_list(void* unit, int32_t state_id, uint32_t flag) {
+    ts.last_find_mod_flag = flag;
+    if (state_id != 0 || flag != C_SL_CHARGE_HOLDER) return nullptr;
+    for (int i = 0; i < ts.magic_stat_count; ++i) {
+        if (ts.magic_stats[i].unit == unit) return ts.magic_stats[i].list_ptr;
+    }
+    return nullptr;
+}
+static int32_t fake_wide_read_list_stat(uint8_t dc, void* list, uint32_t stat_id, uint32_t layer) {
+    ++ts.magic_list_calls;
+    ts.last_list_stat_dc = dc;
+    for (int i = 0; i < ts.magic_stat_count; ++i) {
+        if (ts.magic_stats[i].list_ptr == list &&
+            ts.magic_stats[i].stat_id == static_cast<int32_t>(stat_id) &&
+            ts.magic_stats[i].param == static_cast<int32_t>(layer)) {
+            return ts.magic_stats[i].value;
+        }
+    }
+    return 0;
+}
+static void* fake_inv_first_item(void* inv) {
+    if (!inv || ts.socket_item_count <= 0) return nullptr;
+    return ts.socket_items[0];
+}
+static void* fake_inv_next_item(void* item) {
+    for (int i = 0; i < ts.socket_item_count; ++i) {
+        if (ts.socket_items[i] == item) {
+            if (i + 1 < ts.socket_item_count) return ts.socket_items[i + 1];
+            return ts.socket_cycle_target;
+        }
+    }
+    return nullptr;
+}
 static void* fake_cursor_item(void*) { return ts.cursor_item_ret; }
 static void* fake_belt_item(void*, uint32_t) { return ts.belt_item_ret; }
 static void* fake_equipped_item(void*, intptr_t) { return ts.equipped_item_ret; }
@@ -661,6 +727,11 @@ static void fake_legend_add(void*, void* entry) {
     std::memcpy(&ts.legend_entry, entry, sizeof(FLegend));
     const FString& text = static_cast<FLegend*>(entry)->text;
     ts.legend_text.assign(text.data, text.size);
+}
+static void fake_legend_remove(void* legend, int32_t glyph) {
+    ++ts.legend_remove_calls;
+    ts.legend_remove_legend = legend;
+    ts.legend_remove_glyph = glyph;
 }
 static char g_heap_text[128];
 static void fake_string_assign(void* str, const char* text, size_t len) {
@@ -841,6 +912,7 @@ static void register_all(ol::cr::Bindings& b) {
     S("game.fn.ui_message_post",             fake_msg_post);
     S("game.fn.ui_controller_legend",        fake_controller_legend);
     S("game.fn.ui_legend_add",               fake_legend_add);
+    S("game.fn.ui_legend_remove_glyph",      fake_legend_remove);
     S("game.fn.ui_show_modifier_hints",      fake_show_mod_hints);
     S("game.fn.widget_set_active",           fake_widget_set_active);
     S("game.fn.widget_leave",                fake_widget_leave);
@@ -856,6 +928,12 @@ static void register_all(ol::cr::Bindings& b) {
     S("game.fn.item_get_prefix",             fake_item_get_prefix);
     S("game.fn.item_get_suffix",             fake_item_get_suffix);
     S("game.fn.item_get_auto_affix",         fake_item_get_auto_affix);
+    S("game.fn.ItemStatCostRow",             fake_isc_row);
+    S("game.fn.ScaleStatDisplayValue",       fake_scale_stat);
+    S("game.fn.FormatStatLine",              fake_format_stat_line);
+    S("game.fn.FindModifierList",            fake_find_modifier_list);
+    S("game.fn.InventoryFirstItem",          fake_inv_first_item);
+    S("game.fn.InventoryNextItem",           fake_inv_next_item);
     /* originals */
     S("game.fn.original_GetItemName",                              fake_orig_getitemname);
     S("game.fn.original_ActivateInventoryGridWidget",              fake_orig_activate_grid);
@@ -1070,10 +1148,13 @@ static void register_all(ol::cr::Bindings& b) {
     C("game.const.affix_mod_count",                3);
     C("game.const.runes_row_size",                 static_cast<intptr_t>(sizeof(FRuneRow)));
     C("game.const.runes_prop_count",               7);
+    C("game.const.StatListFlagChargeHolder",       C_SL_CHARGE_HOLDER);
 }
 
 /* helper: set localize entry */
 static void loc(const char* key, const char* val) {
+    CR_CHECK(ts.localize_count < 32);
+    if (ts.localize_count >= 32) return;
     ts.localize_map[ts.localize_count][0] = key;
     ts.localize_map[ts.localize_count][1] = val;
     ts.localize_count++;
@@ -2734,7 +2815,61 @@ static void test_stat_range_unbound_fail_closed() {
     g_overlay_probe_table = g_et;
 }
 
+static ol::cr::Bindings* g_main_bindings = nullptr;
+
+struct ScopedMainBindingsRestore {
+    ~ScopedMainBindingsRestore() {
+        if (g_main_bindings) {
+            ol::cr::ExportTable restore;
+            ol_cr_register_items(restore.get(), g_main_bindings->get());
+        }
+    }
+};
+
+static TooltipContributionWire make_wire_v2(uint32_t region, uint32_t placement, uint32_t anchorId,
+                                            uint32_t fallback, int32_t slot, int32_t priority,
+                                            const char* text, const char* anchor = nullptr) {
+    TooltipContributionWire w{};
+    w.structSize = sizeof(TooltipContributionWire);
+    w.placement  = placement;
+    w.priority   = priority;
+    w.reserved   = 0;
+    w.text       = text;
+    w.anchor     = anchor;
+    w.region     = region;
+    w.anchorId   = anchorId;
+    w.fallback   = fallback;
+    w.slot       = slot;
+    return w;
+}
+
+static std::vector<TooltipContributionWire> g_wire_batch;
+
+static bool emit_wire_batch(void*, TooltipContributionVisitorFn visitor, void* userData) {
+    for (const auto& w : g_wire_batch) {
+        visitor(&w, userData);
+    }
+    return true;
+}
+
+static void setup_anchor_loc() {
+    loc("newline", "\n");
+    loc("ItemStats1h", "Defense: %d");
+    loc("ItemStats1l", "One-Hand Damage: %d to %d");
+    loc("ItemStats1m", "Two-Hand Damage: %d to %d");
+    loc("strItemStatThrowDamageRange", "Throw Damage: %d to %d");
+    loc("ItemStats1r", "Chance to Block: %d%%");
+    loc("ItemStats1d", "Durability: %d of %d");
+    loc("ItemStats1i", "Quantity: %d");
+    loc("ItemStats1e", "Required Strength: %d");
+    loc("ItemStats1f", "Required Dexterity: %d");
+    loc("ItemStats1p", "Required Level: %d");
+    loc("Socketable", "Socketed (%d)");
+    loc("strItemModEtherealSocketed", "Ethereal (Cannot be Repaired), Socketed (%d)");
+}
+
 static void test_tooltip_listeners_c_abi_visitor() {
+    ScopedMainBindingsRestore restore;
     ts.reset();
     ol::cr::Bindings bound_b;
     register_all(bound_b);
@@ -2789,6 +2924,7 @@ static void test_tooltip_listeners_c_abi_visitor() {
     CR_CHECK(ts.tooltip_listener_had_visitor);
     CR_CHECK(ts.tooltip_listener_had_userdata);
     CR_CHECK(ts.orig_called);
+    CR_CHECK(ts.orig_dispatch_text_str == "cached visitor tooltip\nfooter line");
 
     ts.reset();
     dispatch_bound("uncached visitor tooltip", nullptr, &opts, "F");
@@ -2806,16 +2942,419 @@ static void test_tooltip_listeners_c_abi_visitor() {
     CR_CHECK(ts.orig_called);
 }
 
-static ol::cr::Bindings* g_main_bindings = nullptr;
+static void test_tooltip_action_footer_placement() {
+    auto dispatch = EX<uint64_t(const char*, void*, void*, const char*)>(1100);
+    FUnit item{};
+    item.type = C_UNIT_TYPE_ITEM;
 
-struct ScopedMainBindingsRestore {
-    ~ScopedMainBindingsRestore() {
-        if (g_main_bindings) {
-            ol::cr::ExportTable restore;
-            ol_cr_register_items(restore.get(), g_main_bindings->get());
-        }
+    // Empty native footer (nullptr) + ActionFooter::Top + null options -> no stray trailing newline.
+    {
+        ts.reset();
+        loc("newline", "\n");
+        RecordTooltipText(&item, "Simple Item", false);
+        g_wire_batch = {make_wire_v2(2, 0, 0, 0, 0, 0, "Top Action")};
+        ts.tooltip_listener_hook = &emit_wire_batch;
+
+        dispatch("Simple Item", nullptr, nullptr, nullptr);
+        CR_CHECK(ts.orig_called);
+        CR_CHECK(ts.orig_dispatch_text_str == "Simple Item");
+        CR_CHECK(ts.orig_dispatch_footer_str == "Top Action");
+        CR_CHECK(ts.orig_dispatch_opts != nullptr);
+        CR_CHECK(ts.orig_dispatch_has_footer);
     }
-};
+
+    // Empty native footer ("") + ActionFooter::Bottom + non-null options -> no stray leading newline.
+    {
+        ts.reset();
+        loc("newline", "\n");
+        RecordTooltipText(&item, "Simple Item 2", false);
+        g_wire_batch = {make_wire_v2(2, 1, 0, 0, 0, 0, "Bottom Action")};
+        ts.tooltip_listener_hook = &emit_wire_batch;
+
+        FOpts opts{};
+        opts.has_footer = 0;
+        dispatch("Simple Item 2", nullptr, &opts, "");
+        CR_CHECK(ts.orig_called);
+        CR_CHECK(ts.orig_dispatch_footer_str == "Bottom Action");
+        CR_CHECK(ts.orig_dispatch_opts != static_cast<void*>(&opts));
+        CR_CHECK(ts.orig_dispatch_has_footer);
+        CR_CHECK_EQ(opts.has_footer, 0);
+    }
+
+    // Empty native footer + Top + Bottom + ignored AboveAnchor/BelowAnchor.
+    {
+        ts.reset();
+        loc("newline", "\n");
+        RecordTooltipText(&item, "Simple Item 3", false);
+        g_wire_batch = {
+            make_wire_v2(2, 0, 0, 0, 0, 0, "Top Line"),
+            make_wire_v2(2, 1, 0, 0, 0, 0, "Bot Line"),
+            make_wire_v2(2, 2, 1, 1, 0, 0, "Ignored Above"),
+            make_wire_v2(2, 3, 1, 2, 0, 0, "Ignored Below"),
+        };
+        ts.tooltip_listener_hook = &emit_wire_batch;
+
+        dispatch("Simple Item 3", nullptr, nullptr, nullptr);
+        CR_CHECK(ts.orig_dispatch_footer_str == "Top Line\nBot Line");
+        CR_CHECK(ts.orig_dispatch_has_footer);
+    }
+
+    // Non-empty native footer + range hint + ActionFooter Top & Bottom.
+    {
+        ts.reset();
+        loc("newline", "\n");
+        loc("d2rloader:D2RLoaderItemTooltipRangeHint", "Hold %s for ranges");
+        loc("holdShift", "Shift");
+        RecordTooltipText(&item, "Range Item", true);
+        g_wire_batch = {
+            make_wire_v2(2, 0, 0, 0, 0, 0, "Footer Top"),
+            make_wire_v2(2, 1, 0, 0, 0, 0, "Footer Bottom"),
+        };
+        ts.tooltip_listener_hook = &emit_wire_batch;
+
+        FOpts opts{};
+        dispatch("Range Item", nullptr, &opts, "Native Footer");
+        CR_CHECK(ts.orig_dispatch_footer_str ==
+                 "Footer Top\nHold Shift for ranges\nNative Footer\nFooter Bottom");
+        CR_CHECK(ts.orig_dispatch_has_footer);
+    }
+
+    // Empty native footer + range hint + ActionFooter Bottom -> single newline between hint and bottom.
+    {
+        ts.reset();
+        loc("newline", "\n");
+        loc("d2rloader:D2RLoaderItemTooltipRangeHint", "Hold %s for ranges");
+        loc("holdShift", "Shift");
+        RecordTooltipText(&item, "Range Item No Footer", true);
+        g_wire_batch = {make_wire_v2(2, 1, 0, 0, 0, 0, "Footer Bottom")};
+        ts.tooltip_listener_hook = &emit_wire_batch;
+
+        dispatch("Range Item No Footer", nullptr, nullptr, nullptr);
+        CR_CHECK(ts.orig_dispatch_footer_str == "Hold Shift for ranges\nFooter Bottom");
+        CR_CHECK(ts.orig_dispatch_has_footer);
+    }
+}
+
+static void test_tooltip_region_boundaries_with_and_without_anchors() {
+    auto dispatch = EX<uint64_t(const char*, void*, void*, const char*)>(1100);
+    FUnit item{};
+    item.type = C_UNIT_TYPE_ITEM;
+
+    // With native anchors: Description::Bottom before Attributes::Top right after lastAnchorIdx.
+    {
+        ts.reset();
+        setup_anchor_loc();
+        const char* native =
+            "Harlequin Crest\n"
+            "Defense: 141\n"
+            "Required Strength: 50\n"
+            "+2 to All Skills\n"
+            "+50% Magic Find";
+        RecordTooltipText(&item, native, false);
+        g_wire_batch = {
+            make_wire_v2(1, 1, 0, 0, 0, 0, "AttrBot"),
+            make_wire_v2(1, 0, 0, 0, 0, 0, "AttrTop"),
+            make_wire_v2(0, 1, 0, 0, 0, 0, "DescBot"),
+            make_wire_v2(0, 0, 0, 0, 0, 0, "DescTop"),
+        };
+        ts.tooltip_listener_hook = &emit_wire_batch;
+
+        dispatch(native, nullptr, nullptr, nullptr);
+        CR_CHECK(ts.orig_dispatch_text_str ==
+                 "DescTop\n"
+                 "Harlequin Crest\n"
+                 "Defense: 141\n"
+                 "Required Strength: 50\n"
+                 "DescBot\n"
+                 "AttrTop\n"
+                 "+2 to All Skills\n"
+                 "+50% Magic Find\n"
+                 "AttrBot");
+        CR_CHECK(ts.orig_dispatch_footer != nullptr);
+        CR_CHECK(ts.orig_dispatch_footer_str.empty());
+        CR_CHECK(ts.orig_dispatch_opts == nullptr);
+    }
+
+    // Without native anchors: Description::Bottom before Attributes::Top right after line 0.
+    {
+        ts.reset();
+        setup_anchor_loc();
+        const char* native =
+            "El Rune\n"
+            "Can be Inserted into Socketed Items";
+        RecordTooltipText(&item, native, false);
+        g_wire_batch = {
+            make_wire_v2(1, 1, 0, 0, 0, 0, "AttrBot"),
+            make_wire_v2(1, 0, 0, 0, 0, 0, "AttrTop"),
+            make_wire_v2(0, 1, 0, 0, 0, 0, "DescBot"),
+            make_wire_v2(0, 0, 0, 0, 0, 0, "DescTop"),
+        };
+        ts.tooltip_listener_hook = &emit_wire_batch;
+
+        dispatch(native, nullptr, nullptr, nullptr);
+        CR_CHECK(ts.orig_dispatch_text_str ==
+                 "DescTop\n"
+                 "El Rune\n"
+                 "DescBot\n"
+                 "AttrTop\n"
+                 "Can be Inserted into Socketed Items\n"
+                 "AttrBot");
+    }
+}
+
+static void test_tooltip_anchors_and_color_codes() {
+    auto dispatch = EX<uint64_t(const char*, void*, void*, const char*)>(1100);
+    FUnit item{};
+    item.type = C_UNIT_TYPE_ITEM;
+
+    // Color-prefixed native lines covering all 9 matchable anchors.
+    {
+        ts.reset();
+        setup_anchor_loc();
+        const char* native =
+            "Color Armor\n"
+            "\xC3\xBF" "c3Defense: 450\n"
+            "\xC3\xBF" "c0One-Hand Damage: 12 to 24\n"
+            "Chance to Block: 55%\n"
+            "Durability: 30 of 40\n"
+            "Quantity: 20\n"
+            "\xC3\xBF" "c1Required Strength: 100\n"
+            "\xC3\xBF" "c0\xC3\xBF" "c1Required Dexterity: 75\n"
+            "\xC3\xBF" "c1Required Level: 60\n"
+            "+100% Enhanced Defense\n"
+            "\xC3\xBF" "c3Socketed (3)";
+        RecordTooltipText(&item, native, false);
+        g_wire_batch = {
+            make_wire_v2(0, 2, 1, 0, 0, 0, "AboveDef"),
+            make_wire_v2(0, 3, 1, 0, 0, 0, "BelowDef"),
+            make_wire_v2(0, 2, 2, 0, 0, 0, "AboveDmg"),
+            make_wire_v2(0, 3, 3, 0, 0, 0, "BelowBlock"),
+            make_wire_v2(0, 2, 4, 0, 0, 0, "AboveDur"),
+            make_wire_v2(0, 3, 5, 0, 0, 0, "BelowQty"),
+            make_wire_v2(0, 2, 6, 0, 0, 0, "AboveStr"),
+            make_wire_v2(0, 3, 7, 0, 0, 0, "BelowDex"),
+            make_wire_v2(0, 2, 8, 0, 0, 0, "AboveLvl"),
+            make_wire_v2(1, 2, 10, 0, 0, 0, "AboveSock"),
+            make_wire_v2(1, 3, 10, 0, 0, 0, "BelowSock"),
+        };
+        ts.tooltip_listener_hook = &emit_wire_batch;
+
+        dispatch(native, nullptr, nullptr, nullptr);
+        CR_CHECK(ts.orig_dispatch_text_str ==
+                 "Color Armor\n"
+                 "AboveDef\n"
+                 "\xC3\xBF" "c3Defense: 450\n"
+                 "BelowDef\n"
+                 "AboveDmg\n"
+                 "\xC3\xBF" "c0One-Hand Damage: 12 to 24\n"
+                 "Chance to Block: 55%\n"
+                 "BelowBlock\n"
+                 "AboveDur\n"
+                 "Durability: 30 of 40\n"
+                 "Quantity: 20\n"
+                 "BelowQty\n"
+                 "AboveStr\n"
+                 "\xC3\xBF" "c1Required Strength: 100\n"
+                 "\xC3\xBF" "c0\xC3\xBF" "c1Required Dexterity: 75\n"
+                 "BelowDex\n"
+                 "AboveLvl\n"
+                 "\xC3\xBF" "c1Required Level: 60\n"
+                 "+100% Enhanced Defense\n"
+                 "AboveSock\n"
+                 "\xC3\xBF" "c3Socketed (3)\n"
+                 "BelowSock");
+    }
+
+    // Alternate Damage keys (Throw Damage before Two-Hand Damage) and Ethereal Socketed key.
+    {
+        ts.reset();
+        setup_anchor_loc();
+        const char* native =
+            "Eth Javelin\n"
+            "\xC3\xBF" "c3Throw Damage: 40 to 80\n"
+            "Two-Hand Damage: 30 to 60\n"
+            "\xC3\xBF" "c3Ethereal (Cannot be Repaired), Socketed (4)";
+        RecordTooltipText(&item, native, false);
+        g_wire_batch = {
+            make_wire_v2(0, 2, 2, 0, 0, 0, "AboveFirstDmg"),
+            make_wire_v2(1, 3, 10, 0, 0, 0, "BelowEthSock"),
+        };
+        ts.tooltip_listener_hook = &emit_wire_batch;
+
+        dispatch(native, nullptr, nullptr, nullptr);
+        CR_CHECK(ts.orig_dispatch_text_str ==
+                 "Eth Javelin\n"
+                 "AboveFirstDmg\n"
+                 "\xC3\xBF" "c3Throw Damage: 40 to 80\n"
+                 "Two-Hand Damage: 30 to 60\n"
+                 "\xC3\xBF" "c3Ethereal (Cannot be Repaired), Socketed (4)\n"
+                 "BelowEthSock");
+    }
+
+    // Localized anchor key carrying a leading color code still matches color-prefixed lines.
+    {
+        ts.reset();
+        loc("newline", "\n");
+        loc("ItemStats1h", "\xC3\xBF" "c0Defense: %d");
+        const char* native = "Helm\n\xC3\xBF" "c3Defense: 99";
+        RecordTooltipText(&item, native, false);
+        g_wire_batch = {make_wire_v2(0, 2, 1, 0, 0, 0, "BeforeDef")};
+        ts.tooltip_listener_hook = &emit_wire_batch;
+
+        dispatch(native, nullptr, nullptr, nullptr);
+        CR_CHECK(ts.orig_dispatch_text_str == "Helm\nBeforeDef\n\xC3\xBF" "c3Defense: 99");
+    }
+}
+
+static void test_tooltip_missing_anchor_fallbacks_and_attack_speed() {
+    auto dispatch = EX<uint64_t(const char*, void*, void*, const char*)>(1100);
+    FUnit item{};
+    item.type = C_UNIT_TYPE_ITEM;
+
+    {
+        ts.reset();
+        setup_anchor_loc();
+        const char* native =
+            "Simple Ring\n"
+            "+10 to Life";
+        RecordTooltipText(&item, native, false);
+        g_wire_batch = {
+            make_wire_v2(0, 2, 1, 0, 0, 0, "OmitDef"),
+            make_wire_v2(0, 3, 1, 1, 0, 0, "FallbackDescTop"),
+            make_wire_v2(0, 2, 10, 2, 0, 0, "FallbackDescBot"),
+            make_wire_v2(1, 2, 9, 1, 0, 0, "AttackSpeedAttrTop"),
+            make_wire_v2(1, 3, 9, 2, 0, 0, "AttackSpeedAttrBot"),
+            make_wire_v2(1, 3, 9, 0, 0, 0, "AttackSpeedOmit"),
+        };
+        ts.tooltip_listener_hook = &emit_wire_batch;
+
+        dispatch(native, nullptr, nullptr, nullptr);
+        CR_CHECK(ts.orig_dispatch_text_str ==
+                 "FallbackDescTop\n"
+                 "Simple Ring\n"
+                 "FallbackDescBot\n"
+                 "AttackSpeedAttrTop\n"
+                 "+10 to Life\n"
+                 "AttackSpeedAttrBot");
+    }
+
+    // All contributions omitted -> original pointers forwarded unchanged.
+    {
+        ts.reset();
+        setup_anchor_loc();
+        const char* native = "Plain Charm";
+        RecordTooltipText(&item, native, false);
+        g_wire_batch = {
+            make_wire_v2(0, 2, 9, 0, 0, 0, "DroppedSpeed"),
+            make_wire_v2(1, 3, 1, 0, 0, 0, "DroppedDef"),
+        };
+        ts.tooltip_listener_hook = &emit_wire_batch;
+
+        FOpts opts{};
+        dispatch(native, nullptr, &opts, nullptr);
+        CR_CHECK(ts.orig_dispatch_text == native);
+        CR_CHECK(ts.orig_dispatch_opts == static_cast<void*>(&opts));
+        CR_CHECK(ts.orig_dispatch_footer == nullptr);
+    }
+}
+
+static void test_tooltip_ordering_tiebreakers() {
+    auto dispatch = EX<uint64_t(const char*, void*, void*, const char*)>(1100);
+    FUnit item{};
+    item.type = C_UNIT_TYPE_ITEM;
+
+    ts.reset();
+    loc("newline", "\n");
+    const char* native = "Ordered Item";
+    RecordTooltipText(&item, native, false);
+    g_wire_batch = {
+        make_wire_v2(0, 0, 0, 0, 1, 100, "Slot1_P100"),
+        make_wire_v2(0, 0, 0, 0, 0, 10, "Slot0_P10_Seq1"),
+        make_wire_v2(0, 0, 0, 0, 0, 20, "Slot0_P20"),
+        make_wire_v2(0, 0, 0, 0, -1, -50, "SlotNeg1_PNeg50"),
+        make_wire_v2(0, 0, 0, 0, 0, 10, "Slot0_P10_Seq2"),
+        make_wire_v2(2, 1, 0, 0, 2, 5, "Footer_Slot2"),
+        make_wire_v2(2, 1, 0, 0, 0, 1, "Footer_Slot0_P1"),
+        make_wire_v2(2, 1, 0, 0, 0, 9, "Footer_Slot0_P9_Seq1"),
+        make_wire_v2(2, 1, 0, 0, 0, 9, "Footer_Slot0_P9_Seq2"),
+    };
+    ts.tooltip_listener_hook = &emit_wire_batch;
+
+    dispatch(native, nullptr, nullptr, nullptr);
+    CR_CHECK(ts.orig_dispatch_text_str ==
+             "SlotNeg1_PNeg50\n"
+             "Slot0_P20\n"
+             "Slot0_P10_Seq1\n"
+             "Slot0_P10_Seq2\n"
+             "Slot1_P100\n"
+             "Ordered Item");
+    CR_CHECK(ts.orig_dispatch_footer_str ==
+             "Footer_Slot0_P9_Seq1\n"
+             "Footer_Slot0_P9_Seq2\n"
+             "Footer_Slot0_P1\n"
+             "Footer_Slot2");
+}
+
+static void test_tooltip_wire_v1_compat_and_validation() {
+    auto dispatch = EX<uint64_t(const char*, void*, void*, const char*)>(1100);
+    FUnit item{};
+    item.type = C_UNIT_TYPE_ITEM;
+
+    struct V1Wire {
+        uint32_t    structSize;
+        uint32_t    placement;
+        int32_t     priority;
+        uint32_t    reserved;
+        const char* text;
+        const char* anchor;
+    };
+    static_assert(sizeof(V1Wire) == kTooltipContributionWireV1Size);
+
+    ts.reset();
+    setup_anchor_loc();
+    const char* native =
+        "V1 Armor\n"
+        "\xC3\xBF" "c3Defense: 200\n"
+        "Required Strength: 60\n"
+        "+20 to Life";
+    RecordTooltipText(&item, native, false);
+
+    ts.tooltip_listener_hook = [](void*, TooltipContributionVisitorFn visitor, void* userData) -> bool {
+        V1Wire v1AboveDef{sizeof(V1Wire), 2, 5, 0, "V1AboveDef", "defense"};
+        visitor(reinterpret_cast<const TooltipContributionWire*>(&v1AboveDef), userData);
+
+        V1Wire v1BelowStr{sizeof(V1Wire), 3, 5, 0, "V1BelowStr", "required_strength"};
+        visitor(reinterpret_cast<const TooltipContributionWire*>(&v1BelowStr), userData);
+
+        V1Wire v1DescBot{sizeof(V1Wire), 1, 0, 0, "V1DescBot", nullptr};
+        visitor(reinterpret_cast<const TooltipContributionWire*>(&v1DescBot), userData);
+
+        // Missing anchor on v1 defaults to fallback Omit.
+        V1Wire v1Omit{sizeof(V1Wire), 2, 0, 0, "V1Omitted", "sockets"};
+        visitor(reinterpret_cast<const TooltipContributionWire*>(&v1Omit), userData);
+
+        // Undersized (< 32), null, and null/empty text must all be ignored.
+        V1Wire undersized{kTooltipContributionWireV1Size - 1, 0, 0, 0, "TooSmall", nullptr};
+        visitor(reinterpret_cast<const TooltipContributionWire*>(&undersized), userData);
+        visitor(nullptr, userData);
+
+        TooltipContributionWire nullText = make_wire_v2(0, 0, 0, 0, 0, 0, nullptr);
+        visitor(&nullText, userData);
+        TooltipContributionWire emptyText = make_wire_v2(0, 0, 0, 0, 0, 0, "");
+        visitor(&emptyText, userData);
+        return true;
+    };
+
+    dispatch(native, nullptr, nullptr, nullptr);
+    CR_CHECK(ts.orig_dispatch_text_str ==
+             "V1 Armor\n"
+             "V1AboveDef\n"
+             "\xC3\xBF" "c3Defense: 200\n"
+             "Required Strength: 60\n"
+             "V1BelowStr\n"
+             "V1DescBot\n"
+             "+20 to Life");
+}
 
 struct StatRangeFixture {
     FPropRow   props[7] = {};
@@ -2943,9 +3482,9 @@ static void test_stat_range_engine_unique_and_modifiers() {
 
     FRootUi kbUi{};
     kbUi.input_source = 0;
-    char buf[] = "Unique Sword\n+18 to Strength";
+    char buf[] = "Unique Sword\n+18 to Strength\n+22 to All Resistances";
 
-    // Keyboard Shift held: ranges appended, no Shift hint on footer
+    // Keyboard Shift held: ranges matched inline, no Shift hint on footer
     {
         ts.reset();
         g_root_ui_ptr = &kbUi;
@@ -2953,16 +3492,19 @@ static void test_stat_range_engine_unique_and_modifiers() {
         ts.settings.item_stat_ranges = true;
         ts.input_key_down_ret = true;
         ts.show_modifier_hints_ret = true;
+        ts.rolled_stats[0] = {10, 0, 18};
+        ts.rolled_stats[1] = {40, 0, 22};
+        ts.rolled_stat_count = 2;
+        ts.format_entries[0] = {10, 0, 1, "+%d to Strength"};
+        ts.format_entries[1] = {40, 0, 1, "+%d to All Resistances"};
+        ts.format_entry_count = 2;
         setup_range_loc();
 
         call_build_tooltip(*g_et, buf, &item);
         dispatch_tooltip(*g_et, buf);
-        CR_CHECK(ts.orig_dispatch_text_str.find("Stat 10: [10-25]") != std::string::npos);
-        CR_CHECK(ts.orig_dispatch_text_str.find("Stat 40: [15-30]") != std::string::npos);
-        CR_CHECK(ts.orig_dispatch_text_str.find("Stat 20:") == std::string::npos);
-        CR_CHECK(ts.orig_dispatch_text_str.find("Stat 21:") == std::string::npos);
-        CR_CHECK(ts.orig_dispatch_text_str.find("Stat 30:") == std::string::npos);
-        CR_CHECK(ts.orig_dispatch_text_str.find("Stat 31:") == std::string::npos);
+        CR_CHECK(ts.orig_dispatch_text_str ==
+                 "Unique Sword\n+18 to Strength [10-25]\n+22 to All Resistances [15-30]");
+        CR_CHECK(ts.orig_dispatch_text_str.find("Stat ") == std::string::npos);
         CR_CHECK(ts.orig_dispatch_footer_str == "F");
     }
 
@@ -2974,6 +3516,12 @@ static void test_stat_range_engine_unique_and_modifiers() {
         ts.settings.item_stat_ranges = true;
         ts.input_key_down_ret = false;
         ts.show_modifier_hints_ret = true;
+        ts.rolled_stats[0] = {10, 0, 18};
+        ts.rolled_stats[1] = {40, 0, 22};
+        ts.rolled_stat_count = 2;
+        ts.format_entries[0] = {10, 0, 1, "+%d to Strength"};
+        ts.format_entries[1] = {40, 0, 1, "+%d to All Resistances"};
+        ts.format_entry_count = 2;
         setup_range_loc();
 
         call_build_tooltip(*g_et, buf, &item);
@@ -2990,7 +3538,7 @@ static void test_stat_range_engine_unique_and_modifiers() {
     int legendObj = 0;
     int widget = 0;
 
-    // Controller RT held: ranges appended + 1102 legend prompt added
+    // Controller RT held: ranges matched inline + 1102 legend prompt added
     {
         ts.reset();
         g_root_ui_ptr = &ctrlUi;
@@ -3001,12 +3549,18 @@ static void test_stat_range_engine_unique_and_modifiers() {
         ts.hovered_item_ret = &item;
         ts.controller_legend_ret = &legendObj;
         ts.button_glyph_ret = 99;
+        ts.rolled_stats[0] = {10, 0, 18};
+        ts.rolled_stats[1] = {40, 0, 22};
+        ts.rolled_stat_count = 2;
+        ts.format_entries[0] = {10, 0, 1, "+%d to Strength"};
+        ts.format_entries[1] = {40, 0, 1, "+%d to All Resistances"};
+        ts.format_entry_count = 2;
         setup_range_loc();
 
         call_build_tooltip(*g_et, buf, &item);
         dispatch_tooltip(*g_et, buf);
-        CR_CHECK(ts.orig_dispatch_text_str.find("Stat 10: [10-25]") != std::string::npos);
-        CR_CHECK(ts.orig_dispatch_text_str.find("Stat 40: [15-30]") != std::string::npos);
+        CR_CHECK(ts.orig_dispatch_text_str ==
+                 "Unique Sword\n+18 to Strength [10-25]\n+22 to All Resistances [15-30]");
         CR_CHECK(ts.orig_dispatch_footer_str == "F");
 
         EX<void(void*)>(1102)(&widget);
@@ -3077,8 +3631,9 @@ static void test_stat_range_engine_inline_matching() {
     dispatch_tooltip(t, buf);
 
     const std::string expected =
-        "Unique Sword\n+18 to Strength [10-25]\n\xc3\xbf""c3+75 to Life [50-100]\nStat 40: [15-30]";
+        "Unique Sword\n+18 to Strength [10-25]\n\xc3\xbf""c3+75 to Life [50-100]";
     CR_CHECK(ts.orig_dispatch_text_str == expected);
+    CR_CHECK(ts.orig_dispatch_text_str.find("Stat ") == std::string::npos);
     g_root_ui_ptr = nullptr;
 }
 
@@ -3099,6 +3654,10 @@ static void test_stat_range_engine_set_item() {
     ts.data_tables_ret = &fx.tables;
     ts.settings.item_stat_ranges = true;
     ts.input_key_down_ret = true;
+    ts.rolled_stats[0] = {10, 0, 12};
+    ts.rolled_stat_count = 1;
+    ts.format_entries[0] = {10, 0, 1, "+%d to Strength"};
+    ts.format_entry_count = 1;
     setup_range_loc();
 
     ItemRangeResult res = ComputeItemStatRanges(&item);
@@ -3108,10 +3667,10 @@ static void test_stat_range_engine_set_item() {
     CR_CHECK_EQ(res.entries[0].min_val, 5);
     CR_CHECK_EQ(res.entries[0].max_val, 15);
 
-    char buf[] = "Set Helm";
+    char buf[] = "Set Helm\n+12 to Strength";
     call_build_tooltip(*g_et, buf, &item);
     dispatch_tooltip(*g_et, buf);
-    CR_CHECK(ts.orig_dispatch_text_str == "Set Helm\nStat 10: [5-15]");
+    CR_CHECK(ts.orig_dispatch_text_str == "Set Helm\n+12 to Strength [5-15]");
     g_root_ui_ptr = nullptr;
 }
 
@@ -3135,6 +3694,14 @@ static void test_stat_range_engine_magic_item() {
     ts.item_prefixes[1] = 5;
     ts.item_suffixes[0] = 2;
     ts.item_auto_affix = 3;
+    ts.rolled_stats[0] = {10, 0, 42};
+    ts.rolled_stats[1] = {20, 1, 7};
+    ts.rolled_stats[2] = {40, 0, 3};
+    ts.rolled_stat_count = 3;
+    ts.format_entries[0] = {10, 0, 1, "+%d to Strength"};
+    ts.format_entries[1] = {20, 1, 1, "+%d to Fire Skill"};
+    ts.format_entries[2] = {40, 0, 1, "+%d to All Resistances"};
+    ts.format_entry_count = 3;
     setup_range_loc();
 
     ItemRangeResult res = ComputeItemStatRanges(&item);
@@ -3151,13 +3718,11 @@ static void test_stat_range_engine_magic_item() {
     CR_CHECK_EQ(res.entries[2].min_val, 1);
     CR_CHECK_EQ(res.entries[2].max_val, 5);
 
-    char buf[] = "Magic Ring";
+    char buf[] = "Magic Ring\n+42 to Strength\n+7 to Fire Skill\n+3 to All Resistances";
     call_build_tooltip(*g_et, buf, &item);
     dispatch_tooltip(*g_et, buf);
-    CR_CHECK(ts.orig_dispatch_text_str.find("Stat 10: [30-50]") != std::string::npos);
-    CR_CHECK(ts.orig_dispatch_text_str.find("Stat 20: [5-10]") != std::string::npos);
-    CR_CHECK(ts.orig_dispatch_text_str.find("Stat 40: [1-5]") != std::string::npos);
-    CR_CHECK(ts.orig_dispatch_text_str.find("Stat 50:") == std::string::npos);
+    CR_CHECK(ts.orig_dispatch_text_str ==
+             "Magic Ring\n+42 to Strength [30-50]\n+7 to Fire Skill [5-10]\n+3 to All Resistances [1-5]");
     g_root_ui_ptr = nullptr;
 }
 
@@ -3188,6 +3753,16 @@ static void test_stat_range_engine_rare_and_crafted() {
         ts.item_suffixes[0] = 2;
         ts.item_suffixes[1] = 3;
         ts.item_suffixes[2] = 6;
+        ts.rolled_stats[0] = {10, 0, 55};
+        ts.rolled_stats[1] = {20, 1, 8};
+        ts.rolled_stats[2] = {50, 0, 5};
+        ts.rolled_stats[3] = {40, 0, 4};
+        ts.rolled_stat_count = 4;
+        ts.format_entries[0] = {10, 0, 1, "+%d to Strength"};
+        ts.format_entries[1] = {20, 1, 1, "+%d to Fire Skill"};
+        ts.format_entries[2] = {50, 0, 1, "+%d to Dexterity"};
+        ts.format_entries[3] = {40, 0, 1, "+%d to All Resistances"};
+        ts.format_entry_count = 4;
         setup_range_loc();
 
         ItemRangeResult res = ComputeItemStatRanges(&item);
@@ -3197,13 +3772,12 @@ static void test_stat_range_engine_rare_and_crafted() {
         CR_CHECK_EQ(res.entries[0].min_val, 36);
         CR_CHECK_EQ(res.entries[0].max_val, 70);
 
-        char buf[] = "Rare Amulet";
+        char buf[] = "Rare Amulet\n+55 to Strength\n+8 to Fire Skill\n+5 to Dexterity\n+4 to All Resistances";
         call_build_tooltip(*g_et, buf, &item);
         dispatch_tooltip(*g_et, buf);
-        CR_CHECK(ts.orig_dispatch_text_str.find("Stat 10: [36-70]") != std::string::npos);
-        CR_CHECK(ts.orig_dispatch_text_str.find("Stat 20: [5-10]") != std::string::npos);
-        CR_CHECK(ts.orig_dispatch_text_str.find("Stat 50: [3-7]") != std::string::npos);
-        CR_CHECK(ts.orig_dispatch_text_str.find("Stat 40: [1-5]") != std::string::npos);
+        CR_CHECK(ts.orig_dispatch_text_str ==
+                 "Rare Amulet\n+55 to Strength [36-70]\n+8 to Fire Skill [5-10]\n"
+                 "+5 to Dexterity [3-7]\n+4 to All Resistances [1-5]");
     }
 
     g_root_ui_ptr = nullptr;
@@ -3229,6 +3803,12 @@ static void test_stat_range_engine_runeword() {
         ts.settings.item_stat_ranges = true;
         ts.input_key_down_ret = true;
         ts.item_prefixes[0] = 2678;
+        ts.rolled_stats[0] = {10, 0, 32};
+        ts.rolled_stats[1] = {20, 0, 105};
+        ts.rolled_stat_count = 2;
+        ts.format_entries[0] = {10, 0, 1, "+%d%% Faster Cast Rate"};
+        ts.format_entries[1] = {20, 0, 1, "+%d to Mana"};
+        ts.format_entry_count = 2;
         setup_range_loc();
 
         ItemRangeResult res = ComputeItemStatRanges(&item);
@@ -3241,12 +3821,11 @@ static void test_stat_range_engine_runeword() {
         CR_CHECK_EQ(res.entries[1].min_val, 89);
         CR_CHECK_EQ(res.entries[1].max_val, 112);
 
-        char buf[] = "Spirit";
+        char buf[] = "Spirit\n+32% Faster Cast Rate\n+105 to Mana";
         call_build_tooltip(*g_et, buf, &item);
         dispatch_tooltip(*g_et, buf);
-        CR_CHECK(ts.orig_dispatch_text_str.find("Stat 10: [25-35]") != std::string::npos);
-        CR_CHECK(ts.orig_dispatch_text_str.find("Stat 20: [89-112]") != std::string::npos);
-        CR_CHECK(ts.orig_dispatch_text_str.find("Stat 40:") == std::string::npos);
+        CR_CHECK(ts.orig_dispatch_text_str ==
+                 "Spirit\n+32% Faster Cast Rate [25-35]\n+105 to Mana [89-112]");
     }
 
     // Unknown or zero name_str_id fails closed
@@ -3445,7 +4024,21 @@ static void test_stat_range_engine_unbound_and_bounds_fail_closed() {
     g_root_ui_ptr = nullptr;
 }
 
-static int32_t fake_wide_read_unit_base_stat(void* unit, uint32_t stat, uint32_t layer) {
+static int32_t fake_wide_read_unit_base_stat_zero(void*, uint32_t, uint32_t) {
+    return 0;
+}
+
+static int32_t fake_wide_read_unit_stat(void* unit, uint32_t stat, uint32_t layer) {
+    ++ts.wide_stat_calls;
+    if (ts.wide_rolled_stat_count > 0) {
+        for (int i = 0; i < ts.wide_rolled_stat_count; ++i) {
+            if (ts.wide_rolled_stats[i].stat_id == static_cast<int32_t>(stat) &&
+                ts.wide_rolled_stats[i].param == static_cast<int32_t>(layer)) {
+                return ts.wide_rolled_stats[i].value;
+            }
+        }
+        return 0;
+    }
     return fake_base_stat(unit, static_cast<intptr_t>(stat), static_cast<int32_t>(layer));
 }
 
@@ -3461,8 +4054,8 @@ static void test_stat_range_gamestring_wide_stat_and_unbound_localize() {
 
     ol::cr::ExportTable t;
     CR_CHECK(ol_cr_export_table_register(
-        t.get(), 1242, "ReadWideUnitBaseStat",
-        reinterpret_cast<void(*)(void)>(&fake_wide_read_unit_base_stat)));
+        t.get(), 1243, "ReadWideUnitStat",
+        reinterpret_cast<void(*)(void)>(&fake_wide_read_unit_stat)));
     ol_cr_register_items(t.get(), b.get());
 
     StatRangeFixture fx;
@@ -3499,7 +4092,8 @@ static void test_stat_range_gamestring_wide_stat_and_unbound_localize() {
         buf, nullptr, &opts, nullptr);
     CR_CHECK(ts.orig_dispatch_text_str ==
              "Leathdhiabhala\n+18 to Strength [10-25]\n+22 to All Resistances [15-30]");
-    CR_CHECK(ts.orig_dispatch_footer == nullptr);
+    CR_CHECK(ts.orig_dispatch_footer != nullptr);
+    CR_CHECK(ts.orig_dispatch_footer_str.empty());
 
     ts.reset();
     g_root_ui_ptr = &kbUi;
@@ -3838,6 +4432,898 @@ static void test_tooltip_hint_and_controller_prompt_hardening() {
     g_root_ui_ptr = nullptr;
 }
 
+static void test_tooltip_contributions_after_stat_ranges() {
+    ScopedMainBindingsRestore restore;
+    ol::cr::Bindings b;
+    register_all(b);
+    b.set_fn("game.fn.ItemStatCostRow",       reinterpret_cast<void(*)(void)>(&fake_isc_row));
+    b.set_fn("game.fn.ScaleStatDisplayValue", reinterpret_cast<void(*)(void)>(&fake_scale_stat));
+    b.set_fn("game.fn.FormatStatLine",        reinterpret_cast<void(*)(void)>(&fake_format_stat_line));
+    ol::cr::ExportTable t;
+    ol_cr_register_items(t.get(), b.get());
+
+    StatRangeFixture fx;
+    FItemData id{};
+    id.quality = C_QUALITY_UNIQUE;
+    id.flags = C_FLAG_IDENTIFIED;
+    id.file_index = 0;
+    FUnit item{};
+    item.type = C_UNIT_TYPE_ITEM;
+    item.data = &id;
+
+    FRootUi kbUi{};
+    kbUi.input_source = 0;
+
+    ts.reset();
+    g_root_ui_ptr = &kbUi;
+    ts.data_tables_ret = &fx.tables;
+    ts.settings.item_stat_ranges = true;
+    ts.input_key_down_ret = true;
+    ts.rolled_stats[0] = {10, 0, 18};
+    ts.rolled_stats[1] = {40, 0, 22};
+    ts.rolled_stat_count = 2;
+    ts.format_entries[0] = {10, 0, 1, "+%d to Strength"};
+    ts.format_entries[1] = {40, 0, 1, "+%d to All Resistances"};
+    ts.format_entry_count = 2;
+    setup_anchor_loc();
+
+    char buf[] = "Range Sword\nDefense: 200\n+18 to Strength\n+22 to All Resistances";
+    call_build_tooltip(t, buf, &item);
+
+    g_wire_batch = {
+        make_wire_v2(0, 0, 0, 0, 0, 0, "Plugin Header"),
+        make_wire_v2(1, 1, 0, 0, 0, 0, "Plugin Bottom"),
+        make_wire_v2(2, 1, 0, 0, 0, 0, "Plugin Footer"),
+    };
+    ts.tooltip_listener_hook = &emit_wire_batch;
+
+    FOpts opts{};
+    t.find_by_ordinal<uint64_t(const char*, void*, void*, const char*)>(1100)(
+        buf, nullptr, &opts, nullptr);
+    CR_CHECK(ts.orig_dispatch_text_str ==
+             "Plugin Header\n"
+             "Range Sword\n"
+             "Defense: 200\n"
+             "+18 to Strength [10-25]\n"
+             "+22 to All Resistances [15-30]\n"
+             "Plugin Bottom");
+    CR_CHECK(ts.orig_dispatch_footer_str == "Plugin Footer");
+    CR_CHECK(ts.orig_dispatch_has_footer);
+
+    g_root_ui_ptr = nullptr;
+}
+
+static void test_controller_legend_removal_and_tick_sweep() {
+    ScopedMainBindingsRestore restore;
+    ol::cr::Bindings b;
+    register_all(b);
+    ol::cr::ExportTable t;
+    ol_cr_register_items(t.get(), b.get());
+    auto update_legend = t.find_by_ordinal<void(void*)>(1102);
+
+    StatRangeFixture fx;
+    FItemData rolledId{};
+    rolledId.quality = C_QUALITY_UNIQUE;
+    rolledId.flags = C_FLAG_IDENTIFIED;
+    rolledId.file_index = 0;
+    FUnit rolledItem{};
+    rolledItem.type = C_UNIT_TYPE_ITEM;
+    rolledItem.data = &rolledId;
+
+    FItemData fixedId{};
+    fixedId.quality = C_QUALITY_UNIQUE;
+    fixedId.flags = C_FLAG_IDENTIFIED;
+    fixedId.file_index = 1;
+    FUnit fixedItem{};
+    fixedItem.type = C_UNIT_TYPE_ITEM;
+    fixedItem.data = &fixedId;
+
+    FItemData unidId{};
+    unidId.quality = C_QUALITY_UNIQUE;
+    unidId.flags = 0;
+    unidId.file_index = 0;
+    FUnit unidItem{};
+    unidItem.type = C_UNIT_TYPE_ITEM;
+    unidItem.data = &unidId;
+
+    FRootUi ctrlUi{};
+    ctrlUi.input_source = C_INPUT_CONTROLLER;
+    FRootUi kbUi{};
+    kbUi.input_source = 0;
+    int ctrlMgr = 0;
+    int legendObj = 0;
+    int widget = 0;
+
+    auto activate_on_rolled = [&](int32_t glyph = 99) {
+        ts.reset();
+        g_root_ui_ptr = &ctrlUi;
+        ts.data_tables_ret = &fx.tables;
+        ts.settings.item_stat_ranges = true;
+        ts.hovered_item_ret = &rolledItem;
+        ts.controller_legend_ret = &legendObj;
+        ts.controller_ret = &ctrlMgr;
+        ts.button_glyph_ret = glyph;
+        setup_range_loc();
+        update_legend(&widget);
+        CR_CHECK(ts.legend_added);
+        CR_CHECK_EQ(ts.legend_entry.button, glyph);
+        CR_CHECK_EQ(ts.legend_remove_calls, 0);
+    };
+
+    // Frame tick keeps prompt alive while 1102 keeps touching it, then clears once on focus loss.
+    activate_on_rolled(99);
+    ol_cr_items_tick_controller_legend();
+    CR_CHECK_EQ(ts.legend_remove_calls, 0);
+    ts.legend_added = false;
+    update_legend(&widget);
+    CR_CHECK(ts.legend_added);
+    ol_cr_items_tick_controller_legend();
+    CR_CHECK_EQ(ts.legend_remove_calls, 0);
+    ol_cr_items_tick_controller_legend();
+    CR_CHECK_EQ(ts.legend_remove_calls, 1);
+    CR_CHECK_EQ(ts.legend_remove_legend, static_cast<void*>(&legendObj));
+    CR_CHECK_EQ(ts.legend_remove_glyph, 99);
+    ol_cr_items_tick_controller_legend();
+    CR_CHECK_EQ(ts.legend_remove_calls, 1);
+
+    // Negative path: non-rolled item clears immediately and subsequent ticks do not double-remove.
+    activate_on_rolled(99);
+    ts.legend_added = false;
+    ts.hovered_item_ret = &fixedItem;
+    update_legend(&widget);
+    CR_CHECK(!ts.legend_added);
+    CR_CHECK_EQ(ts.legend_remove_calls, 1);
+    CR_CHECK_EQ(ts.legend_remove_legend, static_cast<void*>(&legendObj));
+    CR_CHECK_EQ(ts.legend_remove_glyph, 99);
+    ol_cr_items_tick_controller_legend();
+    CR_CHECK_EQ(ts.legend_remove_calls, 1);
+
+    // Negative path: null hovered item clears immediately.
+    activate_on_rolled(99);
+    ts.legend_added = false;
+    ts.hovered_item_ret = nullptr;
+    update_legend(&widget);
+    CR_CHECK(!ts.legend_added);
+    CR_CHECK_EQ(ts.legend_remove_calls, 1);
+    ol_cr_items_tick_controller_legend();
+    CR_CHECK_EQ(ts.legend_remove_calls, 1);
+
+    // Negative path: KBM mode clears immediately.
+    activate_on_rolled(99);
+    ts.legend_added = false;
+    g_root_ui_ptr = &kbUi;
+    update_legend(&widget);
+    CR_CHECK(!ts.legend_added);
+    CR_CHECK_EQ(ts.legend_remove_calls, 1);
+    ol_cr_items_tick_controller_legend();
+    CR_CHECK_EQ(ts.legend_remove_calls, 1);
+
+    // Negative path: setting disabled clears immediately.
+    activate_on_rolled(99);
+    ts.legend_added = false;
+    ts.settings.item_stat_ranges = false;
+    update_legend(&widget);
+    CR_CHECK(!ts.legend_added);
+    CR_CHECK_EQ(ts.legend_remove_calls, 1);
+    ol_cr_items_tick_controller_legend();
+    CR_CHECK_EQ(ts.legend_remove_calls, 1);
+
+    // Negative path: unidentified item clears immediately.
+    activate_on_rolled(99);
+    ts.legend_added = false;
+    ts.hovered_item_ret = &unidItem;
+    update_legend(&widget);
+    CR_CHECK(!ts.legend_added);
+    CR_CHECK_EQ(ts.legend_remove_calls, 1);
+    ol_cr_items_tick_controller_legend();
+    CR_CHECK_EQ(ts.legend_remove_calls, 1);
+
+    // Glyph change clears the prior glyph before registering the new one.
+    activate_on_rolled(99);
+    ts.legend_added = false;
+    ts.button_glyph_ret = 105;
+    update_legend(&widget);
+    CR_CHECK(ts.legend_added);
+    CR_CHECK_EQ(ts.legend_remove_calls, 1);
+    CR_CHECK_EQ(ts.legend_remove_glyph, 99);
+    CR_CHECK_EQ(ts.legend_entry.button, 105);
+    ol_cr_items_tick_controller_legend();
+    CR_CHECK_EQ(ts.legend_remove_calls, 1);
+    ol_cr_items_tick_controller_legend();
+    CR_CHECK_EQ(ts.legend_remove_calls, 2);
+    CR_CHECK_EQ(ts.legend_remove_glyph, 105);
+
+    // Optional binding: unbound ui_legend_remove_glyph never crashes or logs errors.
+    {
+        ts.reset();
+        g_root_ui_ptr = &ctrlUi;
+        ol::cr::Bindings ub;
+        ol::cr::ExportTable ut = register_without("game.fn.ui_legend_remove_glyph", ub);
+        ts.data_tables_ret = &fx.tables;
+        ts.settings.item_stat_ranges = true;
+        ts.hovered_item_ret = &rolledItem;
+        ts.controller_legend_ret = &legendObj;
+        ts.controller_ret = &ctrlMgr;
+        ts.button_glyph_ret = 99;
+        setup_range_loc();
+        ut.find_by_ordinal<void(void*)>(1102)(&widget);
+        CR_CHECK(ts.legend_added);
+        ts.hovered_item_ret = nullptr;
+        ut.find_by_ordinal<void(void*)>(1102)(&widget);
+        ol_cr_items_tick_controller_legend();
+        CR_CHECK_EQ(ts.legend_remove_calls, 0);
+        CR_CHECK(ts.errors.empty());
+    }
+
+    g_root_ui_ptr = nullptr;
+}
+
+static void test_stat_range_wide_full_stat_precedence() {
+    ScopedMainBindingsRestore restore;
+    ol::cr::Bindings b;
+    register_all(b);
+    ol::cr::ExportTable t;
+    CR_CHECK(ol_cr_export_table_register(
+        t.get(), 1242, "ReadWideUnitBaseStat",
+        reinterpret_cast<void(*)(void)>(&fake_wide_read_unit_base_stat_zero)));
+    CR_CHECK(ol_cr_export_table_register(
+        t.get(), 1243, "ReadWideUnitStat",
+        reinterpret_cast<void(*)(void)>(&fake_wide_read_unit_stat)));
+    ol_cr_register_items(t.get(), b.get());
+
+    StatRangeFixture fx;
+    FItemData id{};
+    id.quality = C_QUALITY_UNIQUE;
+    id.flags = C_FLAG_IDENTIFIED;
+    id.file_index = 0;
+    FUnit item{};
+    item.type = C_UNIT_TYPE_ITEM;
+    item.data = &id;
+
+    FRootUi kbUi{};
+    kbUi.input_source = 0;
+
+    ts.reset();
+    g_root_ui_ptr = &kbUi;
+    ts.data_tables_ret = &fx.tables;
+    ts.settings.item_stat_ranges = true;
+    ts.input_key_down_ret = true;
+    // Simulate sl_base returning 0 while sl_full (ordinal 1243) returns actual affix values.
+    ts.base_stat_ret = 0;
+    ts.wide_rolled_stats[0] = {10, 0, 18};
+    ts.wide_rolled_stats[1] = {40, 0, 22};
+    ts.wide_rolled_stat_count = 2;
+    ts.format_entries[0] = {10, 0, 1, "+%d to Strength"};
+    ts.format_entries[1] = {40, 0, 1, "+%d to All Resistances"};
+    ts.format_entry_count = 2;
+    setup_range_loc();
+
+    ItemRangeResult res = ComputeItemStatRanges(&item);
+    CR_CHECK(res.has_ranges);
+    CR_CHECK_EQ(res.entries.size(), size_t{2});
+    CR_CHECK(res.entries[0].has_rolled);
+    CR_CHECK_EQ(res.entries[0].rolled, 18);
+    CR_CHECK(res.entries[1].has_rolled);
+    CR_CHECK_EQ(res.entries[1].rolled, 22);
+    CR_CHECK_EQ(ts.wide_stat_calls, 2);
+    CR_CHECK_EQ(ts.base_stat_calls, 0);
+
+    char buf[] = "+18 to Strength\n+22 to All Resistances\nUnique Sword";
+    call_build_tooltip(t, buf, &item);
+    dispatch_tooltip(t, buf);
+    CR_CHECK(ts.orig_dispatch_text_str ==
+             "+18 to Strength [10-25]\n+22 to All Resistances [15-30]\nUnique Sword");
+
+    // Without ordinal 1243 registered, ComputeItemStatRanges falls back to unit_get_base_stat.
+    ol::cr::ExportTable fallback_t;
+    ol_cr_register_items(fallback_t.get(), b.get());
+    ts.reset();
+    ts.data_tables_ret = &fx.tables;
+    ts.rolled_stats[0] = {10, 0, 19};
+    ts.rolled_stats[1] = {40, 0, 24};
+    ts.rolled_stat_count = 2;
+    ItemRangeResult fb = ComputeItemStatRanges(&item);
+    CR_CHECK_EQ(fb.entries.size(), size_t{2});
+    CR_CHECK_EQ(fb.entries[0].rolled, 19);
+    CR_CHECK_EQ(fb.entries[1].rolled, 24);
+    CR_CHECK_EQ(ts.wide_stat_calls, 0);
+    CR_CHECK_EQ(ts.base_stat_calls, 2);
+
+    g_root_ui_ptr = nullptr;
+}
+
+static void test_stat_range_multi_slot_property() {
+    FPropRow props[4] = {};
+    for (auto& p : props) {
+        for (auto& f : p.funcs) f = 0;
+        for (auto& s : p.stats) s = -1;
+    }
+    // Property 0: 4-slot property (e.g. res-all) across slots 0..3.
+    props[0].funcs[0] = 1; props[0].stats[0] = 39;
+    props[0].funcs[1] = 1; props[0].stats[1] = 41;
+    props[0].funcs[2] = 1; props[0].stats[2] = 43;
+    props[0].funcs[3] = 1; props[0].stats[3] = 45;
+    // Property 1: single extra stat 39 to verify merging into one slot of a multi-slot property.
+    props[1].funcs[0] = 1; props[1].stats[0] = 39;
+    // Property 2: damage pair (15, 16) remains skipped.
+    props[2].funcs[0] = 15; props[2].funcs[1] = 16; props[2].stats[0] = 21; props[2].stats[1] = 22;
+    // Property 3: proc (11) remains skipped.
+    props[3].funcs[0] = 11; props[3].stats[0] = 99;
+
+    FUniqueRow uniques[2] = {};
+    for (auto& u : uniques) StatRangeFixture::clear_slots(u.props, 12);
+    uniques[0].props[0] = {0, 0, 25, 40};
+    uniques[0].props[1] = {2, 0, 10, 20};
+    uniques[0].props[2] = {3, 0, 5, 15};
+    uniques[1].props[0] = {0, 0, 25, 40};
+    uniques[1].props[1] = {1, 0, 5, 10};
+
+    FDataTables tables{};
+    tables.properties_rows = props;
+    tables.properties_count = 4;
+    tables.uniqueitems_rows = uniques;
+    tables.uniqueitems_count = 2;
+
+    FItemData id{};
+    id.quality = C_QUALITY_UNIQUE;
+    id.flags = C_FLAG_IDENTIFIED;
+    id.file_index = 0;
+    FUnit item{};
+    item.type = C_UNIT_TYPE_ITEM;
+    item.data = &id;
+
+    ts.reset();
+    ts.data_tables_ret = &tables;
+    ItemRangeResult res = ComputeItemStatRanges(&item);
+    CR_CHECK(res.has_ranges);
+    CR_CHECK_EQ(res.entries.size(), size_t{4});
+    const int32_t expected_stats[4] = {39, 41, 43, 45};
+    for (size_t i = 0; i < 4; ++i) {
+        CR_CHECK_EQ(res.entries[i].stat_id, expected_stats[i]);
+        CR_CHECK_EQ(res.entries[i].min_val, 25);
+        CR_CHECK_EQ(res.entries[i].max_val, 40);
+    }
+
+    id.file_index = 1;
+    ItemRangeResult merged = ComputeItemStatRanges(&item);
+    CR_CHECK_EQ(merged.entries.size(), size_t{4});
+    CR_CHECK_EQ(merged.entries[0].stat_id, 39);
+    CR_CHECK_EQ(merged.entries[0].min_val, 30);
+    CR_CHECK_EQ(merged.entries[0].max_val, 50);
+    CR_CHECK_EQ(merged.entries[1].stat_id, 41);
+    CR_CHECK_EQ(merged.entries[1].min_val, 25);
+    CR_CHECK_EQ(merged.entries[1].max_val, 40);
+}
+
+static void test_stat_range_grouped_dgrp_matching() {
+    FPropRow props[2] = {};
+    for (auto& p : props) {
+        for (auto& f : p.funcs) f = 0;
+        for (auto& s : p.stats) s = -1;
+    }
+    props[0].funcs[0] = 1; props[0].stats[0] = 39;
+    props[0].funcs[1] = 1; props[0].stats[1] = 41;
+    props[0].funcs[2] = 1; props[0].stats[2] = 43;
+    props[0].funcs[3] = 1; props[0].stats[3] = 45;
+    props[1].funcs[0] = 1; props[1].stats[0] = 10;
+
+    FUniqueRow uniques[1] = {};
+    StatRangeFixture::clear_slots(uniques[0].props, 12);
+    uniques[0].props[0] = {0, 0, 25, 40};
+    uniques[0].props[1] = {1, 0, 10, 20};
+
+    FDataTables tables{};
+    tables.properties_rows = props;
+    tables.properties_count = 2;
+    tables.uniqueitems_rows = uniques;
+    tables.uniqueitems_count = 1;
+
+    FItemData id{};
+    id.quality = C_QUALITY_UNIQUE;
+    id.flags = C_FLAG_IDENTIFIED;
+    id.file_index = 0;
+    FUnit item{};
+    item.type = C_UNIT_TYPE_ITEM;
+    item.data = &id;
+
+    FRootUi kbUi{};
+    kbUi.input_source = 0;
+
+    // Grouped tooltip line: all 4 stats format to "All Resistances +35" with use_dgrp=1, tagged once.
+    {
+        ts.reset();
+        g_root_ui_ptr = &kbUi;
+        ts.data_tables_ret = &tables;
+        ts.settings.item_stat_ranges = true;
+        ts.input_key_down_ret = true;
+        ts.rolled_stats[0] = {39, 0, 35};
+        ts.rolled_stats[1] = {41, 0, 35};
+        ts.rolled_stats[2] = {43, 0, 35};
+        ts.rolled_stats[3] = {45, 0, 35};
+        ts.rolled_stats[4] = {10, 0, 14};
+        ts.rolled_stat_count = 5;
+        ts.format_entries[0] = {39, 0, 1, "Fire Resist +%d%%",      "All Resistances +%d"};
+        ts.format_entries[1] = {41, 0, 1, "Lightning Resist +%d%%", "All Resistances +%d"};
+        ts.format_entries[2] = {43, 0, 1, "Cold Resist +%d%%",      "All Resistances +%d"};
+        ts.format_entries[3] = {45, 0, 1, "Poison Resist +%d%%",    "All Resistances +%d"};
+        ts.format_entries[4] = {10, 0, 1, "+%d to Strength",        nullptr};
+        ts.format_entry_count = 5;
+        setup_range_loc();
+
+        char buf[] = "\xEE\x81\xBE" "3All Resistances +35\n\xEE\x81\xBE" "3+14 to Strength\nAmulet";
+        call_build_tooltip(*g_et, buf, &item);
+        dispatch_tooltip(*g_et, buf);
+        CR_CHECK(ts.orig_dispatch_text_str ==
+                 "\xEE\x81\xBE" "3All Resistances +35 [25-40]\n"
+                 "\xEE\x81\xBE" "3+14 to Strength [10-20]\n"
+                 "Amulet");
+    }
+
+    // Ungrouped tooltip lines match in pass 1 (use_dgrp=0).
+    {
+        ts.reset();
+        g_root_ui_ptr = &kbUi;
+        ts.data_tables_ret = &tables;
+        ts.settings.item_stat_ranges = true;
+        ts.input_key_down_ret = true;
+        ts.rolled_stats[0] = {39, 0, 35};
+        ts.rolled_stats[1] = {41, 0, 35};
+        ts.rolled_stats[2] = {43, 0, 35};
+        ts.rolled_stats[3] = {45, 0, 35};
+        ts.rolled_stat_count = 4;
+        ts.format_entries[0] = {39, 0, 1, "Fire Resist +%d%%",      "All Resistances +%d"};
+        ts.format_entries[1] = {41, 0, 1, "Lightning Resist +%d%%", "All Resistances +%d"};
+        ts.format_entries[2] = {43, 0, 1, "Cold Resist +%d%%",      "All Resistances +%d"};
+        ts.format_entries[3] = {45, 0, 1, "Poison Resist +%d%%",    "All Resistances +%d"};
+        ts.format_entry_count = 4;
+        setup_range_loc();
+
+        char buf[] = "Fire Resist +35%\nLightning Resist +35%\nCold Resist +35%\nPoison Resist +35%\nShield";
+        call_build_tooltip(*g_et, buf, &item);
+        dispatch_tooltip(*g_et, buf);
+        CR_CHECK(ts.orig_dispatch_text_str ==
+                 "Fire Resist +35% [25-40]\n"
+                 "Lightning Resist +35% [25-40]\n"
+                 "Cold Resist +35% [25-40]\n"
+                 "Poison Resist +35% [25-40]\n"
+                 "Shield");
+    }
+
+    g_root_ui_ptr = nullptr;
+}
+
+static void test_e07e_color_escape_stripping() {
+    StatRangeFixture fx;
+    FItemData id{};
+    id.quality = C_QUALITY_UNIQUE;
+    id.flags = C_FLAG_IDENTIFIED;
+    id.file_index = 2;
+    FUnit item{};
+    item.type = C_UNIT_TYPE_ITEM;
+    item.data = &id;
+
+    FRootUi kbUi{};
+    kbUi.input_source = 0;
+
+    // Inline stat range matching strips U+E07E + color-code byte from both tooltip and formatted line.
+    {
+        ts.reset();
+        g_root_ui_ptr = &kbUi;
+        ts.data_tables_ret = &fx.tables;
+        ts.settings.item_stat_ranges = true;
+        ts.input_key_down_ret = true;
+        ts.rolled_stats[0] = {10, 0, 18};
+        ts.rolled_stats[1] = {20, 0, 75};
+        ts.rolled_stats[2] = {40, 0, 22};
+        ts.rolled_stat_count = 3;
+        ts.format_entries[0] = {10, 0, 1, "+%d to Strength"};
+        ts.format_entries[1] = {20, 0, 1, "+%d to Life"};
+        ts.format_entries[2] = {40, 0, 1, "\xEE\x81\xBE" "3+%d to All Resistances"};
+        ts.format_entry_count = 3;
+        setup_range_loc();
+
+        char buf[] =
+            "\xEE\x81\xBE" "3+18 to Strength\n"
+            "\xEE\x81\xBE" "0\xEE\x81\xBE" "3+75 to Life\n"
+            "\xEE\x81\xBE" "4+22 to All Resistances\n"
+            "\xEE\x81\xBE" "4Unique Armor";
+        call_build_tooltip(*g_et, buf, &item);
+        dispatch_tooltip(*g_et, buf);
+        CR_CHECK(ts.orig_dispatch_text_str ==
+                 "\xEE\x81\xBE" "3+18 to Strength [10-25]\n"
+                 "\xEE\x81\xBE" "0\xEE\x81\xBE" "3+75 to Life [50-100]\n"
+                 "\xEE\x81\xBE" "4+22 to All Resistances [15-30]\n"
+                 "\xEE\x81\xBE" "4Unique Armor");
+    }
+
+    // Tooltip contribution anchor matching strips U+E07E + color-code byte from lines and anchor keys.
+    {
+        ts.reset();
+        loc("newline", "\n");
+        loc("ItemStats1h", "\xEE\x81\xBE" "0Defense: %d");
+        loc("ItemStats1e", "Required Strength: %d");
+        const char* native =
+            "Helm\n"
+            "\xEE\x81\xBE" "3Defense: 450\n"
+            "\xEE\x81\xBE" "0\xEE\x81\xBE" "1Required Strength: 100";
+        RecordTooltipText(&item, native, false);
+        g_wire_batch = {
+            make_wire_v2(0, 2, 1, 0, 0, 0, "AboveDef"),
+            make_wire_v2(0, 3, 6, 0, 0, 0, "BelowStr"),
+        };
+        ts.tooltip_listener_hook = &emit_wire_batch;
+
+        EX<uint64_t(const char*, void*, void*, const char*)>(1100)(native, nullptr, nullptr, nullptr);
+        CR_CHECK(ts.orig_dispatch_text_str ==
+                 "Helm\n"
+                 "AboveDef\n"
+                 "\xEE\x81\xBE" "3Defense: 450\n"
+                 "\xEE\x81\xBE" "0\xEE\x81\xBE" "1Required Strength: 100\n"
+                 "BelowStr");
+    }
+
+    g_root_ui_ptr = nullptr;
+}
+
+static void test_unmatched_stat_omitted_and_null_safe_footer() {
+    StatRangeFixture fx;
+    FItemData id{};
+    id.quality = C_QUALITY_UNIQUE;
+    id.flags = C_FLAG_IDENTIFIED;
+    id.file_index = 0;
+    FUnit item{};
+    item.type = C_UNIT_TYPE_ITEM;
+    item.data = &id;
+
+    FRootUi kbUi{};
+    kbUi.input_source = 0;
+
+    // Unmatched stats are silently omitted (no raw "Stat N:" fallback) and null footer becomes "".
+    {
+        ts.reset();
+        g_root_ui_ptr = &kbUi;
+        ts.data_tables_ret = &fx.tables;
+        ts.settings.item_stat_ranges = true;
+        ts.input_key_down_ret = true;
+        ts.rolled_stats[0] = {10, 0, 18};
+        ts.rolled_stats[1] = {40, 0, 0};
+        ts.rolled_stat_count = 2;
+        ts.format_entries[0] = {10, 0, 1, "+%d to Strength"};
+        ts.format_entries[1] = {40, 0, 1, "+%d to All Resistances"};
+        ts.format_entry_count = 2;
+        setup_range_loc();
+
+        char buf[] = "+18 to Strength\nUnique Crown";
+        call_build_tooltip(*g_et, buf, &item);
+        FOpts opts{};
+        EX<uint64_t(const char*, void*, void*, const char*)>(1100)(buf, nullptr, &opts, nullptr);
+        CR_CHECK(ts.orig_dispatch_text_str == "+18 to Strength [10-25]\nUnique Crown");
+        CR_CHECK(ts.orig_dispatch_text_str.find("Stat ") == std::string::npos);
+        CR_CHECK(ts.orig_dispatch_footer != nullptr);
+        CR_CHECK(ts.orig_dispatch_footer_str.empty());
+    }
+
+    // When zero stats match any tooltip line, tooltip text is unchanged and no raw lines are appended.
+    {
+        ts.reset();
+        g_root_ui_ptr = &kbUi;
+        ts.data_tables_ret = &fx.tables;
+        ts.settings.item_stat_ranges = true;
+        ts.input_key_down_ret = true;
+        setup_range_loc();
+
+        char buf[] = "Unique Crown";
+        call_build_tooltip(*g_et, buf, &item);
+        dispatch_tooltip(*g_et, buf);
+        CR_CHECK(ts.orig_dispatch_text_str == "Unique Crown");
+        CR_CHECK(ts.orig_dispatch_text_str.find("Stat ") == std::string::npos);
+    }
+
+    // Tooltip text changed via contribution with null options and null footer passes non-null "".
+    {
+        ts.reset();
+        loc("newline", "\n");
+        const char* native = "Simple Crown";
+        RecordTooltipText(&item, native, false);
+        g_wire_batch = {make_wire_v2(0, 0, 0, 0, 0, 0, "Header")};
+        ts.tooltip_listener_hook = &emit_wire_batch;
+
+        EX<uint64_t(const char*, void*, void*, const char*)>(1100)(native, nullptr, nullptr, nullptr);
+        CR_CHECK(ts.orig_dispatch_text_str == "Header\nSimple Crown");
+        CR_CHECK(ts.orig_dispatch_footer != nullptr);
+        CR_CHECK(ts.orig_dispatch_footer_str.empty());
+    }
+
+    g_root_ui_ptr = nullptr;
+}
+
+static void test_stat_range_magic_list_enhanced_defense_and_fallback() {
+    ScopedMainBindingsRestore restore;
+    ol::cr::Bindings b;
+    register_all(b);
+    ol::cr::ExportTable t;
+    CR_CHECK(ol_cr_export_table_register(
+        t.get(), 1241, "ReadWideListStat",
+        reinterpret_cast<void(*)(void)>(&fake_wide_read_list_stat)));
+    CR_CHECK(ol_cr_export_table_register(
+        t.get(), 1243, "ReadWideUnitStat",
+        reinterpret_cast<void(*)(void)>(&fake_wide_read_unit_stat)));
+    ol_cr_register_items(t.get(), b.get());
+
+    FPropRow props[2] = {};
+    for (auto& p : props) {
+        for (auto& f : p.funcs) f = 0;
+        for (auto& s : p.stats) s = -1;
+    }
+    props[0].funcs[0] = 2; props[0].stats[0] = 16;
+    props[1].funcs[0] = 1; props[1].stats[0] = 10;
+
+    FUniqueRow uniques[1] = {};
+    StatRangeFixture::clear_slots(uniques[0].props, 12);
+    uniques[0].props[0] = {0, 0, 301, 350};
+    uniques[0].props[1] = {1, 0, 10, 25};
+
+    FDataTables tables{};
+    tables.properties_rows = props;
+    tables.properties_count = 2;
+    tables.uniqueitems_rows = uniques;
+    tables.uniqueitems_count = 1;
+
+    FItemData id{};
+    id.quality = C_QUALITY_UNIQUE;
+    id.flags = C_FLAG_IDENTIFIED;
+    id.file_index = 0;
+    FUnit item{};
+    item.type = C_UNIT_TYPE_ITEM;
+    item.data = &id;
+    item.data_version = 2;
+    int item_magic_list = 0;
+
+    FRootUi kbUi{};
+    kbUi.input_source = 0;
+
+    ts.reset();
+    g_root_ui_ptr = &kbUi;
+    ts.data_tables_ret = &tables;
+    ts.settings.item_stat_ranges = true;
+    ts.input_key_down_ret = true;
+    ts.magic_stats[0] = {&item, &item_magic_list, 16, 0, 350};
+    ts.magic_stat_count = 1;
+    ts.wide_rolled_stats[0] = {16, 0, 0};
+    ts.wide_rolled_stats[1] = {10, 0, 18};
+    ts.wide_rolled_stat_count = 2;
+    ts.format_entries[0] = {16, 0, 1, "+%d%% Enhanced Defense"};
+    ts.format_entries[1] = {10, 0, 1, "+%d to Strength"};
+    ts.format_entry_count = 2;
+    setup_range_loc();
+
+    ItemRangeResult res = ComputeItemStatRanges(&item);
+    CR_CHECK(res.has_ranges);
+    CR_CHECK_EQ(res.entries.size(), size_t{2});
+    CR_CHECK(res.entries[0].has_rolled);
+    CR_CHECK_EQ(res.entries[0].stat_id, 16);
+    CR_CHECK_EQ(res.entries[0].rolled, 350);
+    CR_CHECK(res.entries[1].has_rolled);
+    CR_CHECK_EQ(res.entries[1].stat_id, 10);
+    CR_CHECK_EQ(res.entries[1].rolled, 18);
+    CR_CHECK_EQ(ts.last_find_mod_flag, static_cast<uint32_t>(C_SL_CHARGE_HOLDER));
+    CR_CHECK_EQ(ts.last_list_stat_dc, uint8_t{2});
+    CR_CHECK_EQ(ts.magic_list_calls, 2);
+    CR_CHECK_EQ(ts.wide_stat_calls, 1);
+
+    char buf[] = "\xEE\x81\xBE" "3+350% Enhanced Defense\n\xEE\x81\xBE" "3+18 to Strength\nPlate Mail";
+    call_build_tooltip(t, buf, &item);
+    dispatch_tooltip(t, buf);
+    CR_CHECK(ts.orig_dispatch_text_str ==
+             "\xEE\x81\xBE" "3+350% Enhanced Defense [301-350]\n"
+             "\xEE\x81\xBE" "3+18 to Strength [10-25]\n"
+             "Plate Mail");
+
+    g_root_ui_ptr = nullptr;
+}
+
+static void test_stat_range_socketed_item_magic_list_summing() {
+    ScopedMainBindingsRestore restore;
+    ol::cr::Bindings b;
+    register_all(b);
+    ol::cr::ExportTable t;
+    CR_CHECK(ol_cr_export_table_register(
+        t.get(), 1241, "ReadWideListStat",
+        reinterpret_cast<void(*)(void)>(&fake_wide_read_list_stat)));
+    CR_CHECK(ol_cr_export_table_register(
+        t.get(), 1243, "ReadWideUnitStat",
+        reinterpret_cast<void(*)(void)>(&fake_wide_read_unit_stat)));
+    ol_cr_register_items(t.get(), b.get());
+
+    FPropRow props[1] = {};
+    for (auto& f : props[0].funcs) f = 0;
+    for (auto& s : props[0].stats) s = -1;
+    props[0].funcs[0] = 2; props[0].stats[0] = 16;
+
+    FUniqueRow uniques[1] = {};
+    StatRangeFixture::clear_slots(uniques[0].props, 12);
+    uniques[0].props[0] = {0, 0, 200, 300};
+
+    FDataTables tables{};
+    tables.properties_rows = props;
+    tables.properties_count = 1;
+    tables.uniqueitems_rows = uniques;
+    tables.uniqueitems_count = 1;
+
+    FItemData id{};
+    id.quality = C_QUALITY_UNIQUE;
+    id.flags = C_FLAG_IDENTIFIED;
+    id.file_index = 0;
+    FUnit item{};
+    item.type = C_UNIT_TYPE_ITEM;
+    item.data = &id;
+    FUnit gem1{};
+    gem1.type = C_UNIT_TYPE_ITEM;
+    FUnit gem2{};
+    gem2.type = C_UNIT_TYPE_ITEM;
+    FInventory sock_inv{};
+    int item_list = 0;
+    int gem1_list = 0;
+    int gem2_list = 0;
+
+    FRootUi kbUi{};
+    kbUi.input_source = 0;
+
+    ts.reset();
+    g_root_ui_ptr = &kbUi;
+    ts.data_tables_ret = &tables;
+    ts.settings.item_stat_ranges = true;
+    ts.input_key_down_ret = true;
+    ts.inventory_ret = &sock_inv;
+    ts.socket_items[0] = &gem1;
+    ts.socket_items[1] = &gem2;
+    ts.socket_item_count = 2;
+    ts.magic_stats[0] = {&item, &item_list, 16, 0, 250};
+    ts.magic_stats[1] = {&gem1, &gem1_list, 16, 0, 40};
+    ts.magic_stats[2] = {&gem2, &gem2_list, 16, 0, 60};
+    ts.magic_stat_count = 3;
+    ts.wide_rolled_stats[0] = {16, 0, 0};
+    ts.wide_rolled_stat_count = 1;
+    ts.format_entries[0] = {16, 0, 1, "+%d%% Enhanced Defense"};
+    ts.format_entry_count = 1;
+    setup_range_loc();
+
+    ItemRangeResult res = ComputeItemStatRanges(&item);
+    CR_CHECK(res.has_ranges);
+    CR_CHECK_EQ(res.entries.size(), size_t{1});
+    CR_CHECK_EQ(res.entries[0].rolled, 350);
+
+    char buf[] = "+350% Enhanced Defense\nSocketed Armor";
+    call_build_tooltip(t, buf, &item);
+    dispatch_tooltip(t, buf);
+    CR_CHECK(ts.orig_dispatch_text_str == "+350% Enhanced Defense [200-300]\nSocketed Armor");
+
+    // Cycle in socket list terminates without double-counting.
+    ts.socket_cycle_target = &gem1;
+    ItemRangeResult cyc = ComputeItemStatRanges(&item);
+    CR_CHECK(cyc.has_ranges);
+    CR_CHECK_EQ(cyc.entries.size(), size_t{1});
+    CR_CHECK_EQ(cyc.entries[0].rolled, 350);
+
+    g_root_ui_ptr = nullptr;
+}
+
+static void test_stat_range_dmg_percent_func7_single_and_range() {
+    ScopedMainBindingsRestore restore;
+    ol::cr::Bindings b;
+    register_all(b);
+    ol::cr::ExportTable t;
+    CR_CHECK(ol_cr_export_table_register(
+        t.get(), 1241, "ReadWideListStat",
+        reinterpret_cast<void(*)(void)>(&fake_wide_read_list_stat)));
+    CR_CHECK(ol_cr_export_table_register(
+        t.get(), 1243, "ReadWideUnitStat",
+        reinterpret_cast<void(*)(void)>(&fake_wide_read_unit_stat)));
+    ol_cr_register_items(t.get(), b.get());
+
+    FPropRow props[1] = {};
+    for (auto& f : props[0].funcs) f = 0;
+    for (auto& s : props[0].stats) s = -1;
+    props[0].funcs[0] = 7;
+
+    FUniqueRow uniques[1] = {};
+    StatRangeFixture::clear_slots(uniques[0].props, 12);
+    uniques[0].props[0] = {0, 0, 150, 220};
+
+    FDataTables tables{};
+    tables.properties_rows = props;
+    tables.properties_count = 1;
+    tables.uniqueitems_rows = uniques;
+    tables.uniqueitems_count = 1;
+
+    FItemData id{};
+    id.quality = C_QUALITY_UNIQUE;
+    id.flags = C_FLAG_IDENTIFIED;
+    id.file_index = 0;
+    FUnit item{};
+    item.type = C_UNIT_TYPE_ITEM;
+    item.data = &id;
+    int item_list = 0;
+
+    FRootUi kbUi{};
+    kbUi.input_source = 0;
+
+    // Equal min/max Enhanced Damage uses localized strModEnhancedDamage (%+d%% retail format).
+    {
+        ts.reset();
+        g_root_ui_ptr = &kbUi;
+        ts.data_tables_ret = &tables;
+        ts.settings.item_stat_ranges = true;
+        ts.input_key_down_ret = true;
+        ts.magic_stats[0] = {&item, &item_list, 18, 0, 200};
+        ts.magic_stats[1] = {&item, &item_list, 17, 0, 200};
+        ts.magic_stat_count = 2;
+        ts.wide_rolled_stats[0] = {18, 0, 0};
+        ts.wide_rolled_stats[1] = {17, 0, 0};
+        ts.wide_rolled_stat_count = 2;
+        ts.format_entries[0] = {18, 0, 1, "+%d%% Enhanced Minimum Damage"};
+        ts.format_entry_count = 1;
+        setup_range_loc();
+        loc("strModEnhancedDamage", "%+d%% Enhanced Damage");
+
+        ItemRangeResult res = ComputeItemStatRanges(&item);
+        CR_CHECK(res.has_ranges);
+        CR_CHECK_EQ(res.entries.size(), size_t{1});
+        CR_CHECK_EQ(res.entries[0].stat_id, 18);
+        CR_CHECK_EQ(res.entries[0].param, 0);
+        CR_CHECK_EQ(res.entries[0].min_val, 150);
+        CR_CHECK_EQ(res.entries[0].max_val, 220);
+        CR_CHECK_EQ(res.entries[0].rolled, 200);
+
+        char buf[] = "\xEE\x81\xBE" "3+200% Enhanced Damage\nWar Axe";
+        call_build_tooltip(t, buf, &item);
+        dispatch_tooltip(t, buf);
+        CR_CHECK(ts.orig_dispatch_text_str ==
+                 "\xEE\x81\xBE" "3+200% Enhanced Damage [150-220]\nWar Axe");
+    }
+
+    // Works when ItemStatCostRow returns null for stat 18 and with non-English word order.
+    {
+        ts.reset();
+        g_root_ui_ptr = &kbUi;
+        ts.data_tables_ret = &tables;
+        ts.settings.item_stat_ranges = true;
+        ts.input_key_down_ret = true;
+        ts.magic_stats[0] = {&item, &item_list, 18, 0, 200};
+        ts.magic_stats[1] = {&item, &item_list, 17, 0, 200};
+        ts.magic_stat_count = 2;
+        setup_range_loc();
+        loc("strModEnhancedDamage", "Enhanced Damage %+d%%");
+
+        char buf[] = "Enhanced Damage +200%\nWar Axe";
+        call_build_tooltip(t, buf, &item);
+        dispatch_tooltip(t, buf);
+        CR_CHECK(ts.orig_dispatch_text_str == "Enhanced Damage +200% [150-220]\nWar Axe");
+    }
+
+    // Distinct min/max Enhanced Damage uses strModEnhancedDamageRange.
+    {
+        ts.reset();
+        g_root_ui_ptr = &kbUi;
+        ts.data_tables_ret = &tables;
+        ts.settings.item_stat_ranges = true;
+        ts.input_key_down_ret = true;
+        ts.magic_stats[0] = {&item, &item_list, 18, 0, 180};
+        ts.magic_stats[1] = {&item, &item_list, 17, 0, 215};
+        ts.magic_stat_count = 2;
+        setup_range_loc();
+        loc("strModEnhancedDamage", "%+d%% Enhanced Damage");
+        loc("strModEnhancedDamageRange", "%+d-%d%% Enhanced Damage");
+
+        char buf[] = "+180-215% Enhanced Damage\nWar Axe";
+        call_build_tooltip(t, buf, &item);
+        dispatch_tooltip(t, buf);
+        CR_CHECK(ts.orig_dispatch_text_str == "+180-215% Enhanced Damage [150-220]\nWar Axe");
+    }
+
+    g_root_ui_ptr = nullptr;
+}
+
 int main(int argc, char** argv) {
     g_self_path = argc > 0 ? argv[0] : nullptr;
     if (argc > 1 && std::strcmp(argv[1], "--v5-child") == 0) {
@@ -3906,6 +5392,22 @@ int main(int argc, char** argv) {
     test_unbound_layouts();
     test_unbound_fields();
     test_tooltip_listeners_c_abi_visitor();
+    test_tooltip_action_footer_placement();
+    test_tooltip_region_boundaries_with_and_without_anchors();
+    test_tooltip_anchors_and_color_codes();
+    test_tooltip_missing_anchor_fallbacks_and_attack_speed();
+    test_tooltip_ordering_tiebreakers();
+    test_tooltip_wire_v1_compat_and_validation();
+    test_tooltip_contributions_after_stat_ranges();
+    test_controller_legend_removal_and_tick_sweep();
+    test_stat_range_wide_full_stat_precedence();
+    test_stat_range_multi_slot_property();
+    test_stat_range_grouped_dgrp_matching();
+    test_e07e_color_escape_stripping();
+    test_unmatched_stat_omitted_and_null_safe_footer();
+    test_stat_range_magic_list_enhanced_defense_and_fallback();
+    test_stat_range_socketed_item_magic_list_summing();
+    test_stat_range_dmg_percent_func7_single_and_range();
 
     std::printf("\n%d/%d tests passed\n",
                 cr_test::g_tests_run - cr_test::g_tests_failed,

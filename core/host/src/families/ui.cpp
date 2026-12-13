@@ -103,6 +103,37 @@ public:
 		return provider_.VisitActiveChildLayouts(stockPanel, controllerLayout, visitor, visitorUserData);
 	}
 
+	bool onPanelVisitControllerRoutes(bool clearDirty, ol_panel_controller_route_visitor_fn visitor,
+	                                  void* visitorUserData) noexcept override {
+		if (visitor == nullptr) {
+			return provider_.VisitControllerRoutes(clearDirty, nullptr, nullptr);
+		}
+		struct VisitorContext {
+			ol_panel_controller_route_visitor_fn visitor;
+			void*                                userData;
+		} context {visitor, visitorUserData};
+		return provider_.VisitControllerRoutes(
+		    clearDirty,
+		    [](const frontend::PanelProvider::ControllerRouteSnapshot& snapshot, void* userData) {
+			    const auto* ctx = static_cast<const VisitorContext*>(userData);
+			    ol_panel_controller_route route {};
+			    route.structSize = static_cast<uint32_t>(sizeof(route));
+			    route.placement  = snapshot.placement;
+			    route.flags      = snapshot.flags;
+			    route.panelName  = snapshot.panelName.c_str();
+			    route.labelKey   = snapshot.labelKey.c_str();
+			    route.dirty      = snapshot.dirty ? 1u : 0u;
+			    route.applied    = snapshot.applied ? 1u : 0u;
+			    route.active     = snapshot.active ? 1u : 0u;
+			    ctx->visitor(&route, ctx->userData);
+		    },
+		    &context);
+	}
+
+	bool onPanelSetControllerRouteActive(bool active) noexcept override {
+		return provider_.SetControllerRouteActive(active);
+	}
+
 private:
 	frontend::PanelProvider& provider_;
 	UiMessageReader&         reader_;

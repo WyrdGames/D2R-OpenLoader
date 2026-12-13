@@ -350,6 +350,26 @@ enum class SettingsTab : uint8_t {
 	return tab != SettingsTab::GameCreation;
 }
 
+enum class OptionsPanelAction : uint8_t {
+	None = 0,
+	ApplyChanges,
+	ResetToDefaults,
+};
+
+[[nodiscard]] constexpr OptionsPanelAction RouteOptionsPanelMessage(
+	bool olPanelVisible, SettingsTab activeTab, std::string_view target, std::string_view command) noexcept {
+	if (!olPanelVisible || !IsOpenLoaderTab(activeTab) || target != "OptionsPanelMessage") {
+		return OptionsPanelAction::None;
+	}
+	if (command == "AcceptChanges") {
+		return OptionsPanelAction::ApplyChanges;
+	}
+	if (command == "ResetToDefaults") {
+		return OptionsPanelAction::ResetToDefaults;
+	}
+	return OptionsPanelAction::None;
+}
+
 struct SettingsPanelFrameActions {
 	bool reloadDrafts         = false;
 	bool renderTabStrip       = false;

@@ -98,7 +98,14 @@ struct TooltipContributionWire {
     uint32_t    reserved;
     const char* text;
     const char* anchor;
+    uint32_t    region;
+    uint32_t    anchorId;
+    uint32_t    fallback;
+    int32_t     slot;
 };
+
+inline constexpr uint32_t kTooltipContributionWireV1Size =
+    static_cast<uint32_t>(offsetof(TooltipContributionWire, anchor) + sizeof(const char*));
 
 using TooltipContributionVisitorFn = void (*)(const TooltipContributionWire* contrib, void* userData);
 
@@ -111,7 +118,12 @@ static_assert(offsetof(TooltipContributionWire, reserved) == 12);
 #if UINTPTR_MAX == 0xFFFFFFFFFFFFFFFFu
 static_assert(offsetof(TooltipContributionWire, text) == 16);
 static_assert(offsetof(TooltipContributionWire, anchor) == 24);
-static_assert(sizeof(TooltipContributionWire) == 32);
+static_assert(kTooltipContributionWireV1Size == 32);
+static_assert(offsetof(TooltipContributionWire, region) == 32);
+static_assert(offsetof(TooltipContributionWire, anchorId) == 36);
+static_assert(offsetof(TooltipContributionWire, fallback) == 40);
+static_assert(offsetof(TooltipContributionWire, slot) == 44);
+static_assert(sizeof(TooltipContributionWire) == 48);
 #endif
 
 struct StatRangeAnalysis {

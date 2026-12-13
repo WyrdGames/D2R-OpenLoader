@@ -208,6 +208,19 @@ uint8_t OL_CALL onPanelVisitChildLayouts(void* /*userData*/, uint32_t stockPanel
                ? 1u
                : 0u;
 }
+uint8_t OL_CALL onPanelVisitControllerRoutes(void* /*userData*/, uint8_t clearDirty,
+                                             ol_panel_controller_route_visitor_fn visitor,
+                                             void* visitorUserData) noexcept {
+    internal::GameEventSink* events = gameEvents();
+    return events != nullptr &&
+                   events->onPanelVisitControllerRoutes(clearDirty != 0, visitor, visitorUserData)
+               ? 1u
+               : 0u;
+}
+uint8_t OL_CALL onPanelSetControllerRouteActive(void* /*userData*/, uint8_t active) noexcept {
+    internal::GameEventSink* events = gameEvents();
+    return events != nullptr && events->onPanelSetControllerRouteActive(active != 0) ? 1u : 0u;
+}
 uint32_t OL_CALL onKeybindEnumActions(void* /*userData*/, ol_keybind_action_visitor_fn visitor,
                                       void* visitorUserData) noexcept {
     internal::GameEventSink* events = gameEvents();
@@ -457,6 +470,8 @@ ol_core_callbacks coreCallbacks() noexcept {
     callbacks.onKeybindKeyText = &onKeybindKeyText;
     callbacks.onKeybindIsBound = &onKeybindIsBound;
     callbacks.onKeybindPanelEvent = &onKeybindPanelEvent;
+    callbacks.onPanelVisitControllerRoutes = &onPanelVisitControllerRoutes;
+    callbacks.onPanelSetControllerRouteActive = &onPanelSetControllerRouteActive;
     return callbacks;
 }
 

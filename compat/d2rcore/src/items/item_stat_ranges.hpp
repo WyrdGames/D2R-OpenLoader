@@ -26,9 +26,11 @@ struct ItemRangeResult {
 };
 
 using ReadWideUnitBaseStatFn = int32_t (*)(void*, uint32_t, uint32_t);
+using ReadWideListStatFn     = int32_t (*)(uint8_t, void*, uint32_t, uint32_t);
 
 void InitStatRanges(const ol_cr_bindings_t* bindings,
-                    ReadWideUnitBaseStatFn wide_read_unit_base_stat = nullptr);
+                    ReadWideUnitBaseStatFn wide_read_unit_base_stat = nullptr,
+                    ReadWideListStatFn wide_read_list_stat = nullptr);
 ItemRangeResult ComputeItemStatRanges(void* item);
 StatRangeAnalysis DefaultAnalyseItemRanges(void* item);
 ItemRangeResult TakeLastStatRangeResult(void* item);

@@ -98,6 +98,7 @@ extern "C" size_t ol_cr_register_all(ol_cr_export_table_t *exports,
     if (!exports || !bindings) return 0;
     ol::cr::fallback::attach(bindings);
     for (const auto &g : kGroups) g.reg(exports, bindings);
+    ol_cr_noname_set_overlay_tick(&ol_cr_items_tick_controller_legend);
     if (ol_cr_record_enabled()) ol_cr_record_attach(exports);
     return ol_cr_export_table_count(exports);
 }

@@ -149,7 +149,7 @@ if(OPENLOADER_BUILD_TESTS AND NOT OPENLOADER_WINDOWS_TARGETS)
   add_test(NAME ol_toml_patch_tests COMMAND ol_toml_patch_tests)
   set_tests_properties(ol_toml_patch_tests PROPERTIES TIMEOUT 60)
 
-  add_executable(ol_multiplayer_ui_tests core/host/tests/multiplayer_ui_tests.cpp)
+  add_executable(ol_multiplayer_ui_tests core/host/src/families/multiplayer_ui_layout.cpp core/host/tests/multiplayer_ui_tests.cpp)
   target_include_directories(ol_multiplayer_ui_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/core/host/include")
   add_test(NAME ol_multiplayer_ui_tests COMMAND ol_multiplayer_ui_tests)
   set_tests_properties(ol_multiplayer_ui_tests PROPERTIES TIMEOUT 60)

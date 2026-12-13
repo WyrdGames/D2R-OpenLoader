@@ -9,8 +9,14 @@ namespace {
 std::string BuildRecentRowsJson() {
 	std::string out;
 	for (int i = 0; i < 5; ++i) {
-		const int         y   = 515 + i * 96;
-		const std::string idx = std::to_string(i);
+		const int         y          = 515 + i * 96;
+		const std::string idx        = std::to_string(i);
+		const std::string upBtn      = i == 0 ? "MpJoinActionBtn" : ("MpRecentBtn" + std::to_string(i - 1));
+		const std::string upDel      = i == 0 ? "MpJoinActionBtn" : ("MpRecentDel" + std::to_string(i - 1));
+		const std::string downBtnNav = i < 4 ? (R"({ "name": "MpRecentBtn)" + std::to_string(i + 1) + R"(" })")
+		                                     : std::string(R"({ "panelBoundary": true })");
+		const std::string downDelNav = i < 4 ? (R"({ "name": "MpRecentDel)" + std::to_string(i + 1) + R"(" })")
+		                                     : std::string(R"({ "panelBoundary": true })");
 		out += R"(,
 						{
 							"type": "Widget",
@@ -30,12 +36,22 @@ std::string BuildRecentRowsJson() {
 										"filename": "FrontEnd\\HD\\Final\\FrontEnd_ButtonMed",
 										"hoveredFrame": 3,
 										"disabledFrame": 2,
+										"focusIndicatorFilename": "Controller/HoverImages/FrontEndButtonMed",
 										"textString": "",
 										"text/style": "$StyleFEButtonText",
 										"textColor": "$LightButtonTextColor",
 										"sound": "select",
 										"onClickMessage": "PanelManager:OpenPanel:OLMultiplayer:RecentSelect)"
-		       + idx + R"("
+		       + idx + R"(",
+										"navigation": {
+											"up": { "name": ")"
+		       + upBtn + R"(" },
+											"down": )"
+		       + downBtnNav + R"(,
+											"left": { "panelBoundary": true },
+											"right": { "name": "MpRecentDel)"
+		       + idx + R"(" }
+										}
 									}
 								},
 								{
@@ -46,9 +62,19 @@ std::string BuildRecentRowsJson() {
 										"rect": { "x": 1120, "y": 4 },
 										"filename": "PANEL\\closebtn_4x",
 										"hoveredFrame": 3,
+										"focusIndicatorFilename": "Controller/HoverImages/CheckBox_Hover",
 										"sound": "select",
 										"onClickMessage": "PanelManager:OpenPanel:OLMultiplayer:RecentDelete)"
-		       + idx + R"("
+		       + idx + R"(",
+										"navigation": {
+											"up": { "name": ")"
+		       + upDel + R"(" },
+											"down": )"
+		       + downDelNav + R"(,
+											"left": { "name": "MpRecentBtn)"
+		       + idx + R"(" },
+											"right": { "panelBoundary": true }
+										}
 									}
 								}
 							]
@@ -59,13 +85,19 @@ std::string BuildRecentRowsJson() {
 
 }
 
-std::string BuildOpenLoaderMultiplayerPanelJson() {
+std::string BuildOpenLoaderMultiplayerPanelJson(bool controllerMode) {
+	const char* backgroundFilename =
+		controllerMode ? "Controller/Panel/MainPanelBG_Options" : "\\\\PANEL\\\\Options\\\\FrontEndOptionsBG";
+	const char* tabsX = controllerMode ? "156" : "112";
+
 	std::string json = R"json({
-	"type": "Panel",
+	"type": "Modal",
 	"name": "OpenLoaderMultiplayerPanel",
 	"fields": {
 		"priority": 9005,
-		"fitToParent": true
+		"fitToParent": true,
+		"isDismissable": false,
+		"defaultWidget": "MpHostActionBtn"
 	},
 	"children": [
 		{
@@ -95,7 +127,9 @@ std::string BuildOpenLoaderMultiplayerPanelJson() {
 					"type": "ImageWidget",
 					"name": "Background",
 					"fields": {
-						"filename": "\\PANEL\\Options\\FrontEndOptionsBG"
+						"filename": ")json";
+	json += backgroundFilename;
+	json += R"json("
 					}
 				},
 				{
@@ -114,113 +148,53 @@ std::string BuildOpenLoaderMultiplayerPanelJson() {
 						"rect": { "x": 1868, "y": 8 },
 						"filename": "PANEL\\closebtn_4x",
 						"hoveredFrame": 3,
+						"focusIndicatorFilename": "Controller/HoverImages/CheckBox_Hover",
 						"sound": "cursor_close_window_hd",
 						"onClickMessage": "PanelManager:OpenPanel:OLMultiplayer:Close",
 						"acceptsEscKeyEverywhere": true
 					}
 				},
 				{
-					"type": "Widget",
-					"name": "ModeTabs",
+					"type": "TabBarWidget",
+					"name": "MpModeTabs",
 					"fields": {
-						"rect": { "x": 110, "y": 155, "width": 1730, "height": 121 }
-					},
-					"children": [
-						{
-							"type": "ButtonWidget",
-							"name": "MpTabHostActive",
-							"fields": {
-								"rect": { "x": 2, "y": 0, "width": 286, "height": 121 },
-								"filename": "Controller/Panel/Stash/V2/StashTabs",
-								"normalFrame": 0,
-								"hoveredFrame": 0,
-								"pressedFrame": 0,
-								"disabledFrame": 1,
-								"textString": "HOST GAME",
-								"textColor": "$TabsActiveTextColor",
-								"sound": "cursor_menu_select_hd",
-								"onClickMessage": "PanelManager:OpenPanel:OLMultiplayer:TabHost",
-								"text/style": {
-									"options": { "lineWrap": true },
-									"pointSize": "$SmallFontSize",
-									"alignment": { "h": "center", "v": "center" },
-									"spacing": { "leading": 0.9, "kerning": 0.90 }
-								}
-							}
+						"rect": { "x": )json";
+	json += tabsX;
+	json += R"json(, "y": 155, "width": 574, "height": 121 },
+						"tabCount": 2,
+						"tabSize": { "x": 286, "y": 121 },
+						"tabPadding": { "x": 2, "y": 0 },
+						"unavailableTabsLeaveGaps": false,
+						"filename": "Controller/Panel/Stash/V2/StashTabs",
+						"inactiveFrames": [ 1, 1 ],
+						"activeFrames": [ 0, 0 ],
+						"disabledFrames": [ 1, 1 ],
+						"activeTextColor": "$TabsActiveTextColor",
+						"inactiveTextColor": "$TabsInactiveTextColor",
+						"disabledTextColor": "$FontColorGray",
+						"focusIndicatorFilename": "Controller/HoverImages/StashTab_Hover",
+						"tabTextOffset": { "x": 0, "y": -4 },
+						"textStyle": {
+							"options": { "lineWrap": true },
+							"pointSize": "$SmallFontSize",
+							"alignment": { "h": "center", "v": "center" },
+							"fontColor": "$FontColorWhite",
+							"spacing": { "leading": 0.9, "kerning": 0.90 }
 						},
-						{
-							"type": "ButtonWidget",
-							"name": "MpTabHostInactive",
-							"fields": {
-								"rect": { "x": 2, "y": 0, "width": 286, "height": 121 },
-								"filename": "Controller/Panel/Stash/V2/StashTabs",
-								"normalFrame": 1,
-								"hoveredFrame": 1,
-								"pressedFrame": 0,
-								"disabledFrame": 1,
-								"textString": "HOST GAME",
-								"textColor": "$TabsInactiveTextColor",
-								"sound": "cursor_menu_select_hd",
-								"onClickMessage": "PanelManager:OpenPanel:OLMultiplayer:TabHost",
-								"text/style": {
-									"options": { "lineWrap": true },
-									"pointSize": "$SmallFontSize",
-									"alignment": { "h": "center", "v": "center" },
-									"spacing": { "leading": 0.9, "kerning": 0.90 }
-								}
-							}
-						},
-						{
-							"type": "ButtonWidget",
-							"name": "MpTabJoinActive",
-							"fields": {
-								"rect": { "x": 290, "y": 0, "width": 286, "height": 121 },
-								"filename": "Controller/Panel/Stash/V2/StashTabs",
-								"normalFrame": 0,
-								"hoveredFrame": 0,
-								"pressedFrame": 0,
-								"disabledFrame": 1,
-								"textString": "JOIN GAME",
-								"textColor": "$TabsActiveTextColor",
-								"sound": "cursor_menu_select_hd",
-								"onClickMessage": "PanelManager:OpenPanel:OLMultiplayer:TabJoin",
-								"text/style": {
-									"options": { "lineWrap": true },
-									"pointSize": "$SmallFontSize",
-									"alignment": { "h": "center", "v": "center" },
-									"spacing": { "leading": 0.9, "kerning": 0.90 }
-								}
-							}
-						},
-						{
-							"type": "ButtonWidget",
-							"name": "MpTabJoinInactive",
-							"fields": {
-								"rect": { "x": 290, "y": 0, "width": 286, "height": 121 },
-								"filename": "Controller/Panel/Stash/V2/StashTabs",
-								"normalFrame": 1,
-								"hoveredFrame": 1,
-								"pressedFrame": 0,
-								"disabledFrame": 1,
-								"textString": "JOIN GAME",
-								"textColor": "$TabsInactiveTextColor",
-								"sound": "cursor_menu_select_hd",
-								"onClickMessage": "PanelManager:OpenPanel:OLMultiplayer:TabJoin",
-								"text/style": {
-									"options": { "lineWrap": true },
-									"pointSize": "$SmallFontSize",
-									"alignment": { "h": "center", "v": "center" },
-									"spacing": { "leading": 0.9, "kerning": 0.90 }
-								}
-							}
-						}
-					]
+						"textStrings": [ "HOST GAME", "JOIN GAME" ],
+						"tabMessages": [
+							"PanelManager:OpenPanel:OLMultiplayer:TabHost",
+							"PanelManager:OpenPanel:OLMultiplayer:TabJoin"
+						],
+						"enableControllerTabSwitching": true,
+						"automaticallyPositionIndicators": true
+					}
 				},
 				{
 					"type": "TextBoxWidget",
 					"name": "CharSummary",
 					"fields": {
-						"rect": { "x": 740, "y": 185, "width": 1090, "height": 64 },
+						"rect": { "x": 790, "y": 185, "width": 1050, "height": 64 },
 						"style": {
 							"fontColor": "$FontColorLightGold",
 							"pointSize": "$MediumFontSize",
@@ -233,7 +207,7 @@ std::string BuildOpenLoaderMultiplayerPanelJson() {
 					"type": "Widget",
 					"name": "HostTabContent",
 					"fields": {
-						"rect": { "x": 110, "y": 310, "width": 1730, "height": 1240 }
+						"rect": { "x": 110, "y": 310, "width": 1730, "height": 1220 }
 					},
 					"children": [
 						{
@@ -272,8 +246,15 @@ std::string BuildOpenLoaderMultiplayerPanelJson() {
 								"filename": "PauseMenu\\LeftArrow",
 								"hoveredFrame": 3,
 								"disabledFrame": 2,
+								"focusIndicatorFilename": "Controller/HoverImages/SmallArrowL_Hover",
 								"sound": "select",
-								"onClickMessage": "PanelManager:OpenPanel:OLMultiplayer:DiffDec"
+								"onClickMessage": "PanelManager:OpenPanel:OLMultiplayer:DiffDec",
+								"navigation": {
+									"up": { "panelBoundary": true },
+									"down": { "name": "MpPortDecBtn" },
+									"left": { "panelBoundary": true },
+									"right": { "name": "MpDiffRight" }
+								}
 							}
 						},
 						{
@@ -293,8 +274,15 @@ std::string BuildOpenLoaderMultiplayerPanelJson() {
 								"filename": "PauseMenu\\RightArrow",
 								"hoveredFrame": 3,
 								"disabledFrame": 2,
+								"focusIndicatorFilename": "Controller/HoverImages/SmallArrowR_Hover",
 								"sound": "select",
-								"onClickMessage": "PanelManager:OpenPanel:OLMultiplayer:DiffInc"
+								"onClickMessage": "PanelManager:OpenPanel:OLMultiplayer:DiffInc",
+								"navigation": {
+									"up": { "panelBoundary": true },
+									"down": { "name": "MpPortIncBtn" },
+									"left": { "name": "MpDiffLeft" },
+									"right": { "panelBoundary": true }
+								}
 							}
 						},
 						{
@@ -310,16 +298,36 @@ std::string BuildOpenLoaderMultiplayerPanelJson() {
 							"type": "TextBoxWidget",
 							"name": "MpPortLabel",
 							"fields": {
-								"rect": { "x": 0, "y": 310, "width": 900, "height": 72 },
+								"rect": { "x": 0, "y": 320, "width": 860, "height": 72 },
 								"style": "$StyleSettingsText",
 								"text": "Port (1024-65535)"
+							}
+						},
+						{
+							"type": "ButtonWidget",
+							"name": "MpPortDecBtn",
+							"fields": {
+								"rect": { "x": 948, "y": 334 },
+								"filename": "PauseMenu\\LeftArrow",
+								"hoveredFrame": 3,
+								"disabledFrame": 2,
+								"repeatDelayMS": 100,
+								"focusIndicatorFilename": "Controller/HoverImages/SmallArrowL_Hover",
+								"sound": "select",
+								"onClickMessage": "PanelManager:OpenPanel:OLMultiplayer:PortDec",
+								"navigation": {
+									"up": { "name": "MpDiffLeft" },
+									"down": { "name": "MpCopyLanBtn" },
+									"left": { "panelBoundary": true },
+									"right": { "name": "MpPortFocusBtn" }
+								}
 							}
 						},
 						{
 							"type": "ImageWidget",
 							"name": "MpPortBg",
 							"fields": {
-								"rect": { "x": 1030, "y": 291, "width": 610, "height": 110 },
+								"rect": { "x": 1018, "y": 291, "width": 612, "height": 131 },
 								"filename": "PANEL\\TCP_IP\\TCP_IP_TextEntry"
 							}
 						},
@@ -327,18 +335,45 @@ std::string BuildOpenLoaderMultiplayerPanelJson() {
 							"type": "ButtonWidget",
 							"name": "MpPortFocusBtn",
 							"fields": {
-								"rect": { "x": 1030, "y": 291, "width": 610, "height": 110 },
+								"rect": { "x": 1018, "y": 291, "width": 612, "height": 131 },
+								"focusIndicatorFilename": "Controller/HoverImages/JoinGameInput_Hover",
 								"sound": "select",
-								"onClickMessage": "PanelManager:OpenPanel:OLMultiplayer:FocusPort"
+								"onClickMessage": "PanelManager:OpenPanel:OLMultiplayer:FocusPort",
+								"navigation": {
+									"up": { "name": "MpDiffLeft" },
+									"down": { "name": "MpCopyLanBtn" },
+									"left": { "name": "MpPortDecBtn" },
+									"right": { "name": "MpPortIncBtn" }
+								}
 							}
 						},
 						{
 							"type": "TextBoxWidget",
 							"name": "MpPortText",
 							"fields": {
-								"rect": { "x": 1050, "y": 314, "width": 570, "height": 64 },
+								"rect": { "x": 1038, "y": 324, "width": 572, "height": 64 },
 								"style": "$StyleSettingsNumeric",
 								"text": "4000"
+							}
+						},
+						{
+							"type": "ButtonWidget",
+							"name": "MpPortIncBtn",
+							"fields": {
+								"rect": { "x": 1646, "y": 334 },
+								"filename": "PauseMenu\\RightArrow",
+								"hoveredFrame": 3,
+								"disabledFrame": 2,
+								"repeatDelayMS": 100,
+								"focusIndicatorFilename": "Controller/HoverImages/SmallArrowR_Hover",
+								"sound": "select",
+								"onClickMessage": "PanelManager:OpenPanel:OLMultiplayer:PortInc",
+								"navigation": {
+									"up": { "name": "MpDiffRight" },
+									"down": { "name": "MpCopyLanBtn" },
+									"left": { "name": "MpPortFocusBtn" },
+									"right": { "panelBoundary": true }
+								}
 							}
 						},
 						{
@@ -354,7 +389,7 @@ std::string BuildOpenLoaderMultiplayerPanelJson() {
 							"type": "ImageWidget",
 							"name": "MpLanBg",
 							"fields": {
-								"rect": { "x": 1030, "y": 446, "width": 610, "height": 100 },
+								"rect": { "x": 1040, "y": 446, "width": 568, "height": 85 },
 								"filename": "PANEL\\TCP_IP\\TCP_IP_AddressBox"
 							}
 						},
@@ -362,7 +397,7 @@ std::string BuildOpenLoaderMultiplayerPanelJson() {
 							"type": "TextBoxWidget",
 							"name": "MpLanAddressText",
 							"fields": {
-								"rect": { "x": 1050, "y": 464, "width": 570, "height": 64 },
+								"rect": { "x": 1054, "y": 456, "width": 540, "height": 64 },
 								"style": "$StyleSettingsNumeric",
 								"text": "127.0.0.1:4000"
 							}
@@ -375,11 +410,18 @@ std::string BuildOpenLoaderMultiplayerPanelJson() {
 								"filename": "FrontEnd\\HD\\Final\\FrontEnd_ButtonMed",
 								"hoveredFrame": 3,
 								"disabledFrame": 2,
+								"focusIndicatorFilename": "Controller/HoverImages/FrontEndButtonMed",
 								"textString": "COPY",
 								"text/style": "$StyleFEButtonText",
 								"textColor": "$LightButtonTextColor",
 								"sound": "select",
-								"onClickMessage": "PanelManager:OpenPanel:OLMultiplayer:CopyLan"
+								"onClickMessage": "PanelManager:OpenPanel:OLMultiplayer:CopyLan",
+								"navigation": {
+									"up": { "name": "MpPortFocusBtn" },
+									"down": { "name": "MpHostActionBtn" },
+									"left": { "panelBoundary": true },
+									"right": { "panelBoundary": true }
+								}
 							}
 						},
 						{
@@ -399,11 +441,18 @@ std::string BuildOpenLoaderMultiplayerPanelJson() {
 								"filename": "FrontEnd\\HD\\Final\\FrontEnd_ButtonMed",
 								"hoveredFrame": 3,
 								"disabledFrame": 2,
+								"focusIndicatorFilename": "Controller/HoverImages/FrontEndButtonMed",
 								"textString": "HOST GAME",
 								"text/style": "$StyleFEButtonText",
 								"textColor": "$LightButtonTextColor",
 								"sound": "select",
-								"onClickMessage": "PanelManager:OpenPanel:OLMultiplayer:Host"
+								"onClickMessage": "PanelManager:OpenPanel:OLMultiplayer:Host",
+								"navigation": {
+									"up": { "name": "MpCopyLanBtn" },
+									"down": { "panelBoundary": true },
+									"left": { "panelBoundary": true },
+									"right": { "panelBoundary": true }
+								}
 							}
 						}
 					]
@@ -412,7 +461,7 @@ std::string BuildOpenLoaderMultiplayerPanelJson() {
 					"type": "Widget",
 					"name": "JoinTabContent",
 					"fields": {
-						"rect": { "x": 110, "y": 310, "width": 1730, "height": 1240 }
+						"rect": { "x": 110, "y": 310, "width": 1730, "height": 1220 }
 					},
 					"children": [
 						{
@@ -438,14 +487,14 @@ std::string BuildOpenLoaderMultiplayerPanelJson() {
 							"type": "Widget",
 							"name": "JoinIdleContent",
 							"fields": {
-								"rect": { "x": 0, "y": 110, "width": 1730, "height": 1130 }
+								"rect": { "x": 0, "y": 110, "width": 1730, "height": 1110 }
 							},
 							"children": [
 								{
 									"type": "TextBoxWidget",
 									"name": "MpJoinIpLabel",
 									"fields": {
-										"rect": { "x": 0, "y": 30, "width": 900, "height": 72 },
+										"rect": { "x": 0, "y": 30, "width": 700, "height": 72 },
 										"style": "$StyleSettingsText",
 										"text": "Server Address (IP or IP:Port)"
 									}
@@ -454,7 +503,7 @@ std::string BuildOpenLoaderMultiplayerPanelJson() {
 									"type": "ImageWidget",
 									"name": "MpJoinIpBg",
 									"fields": {
-										"rect": { "x": 1030, "y": 11, "width": 610, "height": 110 },
+										"rect": { "x": 720, "y": 11, "width": 610, "height": 110 },
 										"filename": "PANEL\\TCP_IP\\TCP_IP_TextEntry"
 									}
 								},
@@ -462,18 +511,47 @@ std::string BuildOpenLoaderMultiplayerPanelJson() {
 									"type": "ButtonWidget",
 									"name": "MpJoinIpFocusBtn",
 									"fields": {
-										"rect": { "x": 1030, "y": 11, "width": 610, "height": 110 },
+										"rect": { "x": 720, "y": 11, "width": 610, "height": 110 },
+										"focusIndicatorFilename": "Controller/HoverImages/JoinGameInput_Hover",
 										"sound": "select",
-										"onClickMessage": "PanelManager:OpenPanel:OLMultiplayer:FocusJoinIp"
+										"onClickMessage": "PanelManager:OpenPanel:OLMultiplayer:FocusJoinIp",
+										"navigation": {
+											"up": { "panelBoundary": true },
+											"down": { "name": "MpJoinActionBtn" },
+											"left": { "panelBoundary": true },
+											"right": { "name": "MpPasteIpBtn" }
+										}
 									}
 								},
 								{
 									"type": "TextBoxWidget",
 									"name": "MpJoinIpText",
 									"fields": {
-										"rect": { "x": 1050, "y": 34, "width": 570, "height": 64 },
+										"rect": { "x": 740, "y": 34, "width": 570, "height": 64 },
 										"style": "$StyleSettingsNumeric",
 										"text": "127.0.0.1:4000"
+									}
+								},
+								{
+									"type": "ButtonWidget",
+									"name": "MpPasteIpBtn",
+									"fields": {
+										"rect": { "x": 1356, "y": 20 },
+										"filename": "FrontEnd\\HD\\Final\\FrontEnd_ButtonSmall",
+										"hoveredFrame": 3,
+										"disabledFrame": 2,
+										"focusIndicatorFilename": "Controller/HoverImages/FrontEndButtonSmall_Hover",
+										"textString": "PASTE",
+										"text/style": "$StyleFEButtonText",
+										"textColor": "$LightButtonTextColor",
+										"sound": "select",
+										"onClickMessage": "PanelManager:OpenPanel:OLMultiplayer:PasteJoinIp",
+										"navigation": {
+											"up": { "panelBoundary": true },
+											"down": { "name": "MpJoinActionBtn" },
+											"left": { "name": "MpJoinIpFocusBtn" },
+											"right": { "panelBoundary": true }
+										}
 									}
 								},
 								{
@@ -493,11 +571,18 @@ std::string BuildOpenLoaderMultiplayerPanelJson() {
 										"filename": "FrontEnd\\HD\\Final\\FrontEnd_ButtonMed",
 										"hoveredFrame": 3,
 										"disabledFrame": 2,
+										"focusIndicatorFilename": "Controller/HoverImages/FrontEndButtonMed",
 										"textString": "JOIN GAME",
 										"text/style": "$StyleFEButtonText",
 										"textColor": "$LightButtonTextColor",
 										"sound": "select",
-										"onClickMessage": "PanelManager:OpenPanel:OLMultiplayer:Join"
+										"onClickMessage": "PanelManager:OpenPanel:OLMultiplayer:Join",
+										"navigation": {
+											"up": { "name": "MpJoinIpFocusBtn" },
+											"down": { "name": "MpRecentBtn0" },
+											"left": { "panelBoundary": true },
+											"right": { "panelBoundary": true }
+										}
 									}
 								},
 								{
@@ -536,7 +621,7 @@ std::string BuildOpenLoaderMultiplayerPanelJson() {
 							"type": "Widget",
 							"name": "JoinConnectingContent",
 							"fields": {
-								"rect": { "x": 0, "y": 110, "width": 1730, "height": 1130 }
+								"rect": { "x": 0, "y": 110, "width": 1730, "height": 1110 }
 							},
 							"children": [
 								{
@@ -556,11 +641,18 @@ std::string BuildOpenLoaderMultiplayerPanelJson() {
 										"filename": "FrontEnd\\HD\\Final\\FrontEnd_ButtonMed",
 										"hoveredFrame": 3,
 										"disabledFrame": 2,
+										"focusIndicatorFilename": "Controller/HoverImages/FrontEndButtonMed",
 										"textString": "CANCEL",
 										"text/style": "$StyleFEButtonText",
 										"textColor": "$LightButtonTextColor",
 										"sound": "select",
-										"onClickMessage": "PanelManager:OpenPanel:OLMultiplayer:CancelConnect"
+										"onClickMessage": "PanelManager:OpenPanel:OLMultiplayer:CancelConnect",
+										"navigation": {
+											"up": { "panelBoundary": true },
+											"down": { "panelBoundary": true },
+											"left": { "panelBoundary": true },
+											"right": { "panelBoundary": true }
+										}
 									}
 								}
 							]
@@ -571,7 +663,7 @@ std::string BuildOpenLoaderMultiplayerPanelJson() {
 					"type": "TextBoxWidget",
 					"name": "MpStatusBanner",
 					"fields": {
-						"rect": { "x": 110, "y": 1590, "width": 1730, "height": 72 },
+						"rect": { "x": 110, "y": 1550, "width": 1730, "height": 72 },
 						"style": {
 							"fontColor": "$FontColorLightGold",
 							"pointSize": "$MediumFontSize",
@@ -581,7 +673,29 @@ std::string BuildOpenLoaderMultiplayerPanelJson() {
 						},
 						"text": ""
 					}
-				}
+				})json";
+	if (controllerMode) {
+		json += R"json(,
+				{
+					"type": "ButtonLegendWidget",
+					"name": "Legend",
+					"fields": {
+						"rect": { "x": 0, "y": 1661, "width": 1950, "height": 103 },
+						"text": { "style": "$StyleButtonLegend" },
+						"presets": [
+							{
+								"action": "select",
+								"description": "@ControllerPromptSelectCharacter"
+							},
+							{
+								"action": "back",
+								"description": "@Return"
+							}
+						]
+					}
+				})json";
+	}
+	json += R"json(
 			]
 		}
 	]

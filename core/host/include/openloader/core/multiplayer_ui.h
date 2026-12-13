@@ -4,6 +4,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <span>
 #include <string>
@@ -108,6 +109,33 @@ namespace detail {
 
 [[nodiscard]] inline bool ParsePort(std::string_view input, uint16_t& outPort) noexcept {
 	return detail::ParsePortInRange(input, kMinHostPort, kMaxHostPort, outPort);
+}
+
+[[nodiscard]] inline uint16_t StepHostPort(std::string_view currentText, int32_t delta) noexcept {
+	uint16_t current = kDefaultTcpIpPort;
+	if (!ParsePort(currentText, current)) {
+		current = kDefaultTcpIpPort;
+	}
+	const int64_t next = std::clamp<int64_t>(static_cast<int64_t>(current) + static_cast<int64_t>(delta),
+	                                         static_cast<int64_t>(kMinHostPort), static_cast<int64_t>(kMaxHostPort));
+	return static_cast<uint16_t>(next);
+}
+
+template <size_t N>
+inline bool ApplyPortStepperCommand(std::array<char, N>& portBuf, std::string_view command) noexcept {
+	static_assert(N >= 6u, "portBuf must hold 5 digits plus NUL");
+	int32_t delta = 0;
+	if (command == "PortDec") {
+		delta = -1;
+	} else if (command == "PortInc") {
+		delta = 1;
+	} else {
+		return false;
+	}
+	const uint16_t next = StepHostPort(portBuf.data(), delta);
+	portBuf.fill('\0');
+	std::snprintf(portBuf.data(), N, "%u", static_cast<unsigned>(next));
+	return true;
 }
 
 [[nodiscard]] inline bool ParseTcpIpEndpoint(std::string_view input, ParsedEndpoint& out) {
