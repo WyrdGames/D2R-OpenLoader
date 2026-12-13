@@ -10,6 +10,7 @@
 
 #include <cstdio>
 #include <cstring>
+#include <mutex>
 
 #include "seh.h"
 
@@ -356,6 +357,12 @@ void ModuleHandle::Reset() noexcept {
 
 namespace {
 
+// Complete lazy Win32/Wine user32 and win32u builtin-class setup outside the loader lock before mapping plugins.
+void WarmUpWin32UiSubsystem() {
+	static std::once_flag once;
+	std::call_once(once, [] { (void)GetDesktopWindow(); });
+}
+
 // A loaded plugin with this id: the global copy steps aside for the mod's, anything else is a conflict.
 std::optional<ProbeResult> CheckLoadedId(const std::string& id, D2RL::LoadScope scope, const LoadedScopeLookup& loadedScope) {
 	if (!loadedScope) {
@@ -374,6 +381,7 @@ std::optional<ProbeResult> CheckLoadedId(const std::string& id, D2RL::LoadScope 
 
 ProbeResult ProbeOpenCandidate(const std::wstring& path, D2RL::LoadScope scope, size_t discoveryIndex,
                                const LoadedScopeLookup& loadedScope) {
+	WarmUpWin32UiSubsystem();
 	ModuleHandle module(LoadLibraryW(path.c_str()));
 	if (module.Get() == nullptr) {
 		return Outcome(ProbeOutcome::Failed, "Windows could not load the plugin", DescribeWindowsError(GetLastError()));
@@ -441,6 +449,7 @@ ProbeResult ProbePluginCandidate(const std::wstring& path, D2RL::LoadScope scope
 		               Format("Plugin ABI %u; this OpenLoader supports up to ABI %u", *manifestAbi, MaxPluginAbi));
 	}
 
+	WarmUpWin32UiSubsystem();
 	ModuleHandle module(LoadLibraryW(path.c_str()));
 	if (module.Get() == nullptr) {
 		return Outcome(ProbeOutcome::Failed, "Windows could not load the plugin", DescribeWindowsError(GetLastError()));
