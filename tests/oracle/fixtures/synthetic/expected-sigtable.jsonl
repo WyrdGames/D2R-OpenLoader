@@ -25,4 +25,4 @@
 {"seq":25,"ord":1369,"phase":"stash","tid":100,"status":"no_comparison","detail":"void return, no out buffers to compare","registration_miss":"game.field.session.protocol_byte"}
 {"seq":26,"ord":1355,"phase":"stash","tid":100,"status":"unreplayable","detail":"ret record has a missing or malformed rax (call not run)"}
 {"seq":27,"ord":1013,"phase":"stash","tid":100,"status":"unreplayable","detail":"ret record has a missing or malformed x0 (call not run)"}
-{"seq":28,"ord":1106,"phase":"stash","tid":100,"status":"needs_game_registration","detail":"game.const.item_quality_set","registration_miss":"game.field.session.protocol_byte"}
+{"seq":28,"ord":1106,"phase":"stash","tid":100,"status":"unreplayable","detail":"takes the item pointer in RDI"}

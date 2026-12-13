@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <map>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace oracle {
@@ -40,6 +41,15 @@ const std::string &fake_game_fatal();
 
 // True when addr is a live block the fake game's allocator handed to the core.
 bool fake_game_allocated(uint64_t addr);
+
+// True when addr lies inside a live block allocated during the running call.
+bool fake_game_allocated_this_call(uint64_t addr);
+
+// Returns and clears every owned [base, len) block freed by fake_mem_free since the last drain.
+std::vector<std::pair<uint64_t, size_t>> fake_game_take_freed();
+
+// Marks whether --bindings loaded real BitStream layout offsets so fake_bit_reader_read tags calls as fake data.
+void fake_game_set_real_bitstream(bool active);
 
 // Called by the binding hook for every bound lookup; marks a fake-data variable as used.
 void fake_game_note_lookup(const char *name);

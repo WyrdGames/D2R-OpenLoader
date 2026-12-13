@@ -55,27 +55,42 @@ void fake_stat_desc_order_resize(void *vec, uint64_t count) {
     v->capacity = g_stat_desc_order_buf.capacity();
 }
 
+// Live blocks handed out by fake_mem_alloc and the allocator object, plus per-call allocations and freed spans.
+std::map<uint64_t, size_t> g_blocks;
+std::map<uint64_t, size_t> g_call_blocks;
+std::vector<std::pair<uint64_t, size_t>> g_freed_blocks;
+bool g_real_bitstream = false;
+
 void *fake_mem_alloc(size_t size, size_t align) {
     if (align < sizeof(void *)) align = sizeof(void *);
-    size_t rounded = (size + align - 1) / align * align;
-    return std::aligned_alloc(align, rounded ? rounded : align);
-}
-
-void fake_mem_free(void *p) { std::free(p); }
-
-// The game's allocator object: entry 1 of its table allocates (bytes, alignment) and entry 4 frees.
-std::map<uint64_t, size_t> g_blocks;
-
-void *fake_allocator_alloc(void *, size_t size, size_t align) {
-    void *p = fake_mem_alloc(size, align);
-    if (p) g_blocks[reinterpret_cast<uintptr_t>(p)] = size;
+    if (size > ~size_t{0} - align) return nullptr;
+    const size_t rounded = (size + align - 1) / align * align;
+    const size_t bytes = rounded ? rounded : align;
+    void *p = std::aligned_alloc(align, bytes);
+    if (p) {
+        const uint64_t a = reinterpret_cast<uintptr_t>(p);
+        g_blocks[a] = bytes;
+        g_call_blocks[a] = bytes;
+    }
     return p;
 }
 
 // A pointer the fake never handed out is recorded game memory, which the replay does not own.
-void fake_allocator_free(void *, void *p) {
-    if (g_blocks.erase(reinterpret_cast<uintptr_t>(p))) std::free(p);
+void fake_mem_free(void *p) {
+    if (!p) return;
+    const uint64_t a = reinterpret_cast<uintptr_t>(p);
+    auto it = g_blocks.find(a);
+    if (it != g_blocks.end()) {
+        g_freed_blocks.emplace_back(a, it->second);
+        g_blocks.erase(it);
+        g_call_blocks.erase(a);
+        std::free(p);
+    }
 }
+
+void *fake_allocator_alloc(void *, size_t size, size_t align) { return fake_mem_alloc(size, align); }
+
+void fake_allocator_free(void *, void *p) { fake_mem_free(p); }
 
 void *g_allocator_table[5] = {nullptr, reinterpret_cast<void *>(&fake_allocator_alloc), nullptr, nullptr,
                               reinterpret_cast<void *>(&fake_allocator_free)};
@@ -143,6 +158,7 @@ void fake_remove_callback(uint8_t, void *, int32_t, void *) { ++g_remove_callbac
 
 // Reader layout: u32 value at +0, u32 overflow flag at +kBitReaderOverflow.
 uint32_t fake_bit_reader_read(void *reader, uint32_t bits, uint64_t, uint64_t) {
+    if (g_real_bitstream) used("game.fn.bit_reader_read");
     uint32_t v;
     std::memcpy(&v, reader, sizeof v);
     return bits >= 32 ? v : v & ((1u << bits) - 1u);
@@ -542,6 +558,7 @@ void fake_game_begin_call(uint64_t slot_ret) {
     g_slot_ret = slot_ret;
     g_fake_data.clear();
     g_fatal.clear();
+    g_call_blocks.clear();
     g_graph_call = false;
     g_standins = GraphStandins{};
     g_event_hub.stat_gain.pushed.clear();
@@ -576,6 +593,21 @@ const std::string &fake_game_fatal() { return g_fatal; }
 
 bool fake_game_allocated(uint64_t addr) { return g_blocks.count(addr) != 0; }
 
+bool fake_game_allocated_this_call(uint64_t addr) {
+    auto it = g_call_blocks.upper_bound(addr);
+    if (it == g_call_blocks.begin()) return false;
+    --it;
+    return addr - it->first < it->second;
+}
+
+std::vector<std::pair<uint64_t, size_t>> fake_game_take_freed() {
+    std::vector<std::pair<uint64_t, size_t>> out;
+    out.swap(g_freed_blocks);
+    return out;
+}
+
+void fake_game_set_real_bitstream(bool active) { g_real_bitstream = active; }
+
 void fake_game_note_lookup(const char *name) {
     if (!name) return;
     for (const char *tagged : kFakeDataVars)
@@ -583,6 +615,7 @@ void fake_game_note_lookup(const char *name) {
 }
 
 void fake_game_install(ol_cr_bindings_t *b) {
+    g_real_bitstream = false;
     ol_cr_bindings_set_fn(b, "game.fn.mem_alloc", as_fn(&fake_mem_alloc));
     ol_cr_bindings_set_fn(b, "game.fn.mem_free", as_fn(&fake_mem_free));
     ol_cr_bindings_set_fn(b, "game.fn.default_allocator", as_fn(&fake_default_allocator));

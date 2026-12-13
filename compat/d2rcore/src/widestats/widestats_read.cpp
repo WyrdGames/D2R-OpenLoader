@@ -47,8 +47,9 @@ using namespace ws;
     if (!list || !e) return 0;
     uint32_t s = stat_of(e->key);
     if (s >= 32768) return 0;
-    if (!g_ws.fn_ItemStatCostRow(dataCtx, s)) return 0;
-    return apply_fmin(list, s, e->value, dataCtx);
+    const void* row = g_ws.fn_ItemStatCostRow(dataCtx, s);
+    if (!row) return 0;
+    return fmin_adjust(row, list, e->value);
 }
 
 /* 1267 */ int32_t ReadWideMaxDurability(void* item) {
@@ -105,9 +106,7 @@ using namespace ws;
     if (!list || !is_extended(list)) return 0;
     void* modList = g_ws.fn_FindStateList(u, 105);
     if (!modList) return 0;
-    uint8_t dc = unit_dataCtx(u);
-    int32_t v = eff_read(modList, 172, 0);
-    return apply_fmin(modList, 172, v, dc);
+    return read_with_fmin(modList, 172, 0, unit_dataCtx(u), true);
 }
 
 /* 1277 */ int32_t ReadWideUnitStatCallback(void* /*unused*/, void* u,

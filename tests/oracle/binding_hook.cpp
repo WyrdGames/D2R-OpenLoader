@@ -6,6 +6,7 @@
 #include "openloader/compat/d2rcore_seam.h"
 
 #include <array>
+#include <csignal>
 #include <cstring>
 #include <string>
 #include <sys/mman.h>
@@ -24,6 +25,7 @@ constexpr size_t kVarSlotSize = 64 * 1024;
 Sink *g_sink = nullptr;
 bool g_active = false;
 uint8_t *g_vars = nullptr;
+volatile sig_atomic_t g_armed = 0;
 bool g_registering = false;
 std::string g_registration_misses;
 
@@ -66,9 +68,26 @@ const auto kTrapTable = make_traps(std::make_index_sequence<kTraps>{});
 
 bool starts_with(const char *s, const char *prefix) { return std::strncmp(s, prefix, std::strlen(prefix)) == 0; }
 
-// Game bindings, plus the loader-host services (core.*) the replay does not provide either.
+// Non-core.fn.* loader-host callbacks the core invokes unconditionally without null checks; optional callbacks stay null.
+constexpr const char *kRequiredCoreFns[] = {
+    "core.debug.mod_disabled_debug",
+    "core.herald.forget_game",
+    "core.reload.on_game_created",
+    "core.reload.on_regions_releasing",
+    "core.reload.room_flags",
+    "core.reload.suppress_room_population",
+};
+
+bool required_core_fn(const char *name) {
+    for (const char *req : kRequiredCoreFns)
+        if (std::strcmp(name, req) == 0) return true;
+    return false;
+}
+
+// Game bindings plus loader-host callbacks that must be trapped when unbound.
 bool game_fn(const char *name) {
-    return name && (starts_with(name, "game.fn.") || starts_with(name, "game.slot.") || starts_with(name, "core.fn."));
+    return name && (starts_with(name, "game.fn.") || starts_with(name, "game.slot.") ||
+                    starts_with(name, "core.fn.") || required_core_fn(name));
 }
 
 // Offsets and constants of the game's own layout; a miss reads back as 0, which looks like a real value.
@@ -145,21 +164,26 @@ bool install() {
                    MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
     if (p == MAP_FAILED) return false;
     g_vars = static_cast<uint8_t *>(p);
+    g_armed = 0;
     return true;
 }
 
 void arm() {
-    if (!g_vars) return;
+    if (!g_vars || g_armed) return;
     // Zero every slot again, so a call reads the same nothing whatever an earlier call stored there, then fault on any access.
     madvise(g_vars, kVarSlots * kVarSlotSize, MADV_DONTNEED);
     mprotect(g_vars, kVarSlots * kVarSlotSize, PROT_NONE);
+    g_armed = 1;
 }
 
 bool unguard(uint64_t addr) {
     uint64_t base = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(g_vars));
     if (!g_vars || addr < base || addr >= base + kVarSlots * kVarSlotSize) return false;
     const uint64_t slot = base + (addr - base) / kVarSlotSize * kVarSlotSize;
-    return mprotect(reinterpret_cast<void *>(static_cast<uintptr_t>(slot)), kVarSlotSize, PROT_READ | PROT_WRITE) == 0;
+    if (mprotect(reinterpret_cast<void *>(static_cast<uintptr_t>(slot)), kVarSlotSize, PROT_READ | PROT_WRITE) != 0)
+        return false;
+    g_armed = 0;
+    return true;
 }
 
 void set_sink(Sink *sink) { g_sink = sink; }

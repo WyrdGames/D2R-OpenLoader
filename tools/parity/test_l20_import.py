@@ -15,6 +15,7 @@ from unittest import mock
 import diffcall
 import l20_imgdiff as imd
 import l20_replay as rep
+import parity_report as pr
 import parity_schema as ps
 from private_case import PrivateTestCase
 import run_parity
@@ -478,6 +479,103 @@ class NeedsGameStatusTests(unittest.TestCase):
         self.assertIsNone(row["results"]["ours"])
         self.assertEqual(row["verdicts"]["ours"]["status"], "unreplayable")
         self.assertEqual(row["verdicts"]["ours"]["detail"], "needs_game: no world")
+
+
+class ReplayStatusesTests(unittest.TestCase):
+    EXPECTED = {
+        "match": ("ok", "match", None),
+        "differ": ("ok", "differ", "ret32: want 0x1 got 0x0"),
+        "crash": ("exception", "crash", "Segmentation fault at 0x0"),
+        "unimplemented": ("missing_export", "unimplemented", None),
+        "unreplayable": (None, "unreplayable", "ptr arg0"),
+        "no_comparison": ("ok", "n/a", "no_comparison: void(void): nothing to compare"),
+        "needs_game": (None, "unreplayable", "needs_game: unbound fn"),
+        "needs_game_registration": ("ok", "unreplayable", "needs_game_registration: missing const (then match)"),
+        "forwarded": ("ok", "n/a", "forwarded: game.slot.alpha"),
+        "forward_args_differ": ("ok", "differ", "forward_args_differ: game.slot.beta: arg0 differs"),
+        "fake_agrees": ("ok", "unreplayable", "fake_agrees: fake data: synth_a"),
+        "fake_differs": ("ok", "unreplayable", "fake_differs: fake data: synth_b; ret differs"),
+    }
+
+    def test_all_twelve_statuses_convert_and_validate(self) -> None:
+        self.assertEqual(set(rep.REPLAY_STATUSES), set(self.EXPECTED))
+        details = {
+            "match": "",
+            "differ": "ret32: want 0x1 got 0x0",
+            "crash": "Segmentation fault at 0x0",
+            "unimplemented": "",
+            "unreplayable": "ptr arg0",
+            "no_comparison": "void(void): nothing to compare",
+            "needs_game": "needs_game: unbound fn",
+            "needs_game_registration": "needs_game_registration: missing const (then match)",
+            "forwarded": "game.slot.alpha",
+            "forward_args_differ": "game.slot.beta: arg0 differs",
+            "fake_agrees": "fake data: synth_a",
+            "fake_differs": "fake data: synth_b; ret differs",
+        }
+        records = [
+            {"seq": i, "ord": 7100 + i, "phase": "boot", "tid": 1, "status": status, "detail": details[status]}
+            for i, status in enumerate(rep.REPLAY_STATUSES, 1)
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            run = write_run(Path(tmp), results=records, counts=None)
+            rows, meta = rep.convert(run, REF_LABEL)
+        self.assertEqual(len(rows), 12)
+        self.assertEqual(meta["by_phase"]["boot"], {s: 1 for s in rep.REPLAY_STATUSES})
+        for status, row in zip(rep.REPLAY_STATUSES, rows):
+            self.assertEqual(ps.validate_call(row), [], status)
+            want_result, want_verdict, want_detail = self.EXPECTED[status]
+            self.assertEqual(row["results"]["ours"], want_result, status)
+            self.assertEqual(row["verdicts"]["ours"]["status"], want_verdict, status)
+            self.assertEqual(row["verdicts"]["ours"]["detail"], want_detail, status)
+
+    def test_mapped_status_with_empty_detail_keeps_status_name(self) -> None:
+        for status, verdict in rep.VERDICT_STATUS.items():
+            rec = {"seq": 1, "ord": 7200, "phase": "boot", "tid": 1, "status": status, "detail": ""}
+            row = rep.to_row(rec, "stamp", REF_LABEL, "ours", "boot", {})
+            self.assertEqual(ps.validate_call(row), [], status)
+            self.assertEqual(row["verdicts"]["ours"], {"status": verdict, "detail": status})
+
+    def test_unknown_status_with_valid_fields_raises(self) -> None:
+        bad = [{"seq": 1, "ord": 7201, "phase": "boot", "tid": 1, "status": "not_a_real_status", "detail": ""}]
+        with tempfile.TemporaryDirectory() as tmp:
+            run = write_run(Path(tmp), results=bad, counts=None)
+            with self.assertRaisesRegex(rep.ImportError_, r"results\.jsonl:1: not a replay result line"):
+                rep.convert(run, REF_LABEL)
+
+    def test_rollup_excludes_non_verdicts_and_counts_forward_args_differ(self) -> None:
+        records = [
+            {"seq": i, "ord": 7100 + i, "phase": "boot", "tid": 1, "status": status, "detail": "d"}
+            for i, status in enumerate(rep.REPLAY_STATUSES, 1)
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            run = write_run(root, results=records, counts=None)
+            rows, _ = rep.convert(run, REF_LABEL)
+            calls_path = root / "calls.jsonl"
+            calls_path.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+            cov = root / "coverage.tsv"
+            cov.write_text("".join(f"{7100 + i}\tN{i}\tnoname\tboot\ta\n" for i in range(1, 13)), encoding="utf-8")
+            parity, _ = pr.build(cov, None, None, calls_path, {})
+        self.assertEqual(ps.validate_parity(parity), [])
+        by_status = {status: parity["ordinals"][i]["status"] for i, status in enumerate(rep.REPLAY_STATUSES)}
+        self.assertEqual(by_status, {
+            "match": "match",
+            "differ": "mismatch",
+            "crash": "mismatch",
+            "unimplemented": "missing",
+            "unreplayable": "untested",
+            "no_comparison": "untested",
+            "needs_game": "untested",
+            "needs_game_registration": "untested",
+            "forwarded": "untested",
+            "forward_args_differ": "mismatch",
+            "fake_agrees": "untested",
+            "fake_differs": "untested",
+        })
+        h = parity["headline"]
+        self.assertEqual((h["match"], h["mismatch"], h["missing"], h["tested"], h["untested"], h["opaque"], h["pct"]),
+                         (1, 3, 1, 5, 7, 0, 20.0))
 
 
 if __name__ == "__main__":

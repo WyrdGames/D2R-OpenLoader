@@ -20,7 +20,7 @@ lines (a multiline string, an array or an inline table) is skipped as a whole, s
 that does not close, a table header it cannot read and a line that is no `key = value` stop the run with the line number.
 A path with an `evidence` component is refused as given and after normalisation (`evidence/../x` too), and so is one that
 resolves to such a path through a symlink (the file that is opened is the resolved one). A name the fake game already binds keeps the fake's value, because the fake lays out
-its own structs. The file is the caller's and never part of the repository; without the flag the replay behaves as
+its own structs, except `game.field.bit_reader.overflow`, which is a synthetic-only default that a bindings table overrides with the game's offset (binding `BitStream.buffer` or `bit_reader.overflow` also tags `game.fn.bit_reader_read` as fake data so calls with null or backed buffers report `fake_agrees`/`fake_differs`). The file is the caller's and never part of the repository; without the flag the replay behaves as
 before. The run summary says how many constants and fields were bound.
 
 `--tables DIR` names a private table dump: `manifest.jsonl` with one `{"k":"table","phase":"final",
@@ -76,7 +76,8 @@ own after its parent and its detail starts with `reentrant depth D in seq P`. Ca
 order whatever their thread; the shim writes lines grouped by thread, and the reader sorts them by `seq`.
 A call the recording closes with a `{"k":"cb","note":"unwind: ..."}` record (an exception left the
 original core) is `differ` when the replay returns normally, and `crash` with the unwind note appended
-when the replay dies too. Ordinals that only appear in `drop` lines count as called; exports the
+when the replay dies too. An unwind record for an unknown `seq` whose note names a game-breakpoint pseudo-ordinal
+(`>= 60000`, which emits no `call` record) is counted in `skipped_records`; any other unknown-`seq` unwind fails trace loading. Ordinals that only appear in `drop` lines count as called; exports the
 header marks `exec:false` are never listed as never called.
 
 ## How a call is replayed
@@ -84,8 +85,7 @@ header marks `exec:false` are never listed as never called.
 - **Export lookup**: `ol_cr_register_all()` fills an `ol_cr_export_table_t`, then
   `ol_cr_export_table_find_by_ordinal()`; the same table the composition test checks.
 - **Fake game**: `fake_game.cpp` binds, before the core registers:
-  - an allocator, the game's allocator object behind `game.fn.default_allocator` (so the wide stat arrays work; it frees
-    only blocks it handed out), the debug and frame-advance flags, a command line and a bit reader;
+  - an allocator (`game.fn.mem_alloc`/`mem_free` and the game's allocator object behind `game.fn.default_allocator`, tracking all allocated blocks and ignoring frees of non-owned recorded pointers), the debug and frame-advance flags, a command line and a bit reader;
   - for the wide stats, the layout stays blocked until `--bindings` supplies the fields. `--bindings` supplies the `game.const.*` and `game.field.*` values only (`Unit.effects` and the crushing-blow and timed-stat constants included), so replay never reaches the effect list. Without `--bindings` those constants are unbound and 1311 and 1312 fail closed (covered by the widestats unit tests);
   - *fake data*, synthetic and deterministic, each binding tagged in `fake_game.cpp`: an 11-slot builtin font
     table (an inline array of slots, bound with its own stride) with FreeType-like faces and `ft_set_pixel_sizes` (metrics are a fixed fraction of the pixel size),
@@ -93,8 +93,7 @@ header marks `exec:false` are never listed as never called.
     a `missing_text` string, the original string-table loader with a 16-entry synthetic table per set
     (`string_set_main`/`alt`, as a chained hash set the way the core reads it), 256 level records (40 levels per act, 5 acts), a
     client session that is in no game, `core.fn.devlog` (off), empty debug queues and no key down for the
-    console frame, a `query_1135` that always succeeds, a `stat_desc_order_resize` that sizes the description-order vector in host storage, and the host's plugin-host value at its documented default (ordinal 217
-    is checked against it, tagged as fake data because the core caches that binding at registration). A tagged function reports itself when called and
+    console frame, a `query_1135` that always succeeds, a `stat_desc_order_resize` that sizes the description-order vector in host storage, and fake host defaults for ordinals `2` (`core.session.has_active_mod`), `217` (`core.plugin_host_value` at its documented default), and `1043` (`core.settings.save_format_extended`, with `needs_game` still winning when an unbound original is called). A tagged function reports itself when called and
     a tagged variable when the core looks it up, which turns the call's verdict into `fake_agrees` or
     `fake_differs`. A tagged variable the core cached at registration would not be seen; every one tagged
     today is looked up at call time;
@@ -106,8 +105,11 @@ header marks `exec:false` are never listed as never called.
     is `forwarded`. A later call that dereferences one is `unreplayable`, not `crash`.
 - **Binding misses**: the harness links with `-Wl,--wrap` around `ol_cr_bindings_get_fn`,
   `ol_cr_bindings_get_var` and `ol_cr_bindings_get` (`binding_hook.cpp`). A lookup of an unbound
-  `game.fn.*`, `game.slot.*` or `core.fn.*` name gets a per-name trap function that records the name and
-  returns 0; an unbound `game.var.*`, or a loader-host variable the core declares (`binding_hook.cpp` lists them: `core.var.*`
+  `game.fn.*`, `game.slot.*`, `core.fn.*`, or an allowlisted required loader-host callback
+  (`core.reload.on_game_created`, `core.reload.on_regions_releasing`, `core.reload.room_flags`,
+  `core.reload.suppress_room_population`, `core.herald.forget_game`, `core.debug.mod_disabled_debug`)
+  gets a per-name trap function that records the name and returns 0 (optional null-checked `core.*`
+  callbacks stay null); an unbound `game.var.*`, or a loader-host variable the core declares (`binding_hook.cpp` lists them: `core.var.*`
   for the two console flags, `core.flag.*`, `core.config.*`, `core.tls.*`, `core.table.N.entries`, `core.plugin_*`, `core.combat`
   and a few more), gets a per-name slot in a guard region that is readable
   while the core registers and made inaccessible before calls run, so a fault in it is mapped back to the
@@ -141,25 +143,39 @@ header marks `exec:false` are never listed as never called.
   `unreplayable` with detail `ptr argK (no dump, not a known handle)`. A prototyped pointer that matches none of these makes
   the call `unreplayable` without running it. Without a prototype the raw value is passed, and a fault near it is a `crash`
   unless the argument is a documented pointer (below).
-- **Stat structures** (the widestats group only): a unit leads to its stat list and a list to its arrays, parent and
-  modifiers, none of which a depth-1 dump holds. Pointers inside `sub` dumps are relocated too, so a recorded chain
-  is followed at any depth. A fault near a pointer one of the bound `Unit.statList` / `StatList.*` fields holds, with
-  nothing dumped behind it, is `unreplayable` (`read game memory the trace did not dump, through <field>`), and so is a
-  unit argument whose dump stops short of a field the call reads (`kDeepReads` in `replay.cpp`). In an `out` buffer, a
-  pointer the recording replaced matches a block the core allocated; the block's contents are not compared, and a
-  `match` that relied on this says so.
-- **Comparison**: return by class (`b` low 8 bits, `i` low 32, `q` all 64, `p` through the handle map,
-  `f`/`d` from `x0`, `v` none), then each `out` buffer byte for byte. After comparing, the recorded
-  `out` bytes replace the local copy, so each call starts from the game's memory, not from an earlier miss.
+- **Known embedded pointers, deep reads and pointer arithmetic**: for ordinals with known public-spec struct
+  layouts (`kEmbeddedPtrs`, `kDeepReads` and `pointer_arithmetic_gap` in `replay.cpp`), offsets come from
+  the bound `game.field.*` / `game.const.*` table (`main.cpp`), never hardcoded game offsets. A short dump
+  that stops before a field the call reads, an unbacked embedded pointer used in pointer arithmetic or
+  unconditionally dereferenced (such as `4` `CommandRegistration` string pointers, `1044` `*item`, `1176`/`1177` `tc.entries`, `1207`/`1209`/`1229`/`1237`/`1238`
+  `BitStream.buffer` when bound via `--bindings`, `1227`/`1228`/`1231`/`1104`/`1105`
+  `cursor..end`, `192`/`1031` packet spans, or `1038` cube field lists), or a fault near a known unbacked
+  embedded pointer (including AddressSanitizer ShadowGap fault addresses matched via
+  `__asan_get_shadow_mapping`) is `unreplayable`. For the widestats group, pointers inside `sub` dumps are
+  relocated too so a recorded chain is followed at any depth, and for non-widestats ordinals with declared
+  depth-2 `kEmbeddedPtrs` fields (such as `1044`, `1174`, `1355`), those declared fields inside `sub` dumps
+  are relocated while leaving scalar words in `sub` untouched. In an `out` buffer a pointer the recording
+  replaced matches a block the core allocated (its contents are not compared, and a `match` that relied on
+  this says so). Scalar and undescribed words inside dumps are never mutated, and dereferencing an
+  undescribed word remains a `crash`.
+- **Comparison**: return by class (`b` low 8 bits, `B` clean 32-bit `0`/`1` on replay compared against recorded AL,
+  `i` low 32, `q` all 64, `p` through the handle map,
+  `f`/`d` from `x0`, `v` none), then each `out` buffer byte for byte. Recording `out` bytes back into shadow
+  memory is deferred until after every `out` buffer has been compared, so overlapping `out` buffers cannot
+  clobber each other.
   The handle map applies only to a `p` return whose two values are both plausible pointers; any other value
-  must be equal. Without a prototype the full `rax` must be equal: unequal values are `differ`, never matched
+  must be equal. When `fake_mem_free` frees an owned block, entries in the handle map pointing into that freed
+  span are evicted so pointer reuse binds cleanly and stale freed pointers cannot be resolved. When a call returns a freshly allocated block from the current call for an unbacked recorded address already in the handle map (allocator address reuse in the recording), the handle map rebinds that address to the new block. Without a prototype the full `rax` must be equal: unequal values are `differ`, never matched
   as corresponding pointers.
 - **Return rules**: a small per-ordinal table in `replay.cpp` from the released specs, applied after the
-  signature picks the class: 132, 1361 and 1369 return nothing (class `v`, the register is not compared) and
-  1200 returns a `bool` (class `b`, AL only).
-- **Unreplayable ordinals**: the same table marks these `unreplayable` without running them, because the game
-  hands them an input in a register the trace does not capture (`docs/specs/d2rcore-compat/noname.md` §13):
-  1047, 1051 and 1052 take their 4th input in RSI, RBP and RDI where the trace records R9; 1344 reads the TXT
+  signature picks the class: 132, 1041, 1092, 1173, 1361 and 1369 return nothing (class `v`, the register is not compared),
+  1200 returns a `bool` (class `b`, AL only), and 1080 and 1081 use class `B` (`docs/specs/d2rcore-compat/items.md` §4.5:
+  the open core must return a clean 32-bit `0` or `1` in `eax` because the game tests all of `eax`, while the recorded
+  original core left dirty upper 24 bits so only recorded AL is compared; nonzero upper bits on the replay side fail with
+  `differ`).
+- **Unreplayable ordinals**: the same table marks these `unreplayable` without running them: 112 and 114 are intentional
+  title-screen no-ops (`noname.md` §8.2) whose original implementations populate title-screen text; the rest take an input in a register or caller stack frame the trace does not capture (`docs/specs/d2rcore-compat/noname.md` §13):
+  1047, 1051 and 1052 take their 4th input in RSI, RBP and RDI where the trace records R9; 1106 takes the item pointer in RDI; 1344 reads the TXT
   reader from RSI (when the trace captures `"hidden":{"rsi":...}` and a dump covering `reader->base`, 1344
   replays by mapping `rsi` to arg 1 and coalescing `reader->base` and `cursor` into one contiguous shadow
   buffer; otherwise it stays `unreplayable`); 1210 reads the caller's stack frame; 1208 takes the bit writer from the caller's stack and nobody uses its return value; 1064, 1065, 1072 and 1073 take register-forwarded
@@ -169,8 +185,8 @@ header marks `exec:false` are never listed as never called.
   reads anything else, so its other pointer arguments (the path) need no dump. Once a recorded 2042 success has been skipped, every later
   2040 that agrees with its recording is `needs_game_registration` (`the recording had a PrepareGame success the replay cannot reproduce`):
   the unprepared replay fails early, which says nothing about the path the recording took. A disagreement stays a `differ`. Both return a bool
-  in AL with noise above it, so only AL is compared. 1106 and 1342 are register-adapter stubs too, but their sections give
-  them ordinary arguments, so they are replayed.
+  in AL with noise above it, so only AL is compared. 1342 is a register-adapter stub too, but its section gives
+  it ordinary arguments, so it is replayed.
 - **Byte buffers typed as strings**: the signature table calls a `const uint8_t *` packet a string, and the shim dumps a
   string up to its first NUL. The widestats packet decoders (1333, 1336, 1337; `docs/specs/d2rcore-compat/widestats.md`
   section 10) are judged by what they read: a call is `unreplayable` only when the length byte or the payload the packet
@@ -185,9 +201,10 @@ header marks `exec:false` are never listed as never called.
   is `unreplayable` (`its size argument ... reads N`). Any other such argument has no length the harness knows, and a call
   whose dump ends in NUL is `unreplayable` (`stops at the first NUL`): the core may read the bytes after it, which were never recorded.
 - **Documented pointers typed as integers**: an argument the released spec documents as a pointer, though the capture types
-  it as a 64-bit integer, is passed as it is, and a fault near it is `unreplayable` (game memory the trace did not dump).
-  The table is `ptr_args` in `replay.cpp` (today the archive manager's request struct, ordinal 168 arg 0). Every other
-  fault is a `crash`, whatever the value looked like: an integer that resembles a pointer, or a pointer-shaped word inside a dump,
+  it as a 64-bit integer, is passed as it is, and a fault near it (including an AddressSanitizer shadow address mapped
+  from that pointer) is `unreplayable` (game memory the trace did not dump).
+  The table is `ptr_args` in `replay.cpp` (ordinals 102 arg 0, 103 arg 1, and 168 arg 0). Every other
+  fault is a `crash`, whatever the value looked like: an integer that resembles a pointer, or an undescribed pointer-shaped word inside a dump,
   that the core dereferences is a bug in the core, not missing game memory.
 - **Known signatures**: the same table fixes the signature of 118, `(void*, float, int32_t)` returning nothing, because
   its passthrough slot takes a float. The call is packed with that signature whatever the trace's table says, and
@@ -242,18 +259,20 @@ reports and core messages go to `replay.stderr.log` beside the results; each cal
 `== seq N ord O` line, so a message can be tied to the call that printed it. Core dumps are switched off
 for the whole process tree: dumping a sanitizer-sized worker took seconds per crash and dominated the run time.
 
-**Calls that reach an unbound variable.** A read or write through an unbound variable's guard slot faults, and the core then
+**Isolated ordinals (unbound variables and faults).** A read or write through an unbound variable's guard slot faults, and the core then
 carries on against the slot's zeros: the call is `needs_game`, and the zeros may have sent it down a path the game would not have
 taken, changing state a later call reads. That must not reach later calls, so the retry never happens in the worker chain. The first
 call of an ordinal that faults on a guard slot kills the worker without a verdict (the checkpoint notes the ordinal and starts the batch
-again); from then on every call of that ordinal runs in a throwaway child process. The child retries past the guard and writes the
-result, and the chain never sees what it changed. Only that child may retry: the permission lives in the child's own memory, not in
-shared memory, so no later call in the worker (a different ordinal that faults for the first time included) ever retries in place. A
-child that reached no unbound variable is applied in the worker as well, with no retry, so an ordinal that only sometimes needs the
-game keeps the effects the recording had; if that run faults after all, the worker dies and the call is not applied (the child's
-verdict stands). A child that crashes is a `crash` (or `needs_game`
-with `then crash`), and its effects are dropped as a crashed call's are. A call that merely meets an unbound function or
-constant in place (a trap that returns 0) does not fault, runs in the worker as before, and is not isolated.
+again), and the first call of an ordinal that dies from any other signal, exit or timeout emits its verdict and marks that ordinal isolated
+too so later faults of the same ordinal never restart the batch. From then on every call of an isolated ordinal runs in a throwaway child
+process. The child retries past a guard and writes the result, and the chain never sees what it changed. Only that child may retry: the
+permission lives in the child's own memory, not in shared memory, so no later call in the worker (a different ordinal that faults for the
+first time included) ever retries in place. A child that finishes cleanly without hitting a guard is applied in the worker as well, with no
+retry, so an ordinal that only sometimes faults or needs the game keeps the effects the recording had; if that live rerun faults after all,
+the worker dies and the call is not applied. A child that dies is reported as `crash` or `unreplayable` (or `needs_game` with `then ...`),
+its effects are dropped, and the worker moves straight to the next call; calls that ended inside a throwaway probe without changing worker
+state are skipped on any later restart of the same batch. A call that merely meets an unbound function or constant in place (a trap that
+returns 0) does not fault, runs in the worker as before, and is not isolated.
 
 ## Tests
 

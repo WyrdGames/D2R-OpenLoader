@@ -23,11 +23,31 @@ import private_out
 RECORDED_SUFFIX = " (recorded)"
 RESULTS = Path("replay") / "results.jsonl"
 COUNTS = "counts.json"
-REPLAY_STATUSES = ("match", "differ", "crash", "unimplemented", "unreplayable", "needs_game")
-OURS_RESULT = {"match": "ok", "differ": "ok", "crash": "exception", "unimplemented": "missing_export",
-               "unreplayable": None, "needs_game": None}
+OURS_RESULT = {
+    "match": "ok",
+    "differ": "ok",
+    "crash": "exception",
+    "unimplemented": "missing_export",
+    "unreplayable": None,
+    "no_comparison": "ok",
+    "needs_game": None,
+    "needs_game_registration": "ok",
+    "forwarded": "ok",
+    "forward_args_differ": "ok",
+    "fake_agrees": "ok",
+    "fake_differs": "ok",
+}
+REPLAY_STATUSES = tuple(OURS_RESULT)
 # Replay statuses with no call-verdict of their own; the original status is kept at the front of the detail.
-VERDICT_STATUS = {"needs_game": "unreplayable"}
+VERDICT_STATUS = {
+    "no_comparison": "n/a",
+    "needs_game": "unreplayable",
+    "needs_game_registration": "unreplayable",
+    "forwarded": "n/a",
+    "forward_args_differ": "differ",
+    "fake_agrees": "unreplayable",
+    "fake_differs": "unreplayable",
+}
 UNWIND = "unwind:"
 EXIT_SKIP = 77
 
@@ -86,6 +106,14 @@ def recorded_label(reference: str) -> str:
     return reference + RECORDED_SUFFIX
 
 
+def _verdict_detail(status: str, detail: str | None) -> str | None:
+    if status not in VERDICT_STATUS:
+        return detail
+    if not detail:
+        return status
+    return detail if detail.startswith(f"{status}:") else f"{status}: {detail}"
+
+
 def to_row(rec: dict, stamp: str, ref: str, ours: str, area: str, capped: dict[int, int]) -> dict:
     detail = rec.get("detail") or None
     status = rec["status"]
@@ -95,8 +123,7 @@ def to_row(rec: dict, stamp: str, ref: str, ours: str, area: str, capped: dict[i
         "batch": f"recorded/{stamp}", "source": f"trace:{stamp}#{rec['seq']}", "ref": ref,
         "results": {ref: "exception" if detail and UNWIND in detail else "ok", ours: OURS_RESULT[status]},
         "verdicts": {ours: {"status": VERDICT_STATUS.get(status, status),
-                            "detail": f"{status}: {detail}" if status in VERDICT_STATUS and detail
-                            else (status if status in VERDICT_STATUS else detail)}},
+                            "detail": _verdict_detail(status, detail)}},
         "reason": f"recorder capped this ordinal after {cap} calls; later calls are not in the trace" if cap else None,
         "phase": rec["phase"], "tid": rec["tid"], "seq": rec["seq"],
     }
