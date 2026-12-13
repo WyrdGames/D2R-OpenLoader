@@ -269,6 +269,27 @@ void ScopesFromLaunch() {
 	suppressed.Attach();
 	CHECK((suppressed.LoadedIds() == Ids({"fx.a"})));
 	CHECK(suppressed.host.Logged("the active mod disables global plugins and patches"));
+	suppressed.Stop();
+
+	// OpenLoader.toml [plugins.requires] orders plugins across mod and global scopes.
+	Session req("scopes_requires",
+	            "[plugins.requires]\n\"fx.a\" = [\"fx.b\"]\n\"fx.b\" = [\"fx.c\"]\n\"fx.d\" = [\"fx.missing\"]\n");
+	req.snapshot.pluginDir = {};
+	const fs::path reqMod    = req.root / L"mods" / L"examplemod" / L"d2rloader";
+	const fs::path reqGlobal = req.root / L"d2rloader";
+	put(HOST_FIXTURE_DLL_a, reqMod / L"plugins", L"a.dll");
+	put(HOST_FIXTURE_DLL_b, reqGlobal / L"plugins", L"b.dll");
+	put(HOST_FIXTURE_DLL_c, reqMod / L"plugins", L"c.dll");
+	put(HOST_FIXTURE_DLL_d, reqGlobal / L"plugins", L"d.dll");
+	ScopedEnv env3;
+	env3.Set(L"OPENLOADER_GAME_DIR", req.root.wstring());
+	env3.Set(L"OPENLOADER_ACTIVE_MOD", L"examplemod");
+	req.Attach();
+	CHECK((req.LoadedIds() == Ids({"fx.c", "fx.b", "fx.a"})));
+	CHECK(req.Context("fx.d") == nullptr);
+	CHECK(req.host.Logged("OL-ORDER-MISSING fx.d requires fx.missing"));
+	CHECK(!req.host.Logged("[plugins.requires] is not applied"));
+	req.Stop();
 }
 
 // One launcher command line decides both the mod scope the host loads and what HasActiveMod answers.

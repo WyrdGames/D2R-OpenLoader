@@ -26,7 +26,7 @@ OrderResult OrderPlugins(const std::vector<OrderInput>& plugins, const std::vect
 	std::vector<OrderCandidate> candidates;
 	candidates.reserve(plugins.size());
 	for (const auto& plugin : plugins) {
-		candidates.push_back(OrderCandidate {plugin.id, D2RL::LoadScope::Global});
+		candidates.push_back(OrderCandidate {plugin.id, plugin.scope});
 	}
 	const CandidateSelection selection = SelectAndOrderCandidates(candidates, loadOrder);
 	result.dropped                     = selection.dropped;

@@ -308,9 +308,7 @@ private:
 	ol_result OpenConfigGetFloat(ol_plugin self, uint32_t scope, const char* key, double* outValue) const;
 	ol_result OpenConfigGetString(ol_plugin self, uint32_t scope, const char* key, char* buffer, size_t capacity,
 	                              size_t* outLength) const;
-	void LoadScopeDirect(const LoaderSettings& settings, D2RL::LoadScope scope, LoadReport& report);
-	void LoadWithExplicitOrder(const LoaderSettings& settings, const std::vector<D2RL::LoadScope>& scopes,
-	                           LoadReport& report);
+	size_t LoadEnabledScopes(const LoaderSettings& settings, const std::vector<D2RL::LoadScope>& scopes, LoadReport& report);
 	void TeardownOwner(PluginRuntime& runtime);
 	// During gameplay: logs the fault and takes the fatal path, returning true. Otherwise false and nothing is done.
 	bool RunFatalPathInGameplay(const char* id, std::string_view what, const api::FaultCapture* fault) noexcept;

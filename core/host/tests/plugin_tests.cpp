@@ -6,6 +6,7 @@
 #include <openloader/api/ol_dispatch.h>
 #include <openloader/core/core.h>
 #include <openloader/core/host_session.h>
+#include <openloader/core/settings.h>
 #include <openloader/core/startup_settings.h>
 #include <openloader/host/backend/ui_ext.h>
 #include <openloader/client/ui_ext.h>
@@ -386,7 +387,13 @@ void DuplicateSameScope() {
 	Host host;
 	const LoadReport report = host.core->LoadStartupPlugins(game.settings);
 	Expect(report, LoadEventKind::Loaded, L"a.dll", "Loaded mod plugin 'shared.plugin'");
-	Expect(report, LoadEventKind::Rejected, L"b.dll", "Another plugin with this id is already loaded",
+	Expect(report, LoadEventKind::Discarded, L"b.dll", "Another plugin with this id was discovered",
+	       "Plugin id 'shared.plugin' is already in use by a mod plugin");
+	CHECK(!IsMapped(second));
+	CHECK_EQ(host.core->LoadedPlugins().size(), size_t {1});
+
+	const LoadReport again = host.core->LoadStartupPlugins(game.settings);
+	Expect(again, LoadEventKind::Rejected, L"b.dll", "Another plugin with this id is already loaded",
 	       "Plugin id 'shared.plugin' is already in use by a mod plugin");
 	CHECK(!IsMapped(second));
 	CHECK_EQ(host.core->LoadedPlugins().size(), size_t {1});
@@ -398,9 +405,9 @@ void ModBeatsGlobal() {
 	const auto global = game.Put(FIXTURE_DLL_shared, LoadScope::Global, L"shared.dll");
 	Host host;
 	const LoadReport report = host.core->LoadStartupPlugins(game.settings);
-	const auto& skipped = Expect(report, LoadEventKind::Skipped, L"shared.dll", "mod version already active",
-	                             "The active mod already loaded plugin 'shared.plugin'");
-	CHECK(skipped.scope == LoadScope::Global);
+	const auto& discarded = Expect(report, LoadEventKind::Discarded, L"shared.dll", "mod version selected by active mod",
+	                               "The active mod provides plugin 'shared.plugin'");
+	CHECK(discarded.scope == LoadScope::Global);
 	CHECK(!IsMapped(global));
 	const auto loaded = host.core->LoadedPlugins();
 	CHECK(loaded.size() == 1 && loaded[0].scope == LoadScope::Mod);
@@ -460,7 +467,7 @@ void LoadOrderUnmatched() {
 	CHECK_EQ(unmatched->detail, std::string("Plugin load order entry 'missing.id' does not match an enabled plugin"));
 	CHECK((LoadSequence() == std::vector<std::string> {"order.b", "order.a"}));
 
-	// An order with only "*" keeps the direct path.
+	// An order with only "*" keeps discovery order.
 	openloader::test::ClearRecords();
 	host.core->UnloadLoadedPlugins();
 	game.settings.loadOrder = {"*"};
@@ -576,15 +583,18 @@ void StartupModSettings() {
 void FailedLoadDecline() {
 	Game game("failed_load_decline");
 	const auto declined = game.Put(FIXTURE_DLL_decline, LoadScope::Mod, L"a_decline.dll");
-	game.Put(FIXTURE_DLL_fallback, LoadScope::Mod, L"b_fallback.dll");
 	Host host;
 	const LoadReport report = host.core->LoadStartupPlugins(game.settings);
 	Expect(report, LoadEventKind::Failed, L"a_decline.dll", "Plugin could not be loaded", "The plugin reported that it could not load");
-	Expect(report, LoadEventKind::Loaded, L"b_fallback.dll", "Loaded mod plugin 'dup.fallback'");
 	CHECK(!IsMapped(declined));
+	CHECK_EQ(host.core->Owners().Count(), size_t {0});
+
+	CHECK(fs::remove(declined));
+	game.Put(FIXTURE_DLL_fallback, LoadScope::Mod, L"b_fallback.dll");
+	const LoadReport second = host.core->LoadStartupPlugins(game.settings);
+	Expect(second, LoadEventKind::Loaded, L"b_fallback.dll", "Loaded mod plugin 'dup.fallback'");
 	CHECK_EQ(host.core->Owners().Count(), size_t {1});
-	// Rollback (quiesce, finalize), hook removal, no unload export, then the
-	// same id loads from the next file.
+	// Rollback (quiesce, finalize), hook removal, and no unload export freed dup.fallback for the subsequent load.
 	const auto lines = RecordsMatching({"load:", "quiesce:", "finalize:", "removehooks:", "unload:", "publish:"});
 	const std::vector<std::string> expected {
 		"load:dup.fallback:200:4:1", "quiesce:dup.fallback", "finalize:dup.fallback", "removehooks:dup.fallback",
@@ -1943,6 +1953,223 @@ void HostSessionOpenLifecycle() {
 	session.Unlink();
 }
 
+void ScopedRequiresDefaultOrder() {
+	Game game("scoped_requires_default_order");
+	game.Put(FIXTURE_DLL_order_a, LoadScope::Mod, L"a_first.dll");
+	game.Put(FIXTURE_DLL_order_b, LoadScope::Mod, L"b_second.dll");
+	game.Put(FIXTURE_DLL_order_c, LoadScope::Global, L"c_third.dll");
+	game.Put(FIXTURE_DLL_good, LoadScope::Global, L"d_fourth.dll");
+	game.Put(FIXTURE_DLL_shared, LoadScope::Mod, L"e_shared.dll");
+	const auto globalShared = game.Put(FIXTURE_DLL_shared, LoadScope::Global, L"e_shared.dll");
+	game.settings.dependencies = {
+	    {"order.a", {"good.plugin"}},
+	    {"order.c", {"order.b"}},
+	    {"order.b", {"shared.plugin"}},
+	};
+	Host host;
+	const LoadReport report = host.core->LoadStartupPlugins(game.settings);
+	CHECK_EQ(report.Count(LoadEventKind::Loaded), size_t {5});
+	CHECK_EQ(report.Count(LoadEventKind::Discarded), size_t {1});
+	CHECK((LoadSequence() == std::vector<std::string> {"shared.plugin", "order.b", "order.c", "good.plugin", "order.a"}));
+	const auto& discarded = Expect(report, LoadEventKind::Discarded, L"e_shared.dll", "mod version selected by active mod",
+	                               "The active mod provides plugin 'shared.plugin'");
+	CHECK(discarded.scope == LoadScope::Global);
+	CHECK(!IsMapped(globalShared));
+	const auto shared = FindLoaded(host.core->LoadedPlugins(), "shared.plugin");
+	CHECK(shared.has_value() && shared->scope == LoadScope::Mod);
+}
+
+void ScopedOpenApiRequires() {
+	{
+		Game game("scoped_open_api_requires_a");
+		game.Put(FIXTURE_DLL_open_needs_good, LoadScope::Mod, L"a_needs.dll");
+		game.Put(FIXTURE_DLL_open_good, LoadScope::Global, L"z_good.dll");
+		Host host;
+		const LoadReport report = host.core->LoadStartupPlugins(game.settings);
+		CHECK_EQ(report.Count(LoadEventKind::Loaded), size_t {2});
+		const int good  = FindRecord("openload:open.good:");
+		const int needs = FindRecord("openload:open.needs:");
+		CHECK(good >= 0 && needs > good);
+		CHECK(HasRecord("openall:open.good:2:0"));
+		CHECK(HasRecord("openall:open.needs:2:0"));
+		host.core->UnloadLoadedPlugins();
+		const int needsUnload = FindRecord("openunload:open.needs");
+		const int goodUnload  = FindRecord("openunload:open.good");
+		CHECK(needsUnload >= 0 && goodUnload > needsUnload);
+	}
+	openloader::test::ClearRecords();
+	{
+		Game game("scoped_open_api_requires_b");
+		game.Put(FIXTURE_DLL_open_good, LoadScope::Mod, L"a_good.dll");
+		const auto shadowed = game.Put(FIXTURE_DLL_open_good, LoadScope::Global, L"b_good_shadowed.dll");
+		game.Put(FIXTURE_DLL_open_needs_good, LoadScope::Global, L"a_needs.dll");
+		Host host;
+		const LoadReport report = host.core->LoadStartupPlugins(game.settings);
+		CHECK_EQ(report.Count(LoadEventKind::Loaded), size_t {2});
+		const auto& discarded = Expect(report, LoadEventKind::Discarded, L"b_good_shadowed.dll", "mod version selected by active mod",
+		                               "The active mod provides plugin 'open.good'");
+		CHECK(discarded.scope == LoadScope::Global);
+		CHECK(!IsMapped(shadowed));
+		const int good  = FindRecord("openload:open.good:");
+		const int needs = FindRecord("openload:open.needs:");
+		CHECK(good >= 0 && needs > good);
+		CHECK(HasRecord("openall:open.good:2:1"));
+		CHECK(HasRecord("openall:open.needs:2:1"));
+		const auto loaded      = host.core->LoadedPlugins();
+		const auto loadedGood  = FindLoaded(loaded, "open.good");
+		const auto loadedNeeds = FindLoaded(loaded, "open.needs");
+		CHECK(loadedGood.has_value() && loadedGood->scope == LoadScope::Mod);
+		CHECK(loadedNeeds.has_value() && loadedNeeds->scope == LoadScope::Global);
+	}
+}
+
+void ScopedRequiresExplicitLoadOrder() {
+	{
+		Game game("scoped_requires_explicit_load_order_a");
+		game.Put(FIXTURE_DLL_order_a, LoadScope::Mod, L"order_a.dll");
+		game.Put(FIXTURE_DLL_order_b, LoadScope::Global, L"order_b.dll");
+		game.Put(FIXTURE_DLL_order_c, LoadScope::Global, L"order_c.dll");
+		game.settings.loadOrder    = {"order.a", "order.b", "order.c", "missing.entry"};
+		game.settings.dependencies = {{"order.a", {"order.c"}}};
+		Host host;
+		const LoadReport report = host.core->LoadStartupPlugins(game.settings);
+		CHECK_EQ(report.Count(LoadEventKind::Loaded), size_t {3});
+		CHECK((LoadSequence() == std::vector<std::string> {"order.b", "order.c", "order.a"}));
+		const LoadEvent* unmatched = report.FindById(LoadEventKind::OrderEntryUnmatched, "missing.entry");
+		CHECK(unmatched != nullptr);
+		CHECK_EQ(unmatched->detail, std::string("Plugin load order entry 'missing.entry' does not match an enabled plugin"));
+	}
+	openloader::test::ClearRecords();
+	{
+		Game game("scoped_requires_explicit_load_order_b");
+		game.Put(FIXTURE_DLL_order_a, LoadScope::Mod, L"order_a.dll");
+		game.Put(FIXTURE_DLL_good, LoadScope::Mod, L"good.dll");
+		game.Put(FIXTURE_DLL_order_c, LoadScope::Global, L"order_c.dll");
+		game.settings.loadOrder    = {"order.a", "*", "order.c"};
+		game.settings.dependencies = {{"order.a", {"order.c"}}};
+		Host host;
+		const LoadReport report = host.core->LoadStartupPlugins(game.settings);
+		CHECK_EQ(report.Count(LoadEventKind::Loaded), size_t {3});
+		CHECK((LoadSequence() == std::vector<std::string> {"good.plugin", "order.c", "order.a"}));
+	}
+}
+
+void ScopedRequiresFailuresAndCounts() {
+	{
+		Game game("scoped_requires_failures_and_counts_a");
+		game.Put(FIXTURE_DLL_open_good, LoadScope::Global, L"open_good.dll");
+		game.Put(FIXTURE_DLL_shared, LoadScope::Mod, L"shared.dll");
+		const auto globalShared = game.Put(FIXTURE_DLL_shared, LoadScope::Global, L"shared.dll");
+		const auto orphan       = game.Put(FIXTURE_DLL_open_needs_missing, LoadScope::Mod, L"orphan.dll");
+		const auto orderA       = game.Put(FIXTURE_DLL_order_a, LoadScope::Mod, L"order_a.dll");
+		const auto orderB       = game.Put(FIXTURE_DLL_order_b, LoadScope::Global, L"order_b.dll");
+		const auto orderC       = game.Put(FIXTURE_DLL_order_c, LoadScope::Mod, L"order_c.dll");
+		const auto refuse       = game.Put(FIXTURE_DLL_open_refuse, LoadScope::Global, L"refuse.dll");
+		const auto goodBlocked  = game.Put(FIXTURE_DLL_good, LoadScope::Mod, L"good_blocked.dll");
+		game.settings.dependencies = {
+		    {"order.a", {"order.b"}},
+		    {"order.b", {"order.a"}},
+		    {"order.c", {"order.a"}},
+		    {"good.plugin", {"open.refuse"}},
+		};
+		Host host;
+		const LoadReport report = host.core->LoadStartupPlugins(game.settings);
+		CHECK_EQ(report.Count(LoadEventKind::Loaded), size_t {2});
+		CHECK(HasRecord("openall:open.good:2:7"));
+		for (const auto& path : {globalShared, orphan, orderA, orderB, orderC, refuse, goodBlocked}) {
+			CHECK(!IsMapped(path));
+		}
+
+		const LoadEvent* orphanIssue = report.FindById(LoadEventKind::DependencyIssue, "open.orphan");
+		CHECK(orphanIssue != nullptr);
+		CHECK(orphanIssue->title.rfind("OL-ORDER-MISSING", 0) == 0);
+		CHECK(orphanIssue->path.empty());
+
+		const LoadEvent* cycleIssue = report.FindById(LoadEventKind::DependencyIssue, "order.a");
+		CHECK(cycleIssue != nullptr);
+		CHECK(cycleIssue->title.rfind("OL-ORDER-CYCLE", 0) == 0);
+		CHECK(cycleIssue->path.empty());
+
+		const LoadEvent* cascadedIssue = report.FindById(LoadEventKind::DependencyIssue, "order.c");
+		CHECK(cascadedIssue != nullptr);
+		CHECK(cascadedIssue->title.rfind("OL-ORDER-BLOCKED", 0) == 0);
+		CHECK(cascadedIssue->path.empty());
+
+		const LoadEvent* runtimeIssue = report.FindById(LoadEventKind::DependencyIssue, "good.plugin");
+		CHECK(runtimeIssue != nullptr);
+		CHECK_EQ(runtimeIssue->title, std::string("OL-ORDER-BLOCKED good.plugin requires open.refuse"));
+		CHECK(!runtimeIssue->path.empty());
+		CHECK(runtimeIssue->scope == LoadScope::Mod);
+
+		const auto& discarded = Expect(report, LoadEventKind::Discarded, L"shared.dll", "mod version selected by active mod",
+		                               "The active mod provides plugin 'shared.plugin'");
+		CHECK(discarded.scope == LoadScope::Global);
+
+		const auto& refused = Expect(report, LoadEventKind::Failed, L"refuse.dll", "Plugin could not be loaded");
+		CHECK_EQ(refused.id, std::string("open.refuse"));
+	}
+	openloader::test::ClearRecords();
+	{
+		Game game("scoped_requires_failures_and_counts_b");
+		game.Put(FIXTURE_DLL_open_good, LoadScope::Mod, L"open_good.dll");
+		const auto orderA     = game.Put(FIXTURE_DLL_order_a, LoadScope::Mod, L"order_a.dll");
+		const auto globalGood = game.Put(FIXTURE_DLL_good, LoadScope::Global, L"good.dll");
+		game.settings.allowGlobalExtensions = false;
+		game.settings.dependencies          = {{"order.a", {"good.plugin"}}};
+		Host host;
+		const LoadReport report = host.core->LoadStartupPlugins(game.settings);
+		CHECK_EQ(report.Count(LoadEventKind::ScopeDisabled), size_t {1});
+		const LoadEvent* disabled = nullptr;
+		for (const auto& event : report.events) {
+			if (event.kind == LoadEventKind::ScopeDisabled) disabled = &event;
+		}
+		CHECK(disabled != nullptr && disabled->scope == LoadScope::Global);
+		CHECK_EQ(report.Count(LoadEventKind::Loaded), size_t {1});
+		CHECK(FindLoaded(host.core->LoadedPlugins(), "open.good").has_value());
+		const LoadEvent* missing = report.FindById(LoadEventKind::DependencyIssue, "order.a");
+		CHECK(missing != nullptr);
+		CHECK(missing->title.rfind("OL-ORDER-MISSING", 0) == 0);
+		CHECK(!IsMapped(orderA));
+		CHECK(!IsMapped(globalGood));
+		CHECK(HasRecord("openall:open.good:1:1"));
+	}
+}
+
+void ScopedRequiresConfigEndToEnd() {
+	Game game("scoped_requires_config_end_to_end");
+	const fs::path hostToml = game.root / L"OpenLoader.toml";
+	{
+		std::ofstream out(hostToml, std::ios::binary | std::ios::trunc);
+		out << "[plugins.requires]\n\"order.a\" = [\"good.plugin\"]\n\"good.plugin\" = [\"order.b\"]\n";
+	}
+	const fs::path modToml = ResolveScope(game.settings, LoadScope::Mod).configDirectory / L"d2rloader.toml";
+	fs::create_directories(modToml.parent_path());
+	{
+		std::ofstream out(modToml, std::ios::binary | std::ios::trunc);
+		out << "[d2rloader.plugins]\nload_order = [\"order.a\", \"*\"]\n";
+	}
+	const HostSettings hostSettings = LoadHostSettings(hostToml, game.root);
+	CHECK(hostSettings.fromFile);
+	CHECK(hostSettings.warnings.empty());
+	CHECK_EQ(hostSettings.dependencies.size(), size_t {2});
+
+	LaunchScope launch;
+	launch.gameDirectory = game.root;
+	launch.activeMod     = game.settings.activeMod;
+	const StartupSettings startup = ReadStartupSettings(launch, hostSettings, game.settings.exeBase);
+	CHECK(startup.warnings.empty());
+	CHECK(startup.loader.dependencies == hostSettings.dependencies);
+	CHECK((startup.loader.loadOrder == std::vector<std::string> {"order.a", "*"}));
+
+	game.Put(FIXTURE_DLL_order_a, LoadScope::Mod, L"a.dll");
+	game.Put(FIXTURE_DLL_order_b, LoadScope::Mod, L"b.dll");
+	game.Put(FIXTURE_DLL_good, LoadScope::Global, L"c.dll");
+	Host host;
+	const LoadReport report = host.core->LoadStartupPlugins(startup.loader);
+	CHECK_EQ(report.Count(LoadEventKind::Loaded), size_t {3});
+	CHECK((LoadSequence() == std::vector<std::string> {"order.b", "good.plugin", "order.a"}));
+}
+
 }
 
 int main(int argc, char** argv) {
@@ -2006,6 +2233,11 @@ int main(int argc, char** argv) {
 		{"open_api_unload_fault", OpenApiUnloadFault},
 		{"open_api_capabilities", OpenApiCapabilities},
 		{"host_session_open_lifecycle", HostSessionOpenLifecycle},
+		{"scoped_requires_default_order", ScopedRequiresDefaultOrder},
+		{"scoped_open_api_requires", ScopedOpenApiRequires},
+		{"scoped_requires_explicit_load_order", ScopedRequiresExplicitLoadOrder},
+		{"scoped_requires_failures_and_counts", ScopedRequiresFailuresAndCounts},
+		{"scoped_requires_config_end_to_end", ScopedRequiresConfigEndToEnd},
 	};
 	const auto scenario = scenarios.find(argv[1]);
 	if (scenario == scenarios.end()) {

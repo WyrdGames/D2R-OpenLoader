@@ -4,6 +4,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -17,6 +18,7 @@ struct LoaderSettings {
 	bool                     allowGlobalExtensions = true; // d2rloader.toml allow_global_extensions
 	bool                     modDisablesGlobal     = false;
 	std::vector<std::string> loadOrder;                   // validated [d2rloader.plugins] load_order
+	std::map<std::string, std::vector<std::string>> dependencies; // [plugins.requires] plugin id -> required plugin ids
 	uintptr_t                exeBase             = 0;
 	std::string              buildVersion;
 	std::string              buildName;

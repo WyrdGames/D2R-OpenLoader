@@ -258,6 +258,11 @@ set(OPENLOADER_PLUGIN_SCENARIOS
     open_api_unload_fault
     open_api_capabilities
     host_session_open_lifecycle
+    scoped_requires_default_order
+    scoped_open_api_requires
+    scoped_requires_explicit_load_order
+    scoped_requires_failures_and_counts
+    scoped_requires_config_end_to_end
 )
 foreach(scenario IN LISTS OPENLOADER_PLUGIN_SCENARIOS)
     add_test(NAME ol_core_plugin_${scenario} COMMAND ol_core_plugin_tests ${scenario})

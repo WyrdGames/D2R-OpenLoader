@@ -62,6 +62,7 @@ StartupSettings ReadStartupSettings(const LaunchScope& launch, const HostSetting
 	settings.allowGlobalExtensions = host.allowGlobalExtensions;
 	settings.exeBase               = imageBase;
 	settings.loadOrder             = host.loadOrder;
+	settings.dependencies          = host.dependencies;
 	if (launch.activeMod.empty()) {
 		return result;
 	}
