@@ -80,9 +80,12 @@ typedef struct ol_ui_ext_core_hooks {
      * text (it holds the stock text) and returns OL_DECIDE_*. */
     uint32_t (OL_CALL *hoverText)(const char* panelName, const char* path, uint64_t widgetId,
                                   const ol_uix_text_sink* text, void* coreContext) OL_NOEXCEPT_TYPE;
-    /* The user pressed apply (OL_SETTINGS_APPLY) or reset on a page; for
-     * APPLY the host passes each edited setting once: key and TOML value
-     * text. The core writes the plugin's config table and raises the event. */
+    /* The user pressed apply (OL_SETTINGS_APPLY) or reset on a page. For
+     * APPLY the host passes each edited setting once (key and TOML value
+     * text) to validate and stage it; any refusal drops the staged batch.
+     * A final APPLY call with key == NULL atomically writes the staged
+     * batch to the plugin's config table and raises OL_EVENT_SETTINGS_APPLIED
+     * only if the write succeeds. */
     ol_result (OL_CALL *settingsAction)(uint64_t pageId, uint32_t action, const char* key, const char* valueText,
                                         void* coreContext) OL_NOEXCEPT_TYPE;
     /* The current value of a setting as TOML value text (for drawing the page). */

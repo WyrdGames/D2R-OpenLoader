@@ -30,6 +30,7 @@
 #include <fstream>
 #include <map>
 #include <optional>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -246,6 +247,7 @@ void TestStartupSettings() {
 	LaunchScope launch;
 	launch.gameDirectory = game;
 	launch.activeMod     = "examplemod";
+	std::filesystem::create_directories(game / L"mods" / L"examplemod");
 
 	// No file: the host's order stands and global stays on.
 	auto result = ReadStartupSettings(launch, host, 0x1000);
@@ -317,6 +319,7 @@ void TestStartupSettingsGlobalToml() {
 	vanilla.gameDirectory = game;
 	LaunchScope modded    = vanilla;
 	modded.activeMod      = "test-mod";
+	std::filesystem::create_directories(game / L"mods" / L"test-mod");
 
 	for (const LaunchScope& launch : {vanilla, modded}) {
 		const auto result = ReadStartupSettings(launch, parseHost(""), 0);
@@ -439,6 +442,129 @@ void TestStartupSettingsBuildMetadata() {
 
 	std::error_code error;
 	std::filesystem::remove_all(game, error);
+}
+
+std::map<std::wstring, std::string> SnapshotFiles(const std::filesystem::path& root) {
+	std::map<std::wstring, std::string> files;
+	for (const auto& entry : std::filesystem::recursive_directory_iterator(root)) {
+		if (entry.is_regular_file()) {
+			std::ifstream input(entry.path(), std::ios::binary);
+			files[entry.path().wstring()] = std::string(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
+		}
+	}
+	return files;
+}
+
+bool Mentions(const std::vector<std::string>& lines, std::string_view text) {
+	for (const std::string& line : lines) {
+		if (line.find(text) != std::string::npos) {
+			return true;
+		}
+	}
+	return false;
+}
+
+void TestStartupSettingsLeavesExistingLoaderUntouched() {
+	const auto game       = FreshFolder(L"ol-startup-coexist");
+	const auto globalToml = game / L"d2rloader" / L"config" / L"d2rloader.toml";
+	WriteText(game / L"D2RLoader.exe", std::string("MZ\x90\x00\x03\r\n\x1a", 8));
+	WriteText(globalToml, "\xEF\xBB\xBF# keep me\r\n[d2rloader.advanced]\r\nallow_mod_extensions = false\r\nentity_pool_mb = 128\r\n");
+	std::filesystem::create_directories(game / L"mods" / L"test-mod");
+	const auto before = SnapshotFiles(game);
+
+	LaunchScope launch;
+	launch.gameDirectory = game;
+	launch.activeMod     = "test-mod";
+	const auto host      = LoadHostSettings(game / L"OpenLoader.toml", game);
+	const auto result    = ReadStartupSettings(launch, host, 0);
+	for (const auto scope : {LoadScope::Mod, LoadScope::Global}) {
+		CHECK(EnumeratePluginDlls(ResolveScope(result.loader, scope).pluginDirectory).ok);
+	}
+
+	CHECK(!result.loader.allowModExtensions);
+	CHECK_EQ(result.loader.entityPoolMb, 128u);
+	CHECK(result.warnings.empty());
+	CHECK_EQ(result.notes.size(), size_t {1});
+	CHECK(Mentions(result.notes, Narrow(globalToml.wstring())));
+	CHECK(Mentions(result.notes, "read-only and left untouched"));
+	CHECK(Mentions(result.notes, "inherited allow_mod_extensions = false, entity_pool_mb = 128"));
+	CHECK(SnapshotFiles(game) == before);
+
+	// A key OpenLoader.toml sets is not reported as inherited.
+	const auto partial = ReadStartupSettings(launch, ParseHostSettings(ConfigDocument::Parse("[core]\nentity_pool_mb = 256\n"), game), 0);
+	CHECK(Mentions(partial.notes, "inherited allow_mod_extensions = false (keys set in OpenLoader.toml take precedence)"));
+
+	std::error_code error;
+	std::filesystem::remove_all(game, error);
+}
+
+void TestStartupSettingsMalformedGlobalToml() {
+	const auto game       = FreshFolder(L"ol-startup-malformed");
+	const auto globalToml = game / L"d2rloader" / L"config" / L"d2rloader.toml";
+	WriteText(globalToml, "[d2rloader.advanced\nallow_mod_extensions = false\n");
+
+	LaunchScope launch;
+	launch.gameDirectory = game;
+	const auto result    = ReadStartupSettings(launch, HostSettings {}, 0);
+	CHECK(result.loader.allowModExtensions);
+	CHECK_EQ(result.warnings.size(), size_t {1});
+	CHECK(Mentions(result.warnings, Narrow(globalToml.wstring())));
+	CHECK(result.notes.empty());
+
+	std::error_code error;
+	std::filesystem::remove_all(game, error);
+}
+
+void TestStartupSettingsMissingModFolder() {
+	const auto game = FreshFolder(L"ol-startup-missing-mod");
+
+	LaunchScope launch;
+	launch.gameDirectory = game;
+	launch.activeMod     = "absent-mod";
+	auto result          = ReadStartupSettings(launch, HostSettings {}, 0);
+	CHECK_EQ(result.warnings.size(), size_t {1});
+	CHECK(Mentions(result.warnings, "mod folder not found: " + Narrow((game / L"mods" / L"absent-mod").wstring())));
+
+	std::filesystem::create_directories(game / L"mods" / L"absent-mod");
+	result = ReadStartupSettings(launch, HostSettings {}, 0);
+	CHECK(result.warnings.empty());
+
+	std::error_code error;
+	std::filesystem::remove_all(game, error);
+}
+
+void TestStartupSettingsUnicodePaths() {
+	const auto root = FreshFolder(L"ol-startup-unicode");
+	const auto game = root / L"Diablo II Resurrected (テスト) café";
+	const auto mod  = game / L"mods" / L"Módulo テスト";
+	const auto data = root / L"données (データ)";
+	WriteText(game / L"d2rloader" / L"config" / L"d2rloader.toml", "[d2rloader.advanced]\nentity_pool_mb = 128\n");
+	WriteText(mod / L"d2rloader" / L"config" / L"d2rloader.toml", "[d2rloader.plugins]\nload_order = [\"unicode-first\", \"*\"]\n");
+	WriteText(game / L"OpenLoader.toml",
+	          "[plugins]\nallow_mod_extensions = true\n[paths]\ndata_dir = '" + Narrow(data.wstring()) + "'\n");
+
+	SetEnvironmentVariableW(L"OPENLOADER_GAME_DIR", game.c_str());
+	SetEnvironmentVariableW(L"OPENLOADER_ACTIVE_MOD", L"Módulo テスト");
+	const LaunchScope launch = ResolveLaunchScope(ProcessEnvironment());
+	SetEnvironmentVariableW(L"OPENLOADER_GAME_DIR", nullptr);
+	SetEnvironmentVariableW(L"OPENLOADER_ACTIVE_MOD", nullptr);
+	CHECK(launch.gameDirectory == game);
+	CHECK_EQ(launch.activeMod, Narrow(L"Módulo テスト"));
+
+	const auto host = LoadHostSettings(game / L"OpenLoader.toml", game);
+	CHECK(host.warnings.empty() && host.fromFile);
+	CHECK(host.dataDirectory == data);
+
+	const auto result = ReadStartupSettings(launch, host, 0);
+	CHECK(result.warnings.empty());
+	CHECK(result.loader.allowModExtensions);
+	CHECK_EQ(result.loader.entityPoolMb, 128u);
+	CHECK((result.loader.loadOrder == std::vector<std::string> {"unicode-first", "*"}));
+	CHECK(Mentions(result.notes, Narrow(game.wstring())));
+	CHECK(ResolveScope(result.loader, LoadScope::Mod).root == mod);
+
+	std::error_code error;
+	std::filesystem::remove_all(root, error);
 }
 
 void TestGlobalLoaderToml() {
@@ -2328,6 +2454,129 @@ void CollectLayoutWidgets(const JsonValue& node, std::map<std::string, LayoutWid
 	return nullptr;
 }
 
+void CountLayoutNames(const JsonValue& node, std::map<std::string, int, std::less<>>& counts) {
+	if (const JsonValue* nameVal = node.Find("name");
+	    nameVal != nullptr && nameVal->IsString() && node.Find("type") != nullptr) {
+		++counts[nameVal->AsString()];
+	}
+	if (const JsonValue* children = node.Find("children"); children != nullptr && children->IsArray()) {
+		for (const JsonValue& child : children->AsArray()) {
+			CountLayoutNames(child, counts);
+		}
+	}
+}
+
+void ValidatePluginSettingsWidgets(const JsonValue& tab, bool controllerMode) {
+	std::map<std::string, int, std::less<>> counts;
+	CountLayoutNames(tab, counts);
+	std::map<std::string, LayoutWidgetInfo, std::less<>> byName;
+	std::vector<LayoutWidgetInfo>                        buttons;
+	CollectLayoutWidgets(tab, byName, buttons);
+
+	const auto present = [&](const std::string& name) {
+		const bool once = counts.contains(name) && counts.at(name) == 1;
+		if (!once) {
+			std::fprintf(stderr, "plugin settings widget missing or duplicated: %s\n", name.c_str());
+		}
+		CHECK(once);
+	};
+	std::set<std::string, std::less<>> expectedButtons;
+	const auto button = [&](const std::string& name, const std::string& message) {
+		present(name);
+		CHECK_EQ(byName.at(name).type, std::string("ButtonWidget"));
+		const JsonValue* click = byName.at(name).node->Find("fields")->Find("onClickMessage");
+		CHECK(click != nullptr && click->IsString());
+		CHECK_EQ(click->AsString(), "PanelManager:OpenPanel:OLSettings:" + message);
+		expectedButtons.insert(name);
+	};
+	const auto checkbox = [&](const std::string& name, const std::string& message) {
+		button(name, "Toggle_" + message);
+		present(name + "Checked");
+		if (counts.contains(name + "Unchecked")) {
+			present(name + "Unchecked");
+		}
+	};
+	const auto carousel = [&](const std::string& name, const std::string& message) {
+		present("Row " + name);
+		present(name + "Value");
+		button(name + "Left", "Step_" + message + "_Dec");
+		button(name + "Right", "Step_" + message + "_Inc");
+	};
+
+	for (const char* name : {"ExtPlgHelpRow", "ExtPlgHelp", "ExtPlgRestartNoteRow", "ExtPluginsEmptyRow",
+	                         "ExtPatchesEmptyRow"}) {
+		present(name);
+	}
+	CHECK(!counts.contains("ExtPlgEmptyRow"));
+	button("ExtOpenModPluginsBtn", "Action_OpenModPlugins");
+	button("ExtOpenGlobalPluginsBtn", "Action_OpenGlobalPlugins");
+	button("ExtOpenModPatchesBtn", "Action_OpenModPatches");
+	button("ExtOpenGlobalPatchesBtn", "Action_OpenGlobalPatches");
+	carousel("ExtPlgPage", "PluginPage");
+	carousel("ExtPlgSection", "PluginSection");
+	present("Row ExtPlgShowAdvanced");
+	checkbox("ExtPlgShowAdvanced", "PluginShowAdvanced");
+
+	for (size_t i = 0; i < kMaxExtensionPluginSettingSlots; ++i) {
+		const std::string slot = std::to_string(i);
+		present("ExtPlgSlotRow" + slot);
+		present("ExtPlgSlot" + slot + "Label");
+		present("ExtPlgSlot" + slot + "Value");
+		button("ExtPlgSlot" + slot + "Left", "Step_PluginSetting_" + slot + "_Dec");
+		button("ExtPlgSlot" + slot + "Right", "Step_PluginSetting_" + slot + "_Inc");
+		for (const char* gone : {"ExtPlgHeaderRow", "ExtPlgBoolRow", "ExtPlgStepRow", "ExtPlgEditRow", "ExtPlgEdit"}) {
+			CHECK(!counts.contains(gone + slot));
+		}
+	}
+	CHECK(!counts.contains("ExtPlgSlotRow" + std::to_string(kMaxExtensionPluginSettingSlots)));
+	CHECK_EQ(expectedButtons.size(), size_t {4 + 4 + 1 + 2 * kMaxExtensionPluginSettingSlots});
+
+	const auto navTarget = [&](const std::string& from, const char* dir) -> std::string {
+		const JsonValue* nav = byName.at(from).node->Find("fields")->Find("navigation");
+		const JsonValue* to  = nav != nullptr ? nav->Find(dir) : nullptr;
+		return to != nullptr ? to->Find("name")->AsString() : std::string {};
+	};
+	const auto pair = [&](const std::string& left, const std::string& right) {
+		CHECK_EQ(navTarget(left, "right"), right);
+		CHECK_EQ(navTarget(right, "left"), left);
+	};
+
+	// One unbroken vertical chain over every plugin control, with each row's right widget alongside its left one.
+	std::vector<std::pair<std::string, std::string>> chain {
+		{"ExtOpenModPluginsBtn", "ExtOpenGlobalPluginsBtn"},
+		{"ExtOpenModPatchesBtn", "ExtOpenGlobalPatchesBtn"},
+		{"ExtPlgPageLeft", "ExtPlgPageRight"},
+		{"ExtPlgSectionLeft", "ExtPlgSectionRight"},
+		{"ExtPlgShowAdvanced", ""},
+	};
+	for (size_t i = 0; i < kMaxExtensionPluginSettingSlots; ++i) {
+		const std::string slot = "ExtPlgSlot" + std::to_string(i);
+		chain.emplace_back(slot + "Left", slot + "Right");
+	}
+	CHECK(navTarget(chain.front().first, "up").empty());
+	std::set<std::string, std::less<>> chained;
+	for (size_t i = 0; i < chain.size(); ++i) {
+		const auto& [left, right] = chain[i];
+		chained.insert(left);
+		if (!right.empty()) {
+			chained.insert(right);
+			pair(left, right);
+		}
+		if (i + 1 < chain.size()) {
+			const auto& next = chain[i + 1];
+			CHECK_EQ(navTarget(left, "down"), next.first);
+			CHECK_EQ(navTarget(next.first, "up"), left);
+			if (!right.empty()) {
+				CHECK_EQ(navTarget(right, "down"), next.second.empty() ? next.first : next.second);
+			}
+		}
+	}
+	CHECK(chained == expectedButtons);
+	const std::string footer = controllerMode ? std::string {} : std::string("OlDefaultButton");
+	CHECK_EQ(navTarget(chain.back().first, "down"), footer);
+	CHECK_EQ(navTarget(chain.back().second, "down"), footer);
+}
+
 void ValidateSettingsPanelLayout(bool controllerMode) {
 	const std::string json = BuildOpenLoaderSettingsPanelJson(controllerMode);
 	CHECK(!json.empty());
@@ -2461,6 +2710,12 @@ void ValidateSettingsPanelLayout(bool controllerMode) {
 		const JsonValue* rowHeight = table->Find("fields")->Find("rowHeight");
 		CHECK(rowHeight != nullptr && rowHeight->IsString());
 		CHECK_EQ(rowHeight->AsString(), std::string("$OptionsTableRowHeight"));
+	}
+
+	ValidatePluginSettingsWidgets(*widgetsByName.at("ExtensionsTabContent").node, controllerMode);
+	std::set<std::string, std::less<>> buttonNames;
+	for (const LayoutWidgetInfo& btn : buttons) {
+		CHECK(buttonNames.insert(btn.node->Find("name")->AsString()).second);
 	}
 
 	CHECK(widgetsByName.find("BkInGameBannerRow") == widgetsByName.end());
@@ -2773,6 +3028,10 @@ int main() {
 	TestStartupSettings();
 	TestStartupSettingsGlobalToml();
 	TestStartupSettingsBuildMetadata();
+	TestStartupSettingsLeavesExistingLoaderUntouched();
+	TestStartupSettingsMalformedGlobalToml();
+	TestStartupSettingsMissingModFolder();
+	TestStartupSettingsUnicodePaths();
 	TestHostSettings();
 	TestHostSettingsExplicitKeys();
 	TestHostSettingsRender();

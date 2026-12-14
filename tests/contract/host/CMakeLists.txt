@@ -70,14 +70,24 @@ if(OPENLOADER_WINDOWS_TARGETS)
 
     set(OL_HOST_FIXTURE_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/family_ui_fixture.cpp")
     ol_add_host_fixture(input ID "fx.input")
+    add_library(ol_host_fixture_open_good SHARED "${PROJECT_SOURCE_DIR}/core/host/tests/open_fixture.cpp")
+    target_link_libraries(ol_host_fixture_open_good PRIVATE ol_sdk_headers)
+    target_compile_definitions(ol_host_fixture_open_good PRIVATE OPEN_ID="open.good")
+    target_compile_options(ol_host_fixture_open_good PRIVATE /W4 /permissive- /utf-8)
+    add_library(ol_host_fixture_open_second SHARED "${PROJECT_SOURCE_DIR}/core/host/tests/open_fixture.cpp")
+    target_link_libraries(ol_host_fixture_open_second PRIVATE ol_sdk_headers)
+    target_compile_definitions(ol_host_fixture_open_second PRIVATE OPEN_ID="open.second")
+    target_compile_options(ol_host_fixture_open_second PRIVATE /W4 /permissive- /utf-8)
     add_executable(ol_family_ui_contract_tests family_ui_tests.cpp "${PROJECT_SOURCE_DIR}/core/host/tests/test_support.cpp")
     target_include_directories(ol_family_ui_contract_tests PRIVATE "${PROJECT_SOURCE_DIR}/core/host/tests" "${PROJECT_SOURCE_DIR}/core/host/src/families")
     target_link_libraries(ol_family_ui_contract_tests PRIVATE ol_core ol_frontend_input ol_frontend_panel ol_frontend_widget)
     target_compile_options(ol_family_ui_contract_tests PRIVATE /W4 /permissive- /utf-8)
     target_compile_definitions(ol_family_ui_contract_tests PRIVATE
         "FAMILY_UI_FIXTURE_DLL=L\"$<TARGET_FILE:ol_host_fixture_input>\""
+        "FAMILY_UI_OPEN_PLUGIN_DLL=L\"$<TARGET_FILE:ol_host_fixture_open_good>\""
+        "FAMILY_UI_OPEN_SIBLING_DLL=L\"$<TARGET_FILE:ol_host_fixture_open_second>\""
         "FAMILY_UI_WORK_DIR=L\"${CMAKE_CURRENT_BINARY_DIR}/family-ui-work\"")
-    add_dependencies(ol_family_ui_contract_tests ol_host_fixture_input)
+    add_dependencies(ol_family_ui_contract_tests ol_host_fixture_input ol_host_fixture_open_good ol_host_fixture_open_second)
     foreach(scenario IN ITEMS missing_symbol no_symbol_table full_resolver key_dispatch bindings_file
             panel_missing_symbol widget_missing_symbol ui_no_symbol_table ui_full_resolver panel_bind_no_page panel_filter panel_present
             widget_calls panel_backend charselect_tabs_hidden charselect_tabs_toggle_off charselect_tabs_fault_latch
@@ -87,7 +97,11 @@ if(OPENLOADER_WINDOWS_TARGETS)
             settings_ui_auto_backup_shutdown_drain_and_reenter_cancel
             ui_message_non_matching_skips_bogus_text ui_message_bounded_text_read ui_message_reader_seh_fault_latch
             multiplayer_host_port_occupied multiplayer_host_listener_failed multiplayer_join_retry
-            multiplayer_join_preflight multiplayer_join_socket)
+            multiplayer_join_preflight multiplayer_join_socket settings_ui_plugin_widgets
+            settings_ui_plugin_validate_blocks_apply settings_ui_plugin_discard_reverts settings_ui_plugin_apply_persists
+            settings_ui_plugin_open_settings_page settings_ui_plugin_removed_while_closed
+            settings_ui_plugin_removed_while_open settings_ui_plugin_fault_removes_pages
+            settings_ui_plugin_slot_carousel)
         add_test(NAME contract.family_ui.${scenario} COMMAND ol_family_ui_contract_tests ${scenario})
         set_tests_properties(contract.family_ui.${scenario} PROPERTIES TIMEOUT 60 LABELS "CONTRACT")
     endforeach()
@@ -216,7 +230,7 @@ else()
 endif()
 
 set(OL_API_CONTRACTS
-    detail_store event_dispatch event_callback_guard service_leases ol_session console_commands plugin_registry
+    detail_store event_dispatch event_callback_guard event_fire_to service_leases ol_session console_commands plugin_registry
     config_change_event plugin_record_stride service_lease_reentrancy service_lease_remove_plugin unsubscribe_in_flight
     config_set_throws registration_races_teardown registries_refuse_closed_plugin fault_before_record_stands
     emit_after_source_closed concurrent_faults_do_not_deadlock detached_plugin_is_drained
@@ -257,9 +271,43 @@ foreach(scenario IN ITEMS unknown_service_ids ui_without_backend ui_rejects_work
         panel_swept_during_create ui_ext_alone_rejects_worker_threads
         ui_ext_rebind_keeps_old_thread ui_ext_stopped_plugin_is_drained overlay_and_capabilities
         overlay_quiesce_and_ui_thread_destroy overlay_fault_isolation render_audio_capabilities
-        render_aspect_stacking render_wrong_thread render_events_reach_session)
+        render_aspect_stacking render_wrong_thread render_events_reach_session ui_ext_config
+        ui_ext_settings_applied_is_targeted ui_ext_page_title_fallback ui_ext_close_removes_pages)
     add_test(NAME contract.open_services.${scenario} COMMAND ol_open_services_contract_tests ${scenario})
     set_tests_properties(contract.open_services.${scenario} PROPERTIES TIMEOUT 60 LABELS "CONTRACT")
+endforeach()
+
+# Plugin settings pages: UI-ext service, OpenServices and the core's settings store, on every platform.
+add_executable(plugin_settings_contract_test
+    plugin_settings_contract_test.cpp
+    "${PROJECT_SOURCE_DIR}/core/host/src/open_services.cpp"
+    "${PROJECT_SOURCE_DIR}/core/host/src/plugin_settings_store.cpp"
+    "${PROJECT_SOURCE_DIR}/core/api/src/detail_store.cpp"
+    "${PROJECT_SOURCE_DIR}/core/api/src/event_dispatch.cpp"
+    "${PROJECT_SOURCE_DIR}/core/api/src/service_lease.cpp"
+    "${PROJECT_SOURCE_DIR}/core/api/src/ol_dispatch.cpp"
+)
+target_include_directories(plugin_settings_contract_test PRIVATE
+    "${PROJECT_SOURCE_DIR}/core/host/src"
+    "${PROJECT_SOURCE_DIR}/core/host/include"
+    "${PROJECT_SOURCE_DIR}/core/api/include"
+    "${PROJECT_SOURCE_DIR}/sdk/include"
+)
+target_link_libraries(plugin_settings_contract_test PRIVATE ol_frontend_v1 ol_ui_ext ol_render_audio Threads::Threads)
+target_compile_features(plugin_settings_contract_test PRIVATE cxx_std_20)
+if(MSVC)
+    target_compile_options(plugin_settings_contract_test PRIVATE /W4 /permissive- /utf-8)
+    target_compile_definitions(plugin_settings_contract_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+else()
+    target_compile_options(plugin_settings_contract_test PRIVATE -Wall -Wextra -Wshadow -Werror)
+endif()
+foreach(scenario IN ITEMS registration_multi_kind registration_rejects registration_limits
+        registration_table_type_mismatch title_fallback pagination validate_blocks_apply discard_reverts
+        apply_persists_and_targets_owner apply_reports_write_failure reset_to_defaults remove_page_drops_drafts
+        stale_page_during_apply closed_plugin_is_refused off_thread_close_removes_on_ui_thread open_page_requests
+        unbind_withdraws_hooks_and_pages)
+    add_test(NAME contract.plugin_settings.${scenario} COMMAND plugin_settings_contract_test ${scenario})
+    set_tests_properties(contract.plugin_settings.${scenario} PROPERTIES TIMEOUT 60 LABELS "CONTRACT")
 endforeach()
 
 # Plugin archive tests [SP-05]: approval gating, ZIP hardening, mount hygiene.

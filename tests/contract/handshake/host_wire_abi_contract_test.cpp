@@ -26,7 +26,8 @@ static_assert(sizeof(void*) == 8);
 static_assert(OL_HOST_SERVICES_V1_SIZE == 40);
 static_assert(offsetof(ol_host_services, resolveGameSymbol) == 40);
 static_assert(offsetof(ol_host_services, renderAudio) == 48);
-static_assert(sizeof(ol_host_services) == 56);
+static_assert(offsetof(ol_host_services, uiExt) == 56);
+static_assert(sizeof(ol_host_services) == 64);
 
 static_assert(OL_CORE_CALLBACKS_V1_SIZE == 48);
 static_assert(offsetof(ol_core_callbacks, onOverlayFrame) == 48);
@@ -243,11 +244,26 @@ void test_render_audio_needs_struct_size() {
     host.structSize = sizeof(host);
     CHECK(snapshotServices(host).renderAudio == host.renderAudio);
     CHECK(snapshotServices(host).structSize == sizeof(host));
-    host.structSize = sizeof(host) - 1;
+    host.structSize = offsetof(ol_host_services, uiExt) - 1;
     CHECK(snapshotServices(host).renderAudio == nullptr);
     CHECK(snapshotServices(host).structSize == offsetof(ol_host_services, renderAudio));
     host.structSize = OL_HOST_SERVICES_V1_SIZE;
     CHECK(snapshotServices(host).renderAudio == nullptr);
+}
+
+void test_ui_ext_needs_struct_size() {
+    int backend = 0;
+    ol_host_services host{};
+    host.uiExt = reinterpret_cast<const ol_ui_ext_backend*>(&backend);
+    host.structSize = sizeof(host);
+    CHECK(snapshotServices(host).uiExt == host.uiExt);
+    CHECK(snapshotServices(host).structSize == sizeof(host));
+    host.structSize = sizeof(host) - 1;
+    CHECK(snapshotServices(host).uiExt == nullptr);
+    CHECK(snapshotServices(host).structSize == offsetof(ol_host_services, uiExt));
+    host.structSize = OL_HOST_SERVICES_V1_SIZE;
+    CHECK(snapshotServices(host).uiExt == nullptr);
+    CHECK(snapshotServices(host).structSize == OL_HOST_SERVICES_V1_SIZE);
 }
 
 void test_older_host_keeps_its_tail() {
@@ -364,7 +380,8 @@ struct Case {
 const Case kCases[] = {
     {"resolver_needs_struct_size", test_resolver_needs_struct_size},
     {"render_audio_needs_struct_size", test_render_audio_needs_struct_size},
-    {"older_host_keeps_its_tail", test_older_host_keeps_its_tail},
+    {"ui_ext_needs_struct_size", test_ui_ext_needs_struct_size},
+    {"older_host_keeps_its_tail",test_older_host_keeps_its_tail},
     {"newer_host_gets_every_event", test_newer_host_gets_every_event},
 };
 

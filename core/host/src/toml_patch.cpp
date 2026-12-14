@@ -15,6 +15,8 @@
 #include <unistd.h>
 #endif
 
+#include <charconv>
+#include <cmath>
 #include <cstdio>
 #include <fstream>
 #include <limits>
@@ -117,6 +119,19 @@ std::string FormatTomlKeySegment(std::string_view segment) {
 	return FormatTomlString(segment);
 }
 
+std::string FormatTomlFloat(double value) {
+	// Fixed notation for everyday magnitudes, so 100000 is not written as 1e+05.
+	const double magnitude = std::fabs(value);
+	const bool   fixed     = magnitude == 0.0 || (magnitude >= 1e-5 && magnitude < 1e16);
+	char         buf[64];
+	const auto   result = std::to_chars(buf, buf + sizeof(buf), value, fixed ? std::chars_format::fixed : std::chars_format::scientific);
+	std::string  out(buf, result.ptr);
+	if (out.find_first_of(".e") == std::string::npos) {
+		out += ".0";
+	}
+	return out;
+}
+
 std::string FormatTomlValue(const TomlPatchValue& value) {
 	return std::visit(
 		[](const auto& v) -> std::string {
@@ -125,6 +140,8 @@ std::string FormatTomlValue(const TomlPatchValue& value) {
 				return v ? "true" : "false";
 			} else if constexpr (std::is_same_v<T, int64_t>) {
 				return std::to_string(v);
+			} else if constexpr (std::is_same_v<T, double>) {
+				return FormatTomlFloat(v);
 			} else {
 				return FormatTomlString(v);
 			}
@@ -585,6 +602,9 @@ bool VerifyRoundTrip(std::string_view text, std::span<const TomlPatchEntry> edit
 				} else if constexpr (std::is_same_v<T, int64_t>) {
 					const auto* actual = node->as_integer();
 					return actual != nullptr && actual->get() == expected;
+				} else if constexpr (std::is_same_v<T, double>) {
+					const auto* actual = node->as_floating_point();
+					return actual != nullptr && actual->get() == expected;
 				} else {
 					const auto* actual = node->as_string();
 					return actual != nullptr && actual->get() == expected;
@@ -614,6 +634,10 @@ bool PatchTomlText(std::string_view original, std::span<const TomlPatchEntry> ed
 		}
 		if (!SplitSectionPath(edit.section, segments)) {
 			error = "TOML patch entry has invalid section path '" + edit.section + "'";
+			return false;
+		}
+		if (const double* number = std::get_if<double>(&edit.value); number != nullptr && !std::isfinite(*number)) {
+			error = "TOML patch entry '" + edit.key + "' has a non-finite float value";
 			return false;
 		}
 	}

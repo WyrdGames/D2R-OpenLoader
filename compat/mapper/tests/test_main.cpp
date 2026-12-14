@@ -9,6 +9,7 @@ extern void run_image_guard_tests();
 extern void run_cli_tests();
 extern void run_core_loader_tests();
 extern void run_game_data_tests();
+extern void run_preflight_tests();
 extern void run_import_tests();
 extern void run_mapping_tests();
 extern void runImageViewTests();
@@ -44,6 +45,7 @@ int main(int argc, char* argv[]) {
     if (want("cli"))         run_cli_tests();
     if (want("core_loader")) run_core_loader_tests();
     if (want("game_data"))   run_game_data_tests();
+    if (want("preflight"))   run_preflight_tests();
     if (want("imports"))     run_import_tests();
     if (want("mapping"))     run_mapping_tests();
     if (want("image_view"))  runImageViewTests();

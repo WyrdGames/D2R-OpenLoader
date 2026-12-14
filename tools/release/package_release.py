@@ -12,6 +12,7 @@ import struct
 import subprocess
 import sys
 import zipfile
+import zlib
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Iterable, Optional, Sequence
@@ -25,7 +26,11 @@ SDK_ZIP = "OpenLoader-SDK.zip"
 SUMS_FILE = "SHA256SUMS.txt"
 ARCHIVES = (RUNTIME_ZIP, SDK_ZIP)
 SAMPLE_CONFIG = "tools/release/sample/OpenLoader.toml"
-CONFIG_MEMBER = "OpenLoader.toml"
+# Never named OpenLoader.toml, so extracting a newer release cannot overwrite a user's settings.
+CONFIG_MEMBER = "OpenLoader.toml.example"
+GUIDE = "tools/release/README.md"
+SCRIPTS_DIR = "tools/release/scripts"
+SCRIPTS = ("install_openloader.bat", "launch_openloader.bat", "uninstall_openloader.bat")
 
 ZIP_TIMESTAMP = (1980, 1, 1, 0, 0, 0)
 ZIP_CREATE_SYSTEM = 3
@@ -43,6 +48,11 @@ class Binary:
     build_subdir: str
     archive: str
     required: bool
+    folder: str = ""
+
+    @property
+    def member(self) -> str:
+        return f"{self.folder}/{self.name}" if self.folder else self.name
 
 
 # Paths follow each target's CMAKE_CURRENT_BINARY_DIR in a single-config (Ninja) build.
@@ -52,7 +62,7 @@ BINARIES = (
     Binary("openloader-dump.exe", "core/host", RUNTIME_ZIP, True),
     Binary("ol_mapper_launch.exe", "compat/mapper", RUNTIME_ZIP, True),
     Binary("ol_tls_host.dll", "compat/mapper", RUNTIME_ZIP, True),
-    Binary("openloader-lua.dll", "plugins/openloader-lua", RUNTIME_ZIP, True),
+    Binary("openloader-lua.dll", "plugins/openloader-lua", RUNTIME_ZIP, True, "plugins"),
     Binary("ol_fakehost.exe", "tests/fakegame", SDK_ZIP, False),
 )
 
@@ -63,7 +73,7 @@ class Layout:
     optional_files: tuple
     trees: tuple
     optional_trees: tuple
-    config: bool
+    renamed: tuple = ()  # (member name, repository path)
 
     def tree_of(self, path: str) -> Optional[str]:
         return next((t for t in self.trees + self.optional_trees if path.startswith(t + "/")), None)
@@ -74,18 +84,18 @@ OPTIONAL_LEGAL = ("COPYING",)
 
 LAYOUTS = {
     RUNTIME_ZIP: Layout(
-        files=("README.md",) + LEGAL,
+        files=LEGAL,
         optional_files=OPTIONAL_LEGAL,
         trees=("docs/user", "docs/integration", "docs/d2rgs", "data"),
         optional_trees=(),
-        config=True,
+        renamed=(("README.md", GUIDE), (CONFIG_MEMBER, SAMPLE_CONFIG))
+        + tuple((name, f"{SCRIPTS_DIR}/{name}") for name in SCRIPTS),
     ),
     SDK_ZIP: Layout(
         files=LEGAL + ("sdk/include/openloader/LICENSE",),
         optional_files=OPTIONAL_LEGAL,
         trees=("sdk/include/openloader", "sdk/docs", "samples", "tests/conformance/gameplay", "backend/server_ref"),
         optional_trees=("sdk/cmake",),
-        config=False,
     ),
 }
 
@@ -123,6 +133,11 @@ def denylist_problem(name: str) -> Optional[str]:
     return None
 
 
+def crlf(data: bytes) -> bytes:
+    """cmd.exe can miss labels in LF-only batch files."""
+    return data.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
+
+
 def name_problem(name: str) -> Optional[str]:
     if not name or name.startswith("/") or "\\" in name or name.endswith("/"):
         return "not a relative POSIX file path"
@@ -142,9 +157,9 @@ def member_problems(archive: str, name: str, data: bytes, scrubber: "scrub.Scrub
     if problem:
         out.append(f"{where}: {problem}")
     layout = LAYOUTS[archive]
-    binary_names = {b.name for b in binaries_for(archive)}
-    allowed_files = set(layout.files + layout.optional_files) | ({CONFIG_MEMBER} if layout.config else set())
-    if name in binary_names:
+    binary_members = {b.member for b in binaries_for(archive)}
+    allowed_files = set(layout.files + layout.optional_files) | {member for member, _source in layout.renamed}
+    if name in binary_members:
         if not is_pe_image(data):
             out.append(f"{where}: not a PE image")
         hits = scrubber.check_path(name) + scrubber.scan_text(data.decode("latin-1"), PACKER_SECTION_RULES, name, name)
@@ -152,6 +167,8 @@ def member_problems(archive: str, name: str, data: bytes, scrubber: "scrub.Scrub
         return out
     if name not in allowed_files and layout.tree_of(name) is None:
         out.append(f"{where}: not on the {archive} allowlist")
+    if name.endswith(".bat") and data != crlf(data):
+        out.append(f"{where}: batch file does not use CRLF line endings")
     out += [f"{where}: {v.rule}: {v.message}" for v in scrubber.check_file(name, data)]
     return out
 
@@ -162,9 +179,9 @@ def check_members(archive: str, members: dict, allow_missing_binaries: bool) -> 
     for name in sorted(members):
         out += member_problems(archive, name, members[name], scrubber)
     layout = LAYOUTS[archive]
-    required = list(layout.files) + ([CONFIG_MEMBER] if layout.config else [])
+    required = list(layout.files) + [member for member, _source in layout.renamed]
     if not allow_missing_binaries:
-        required += [b.name for b in binaries_for(archive) if b.required]
+        required += [b.member for b in binaries_for(archive) if b.required]
     out += [f"{archive}: required member {name} is missing" for name in required if name not in members]
     for tree in layout.trees:
         if not any(name.startswith(tree + "/") for name in members):
@@ -216,10 +233,11 @@ def collect_sources(repo: Path, rev: str, tree: dict, archive: str) -> dict:
     for root in layout.trees:
         if not any(p.startswith(root + "/") for p in members):
             raise ReleaseError(f"{archive}: {root}/ has no files in {rev}")
-    if layout.config:
-        if SAMPLE_CONFIG not in tree:
-            raise ReleaseError(f"{archive}: {SAMPLE_CONFIG} is not in {rev}")
-        members[CONFIG_MEMBER] = read_blob(repo, tree, SAMPLE_CONFIG)
+    for member, source in layout.renamed:
+        if source not in tree:
+            raise ReleaseError(f"{archive}: {source} is not in {rev}")
+        data = read_blob(repo, tree, source)
+        members[member] = crlf(data) if member.endswith(".bat") else data
     return members
 
 
@@ -228,7 +246,7 @@ def collect_binaries(build_dir: Path, archive: str, allow_missing_binaries: bool
     for binary in binaries_for(archive):
         path = build_dir / binary.build_subdir / binary.name
         if path.is_file():
-            members[binary.name] = path.read_bytes()
+            members[binary.member] = path.read_bytes()
         elif binary.required and not allow_missing_binaries:
             raise ReleaseError(f"{archive}: required binary {binary.name} is missing (expected {path})")
         elif binary.required:
@@ -266,7 +284,7 @@ def package(
         problems = check_members(archive, members, allow_missing_binaries)
         if problems:
             raise ReleaseError("refusing to package:\n  " + "\n  ".join(problems))
-        blobs[archive] = zip_bytes(members, (b.name for b in binaries_for(archive)))
+        blobs[archive] = zip_bytes(members, (b.member for b in binaries_for(archive)))
     out_dir.mkdir(parents=True, exist_ok=True)
     sums = {}
     for archive in ARCHIVES:
@@ -294,9 +312,12 @@ def parse_sums(text: str) -> tuple:
 
 def verify_archive(archive: str, data: bytes, allow_missing_binaries: bool) -> list:
     try:
-        zf = zipfile.ZipFile(io.BytesIO(data))
-    except zipfile.BadZipFile as exc:
+        return _verify_members(archive, zipfile.ZipFile(io.BytesIO(data)), allow_missing_binaries)
+    except (zipfile.BadZipFile, zlib.error) as exc:
         return [f"{archive}: not a ZIP file ({exc})"]
+
+
+def _verify_members(archive: str, zf: zipfile.ZipFile, allow_missing_binaries: bool) -> list:
     out = []
     with zf:
         bad = zf.testzip()

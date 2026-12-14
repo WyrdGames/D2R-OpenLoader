@@ -3,6 +3,7 @@
 #include <openloader/core/core.h>
 #include <openloader/core/core_event_hub.h>
 #include <openloader/core/game_symbols.h>
+#include <openloader/core/plugin_settings_store.h>
 #include <openloader/core/service_family.h>
 #include <openloader/core/settings.h>
 #include <openloader/core/startup_settings.h>
@@ -17,6 +18,8 @@
 
 #include <array>
 #include <atomic>
+#include <deque>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -177,6 +180,12 @@ private:
 	// Loads the mod and global scopes of the launcher's game folder.
 	void LoadScopes(const LaunchScope& launch);
 	void ReleaseFamilies() noexcept;
+	// Binds the host's UI-ext table, when it has one, with settings pages served by the plugin settings store.
+	void BindUiExt() noexcept;
+	// The UI thread's queue: filled from any thread while open, run by each UI frame.
+	void PostUiTask(std::function<void()> task);
+	void DrainUiTasks() noexcept;
+	void CloseUiTasks() noexcept;
 
 	internal::Registry&               registry_;
 	const internal::AttachSnapshot&   attach_;
@@ -184,6 +193,9 @@ private:
 	HostSettings                      settings_;
 	HostLogSink                       log_;
 	LogConsoleBackend                 console_;
+	std::mutex                        uiTasksMutex_;
+	std::deque<std::function<void()>> uiTasks_;
+	bool                              uiTasksOpen_ = false;
 	std::unique_ptr<CompanionResourceHook> companions_;
 	std::unique_ptr<Core>             core_;
 	ServiceTables                     tables_;
@@ -191,6 +203,9 @@ private:
 	std::atomic<const gamedata::GameRuleProvider*> gameRules_ {nullptr};
 	const GameSymbols                 symbols_ {host_};
 	CoreEventHub                      events_;
+	// Before families_: a family borrows the store.
+	std::unique_ptr<settings_ui::PluginSettingsStore>        pluginSettingsStore_;
+	std::unique_ptr<settings_ui::PluginSettingsUiExtBackend> pluginSettingsBackend_;
 	std::vector<std::unique_ptr<ServiceFamily>> families_;
 	SeamServiceRouter                 router_;
 	SeamPatchBackend                  patching_;

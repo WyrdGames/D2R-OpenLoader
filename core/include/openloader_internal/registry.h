@@ -127,6 +127,8 @@ public:
     virtual int32_t resolveGameSymbol(const char* name, ol_symbol_kind_t kind, uint64_t* outValue) noexcept = 0;
     // The host's render/audio backend (ol_host_services.renderAudio), or null when it supplied none.
     [[nodiscard]] virtual const ol_render_audio_backend* renderAudio() const noexcept { return nullptr; }
+    // The host's UI extension backend (ol_host_services.uiExt), or null when it supplied none.
+    [[nodiscard]] virtual const ol_ui_ext_backend* uiExt() const noexcept { return nullptr; }
     // ol_host_services.userData, which every host service and backend above receives unchanged.
     [[nodiscard]] virtual void* hostUserData() const noexcept { return nullptr; }
 };

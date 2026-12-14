@@ -1,10 +1,13 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include "ol_mapper/image_guard.h"
 #include "ol_mapper/sha256.h"
+#include "ol_mapper/utf8_path.h"
 
 #include <algorithm>
 #include <filesystem>
+#include <fstream>
 #include <set>
+#include <sstream>
 #include <string_view>
 #include <system_error>
 #include <vector>
@@ -26,9 +29,9 @@
 
 namespace ol::mapper {
 
-#if OL_HAS_TOML
-
 namespace fs = std::filesystem;
+
+#if OL_HAS_TOML
 
 static bool isLowerHex64(std::string_view text) {
     return text.size() == 64 && text.find_first_not_of("0123456789abcdef") == std::string_view::npos;
@@ -100,15 +103,22 @@ static ManifestData parseSection(const fs::path& file, std::set<std::string>& na
     if (!fs::is_regular_file(file, ec)) {
         why = "not a regular file";
     } else {
-        try {
-            const toml::table doc = toml::parse_file(file.string());
-            why = readIdentity(doc, md);
-            if (why.empty()) why = readEntryNames(doc, names);
-        } catch (const toml::parse_error& e) {
-            why = e.what();
+        std::ifstream in(file, std::ios::binary);
+        if (!in) {
+            why = "cannot open manifest file";
+        } else {
+            std::ostringstream text;
+            text << in.rdbuf();
+            try {
+                const toml::table doc = toml::parse(text.str(), pathToUtf8(file));
+                why = readIdentity(doc, md);
+                if (why.empty()) why = readEntryNames(doc, names);
+            } catch (const toml::parse_error& e) {
+                why = e.what();
+            }
         }
     }
-    if (!why.empty()) errOut = file.filename().string() + ": " + why;
+    if (!why.empty()) errOut = pathToUtf8(file.filename()) + ": " + why;
     return md;
 }
 
@@ -120,7 +130,7 @@ static ManifestData mergeSections(const std::vector<fs::path>& files, std::strin
     for (const auto& file : files) {
         const ManifestData md = parseSection(file, names, errOut);
         if (!errOut.empty()) return {};
-        const std::string name = file.filename().string();
+        const std::string name = pathToUtf8(file.filename());
         const char* field = nullptr;
         const std::string* other = nullptr;
         if (!keyFrom.empty() && md.imageKey != merged.imageKey) {
@@ -156,16 +166,21 @@ static ManifestData mergeSections(const std::vector<fs::path>& files, std::strin
 }
 
 ManifestData parseManifest(const std::string& path, std::string& errOut) {
+    const fs::path p = pathFromUtf8(path);
     std::error_code ec;
-    if (!fs::is_directory(path, ec))
-        return mergeSections({fs::path(path)}, errOut);
+    if (!fs::exists(p, ec)) {
+        errOut = "no manifest file or folder at " + path;
+        return {};
+    }
+    if (!fs::is_directory(p, ec))
+        return mergeSections({p}, errOut);
 
     std::vector<fs::path> files;
-    for (fs::directory_iterator it(path, ec), end; !ec && it != end; it.increment(ec)) {
+    for (fs::directory_iterator it(p, ec), end; !ec && it != end; it.increment(ec)) {
         if (it->path().extension() == ".toml") files.push_back(it->path());
     }
     if (ec) {
-        errOut = "cannot list manifest directory: " + ec.message();
+        errOut = "cannot list manifest folder " + pathToUtf8(p) + ": " + ec.message();
         return {};
     }
     if (files.empty()) {
@@ -185,6 +200,11 @@ ManifestData parseManifest(const std::string&, std::string& errOut) {
 
 #endif
 
+std::string hostImageKey(const ManifestData& manifest, const HandoffProfile* profile) {
+    if (profile) return profile->imageKey ? profile->imageKey : "";
+    return manifest.sha256.empty() ? std::string() : manifest.imageKey;
+}
+
 ImageGuardResult validateImageGuard(const uint8_t* data, size_t size,
                                     const ParsedImage& img,
                                     const ManifestData& manifest,
@@ -196,6 +216,8 @@ ImageGuardResult validateImageGuard(const uint8_t* data, size_t size,
         r.exitCode = 13;
         r.diagnostic = "image key mismatch: manifest key '" + manifest.imageKey +
                        "' != profile key '" + profileImageKey + "'";
+        if (profileImageKey.empty())
+            r.diagnostic += " (no handoff profile, and the manifest does not pin [image] sha256 to prove the image)";
         return r;
     }
 

@@ -12,6 +12,7 @@
 #include <cstring>
 #include <map>
 #include <new>
+#include <optional>
 #include <string_view>
 #include <utility>
 
@@ -595,6 +596,11 @@ void UiExtService::SetEvents(UiExtEvents* events) noexcept {
     events_ = events;
 }
 
+void UiExtService::SetOwnerNameResolver(std::function<std::string(uint64_t owner)> resolver) noexcept {
+    std::lock_guard lock(mutex_);
+    ownerName_.swap(resolver); // the old one dies with the parameter, outside the lock
+}
+
 void UiExtService::SetUiThread(std::thread::id id, std::function<void(std::function<void()>)> post) {
     std::lock_guard lock(mutex_);
     uiThread_ = id;
@@ -645,6 +651,7 @@ UiExtService::Snapshot UiExtService::Take() noexcept {
         s.objects = objects_;
         s.config = config_;
         s.events = events_;
+        s.ownerName = ownerName_;
         // A teardown admits only what another thread's call, already in flight, makes itself.
         const bool open = closer_ == std::thread::id {}
                           || (closer_ != std::this_thread::get_id() && direct_.Inside(binding_));
@@ -1673,6 +1680,8 @@ ol_result UiExtService::RegisterSettingsPage(ol_plugin self, const ol_uix_settin
             // while building the page finds the record.
             std::lock_guard lock(mutex_);
             if (!admitting_) return OL_ERR_UNAVAILABLE;
+            // Asked under mutex_: a close meanwhile may have removed this plugin's pages already.
+            if (calls_.Closed(self.value)) return OL_ERR_STALE_HANDLE;
             pages_.push_back(std::move(page));
         }
         // registerSettingsPage is ANY; the host builds the page on the UI thread only.
@@ -1723,6 +1732,10 @@ ol_result UiExtService::ShowPage(uint64_t pageId) noexcept {
             d.choiceCount = static_cast<uint32_t>(st.choices.size());
             d.flags = st.flags;
             d.defaultValue = st.hasDefault ? st.defaultValue.c_str() : nullptr;
+        }
+        if (!page.hasTitle && s.ownerName) {
+            page.title = s.ownerName(page.owner);
+            page.hasTitle = !page.title.empty();
         }
         ol_uix_settings_page_desc pd {};
         pd.structSize = sizeof(pd);
@@ -1787,22 +1800,39 @@ void UiExtService::RaiseSettingsEvent(const Snapshot& s, uint64_t page, uint64_t
     s.events->raise(owner, &ev.header);
 }
 
-ol_result UiExtService::WriteSetting(const Snapshot& s, uint64_t owner, const SettingStore& setting,
-                                     const char* valueText, bool& changed) {
-    changed = false;
-    ConfigValue v;
-    if (!ParseSettingValue(setting.kind, valueText, v)) return OL_ERR_INVALID_ARG;
-    if (const ol_result rc = CheckSettingRange(setting.kind, setting.minValue, setting.maxValue, setting.choices, v);
-        rc != OL_OK) {
-        return rc;
-    }
+ol_result UiExtService::ParseFor(const SettingStore& setting, const char* valueText, ConfigValue& out) {
+    if (!ParseSettingValue(setting.kind, valueText, out)) return OL_ERR_INVALID_ARG;
+    return CheckSettingRange(setting.kind, setting.minValue, setting.maxValue, setting.choices, out);
+}
+
+ol_result UiExtService::CompareStored(const Snapshot& s, uint64_t owner, const SettingStore& setting,
+                                      const ConfigValue& value, bool& differs) {
     ConfigValue now;
     const ol_result got = s.config->get(owner, setting.key, now);
     if (got == OL_OK && !SettingAcceptsType(setting.kind, now.type)) return OL_ERR_TYPE_MISMATCH;
-    if (got == OL_OK && SameConfigValue(now, v)) return OL_OK;
-    const ol_result rc = s.config->set(owner, setting.key, v);
-    if (rc != OL_OK) return rc;
-    changed = true;
+    differs = got != OL_OK || !SameConfigValue(now, value);
+    return OL_OK;
+}
+
+ol_result UiExtService::StageSetting(const Snapshot& s, PageRecord& page, const char* key, const char* valueText) {
+    if (s.config == nullptr) return OL_ERR_UNAVAILABLE;
+    if (valueText == nullptr) return OL_ERR_INVALID_ARG;
+    const auto st = std::find_if(page.settings.begin(), page.settings.end(), [&](const SettingStore& x) {
+        return x.kind != OL_SETTING_HEADER && x.key == key;
+    });
+    if (st == page.settings.end()) return OL_ERR_NOT_FOUND;
+    if ((st->flags & OL_SETTING_FLAG_READONLY) != 0) return OL_ERR_DENIED;
+    ConfigValue v;
+    if (const ol_result rc = ParseFor(*st, valueText, v); rc != OL_OK) return rc;
+    bool differs = false;
+    if (const ol_result rc = CompareStored(s, page.owner, *st, v, differs); rc != OL_OK) return rc;
+    const auto at = std::find_if(page.pendingWrites.begin(), page.pendingWrites.end(),
+                                 [&](const auto& entry) { return entry.first == st->key; });
+    if (at != page.pendingWrites.end()) {
+        at->second = std::move(v);
+    } else {
+        page.pendingWrites.emplace_back(st->key, std::move(v));
+    }
     return OL_OK;
 }
 
@@ -1812,45 +1842,56 @@ ol_result UiExtService::OnSettingsAction(uint64_t pageId, uint32_t action, const
     return guarded([&]() -> ol_result {
         const Snapshot s = Take();
         PageRecord page;
+        std::optional<api::PluginCallGate::Call> call;
         {
             std::lock_guard lock(mutex_);
             auto it = std::find_if(pages_.begin(), pages_.end(), [&](const PageRecord& p) { return p.handle == pageId; });
             if (it == pages_.end()) return OL_ERR_STALE_HANDLE;
+            if (!call.emplace(calls_, it->owner)) return OL_ERR_STALE_HANDLE;
             page = *it;
-            if (action == OL_SETTINGS_APPLY && key == nullptr) {
-                // End of the apply: report what changed.
-                const uint32_t changed = it->pendingChanged;
-                it->pendingChanged = 0;
-                page.pendingChanged = changed;
+            // The batch now lives in page: only an accepted keyed apply puts it back. A reset supersedes its own keys.
+            if (action == OL_SETTINGS_APPLY) {
+                it->pendingWrites.clear();
+            } else {
+                std::erase_if(it->pendingWrites, [&](const auto& entry) { return key == nullptr || entry.first == key; });
             }
         }
-        if (action == OL_SETTINGS_APPLY && key == nullptr) {
-            RaiseSettingsEvent(s, pageId, page.owner, OL_SETTINGS_APPLY, page.pendingChanged);
+
+        if (action == OL_SETTINGS_APPLY && key != nullptr) {
+            if (const ol_result rc = StageSetting(s, page, key, valueText); rc != OL_OK) return rc;
+            std::lock_guard lock(mutex_);
+            for (auto& p : pages_) {
+                if (p.handle == pageId) p.pendingWrites = std::move(page.pendingWrites);
+            }
             return OL_OK;
         }
-        if (s.config == nullptr) return OL_ERR_UNAVAILABLE;
 
+        std::vector<std::pair<std::string, ConfigValue>> toWrite;
         if (action == OL_SETTINGS_APPLY) {
-            if (valueText == nullptr) return OL_ERR_INVALID_ARG;
-            auto st = std::find_if(page.settings.begin(), page.settings.end(), [&](const SettingStore& x) {
-                return x.kind != OL_SETTING_HEADER && x.key == key;
-            });
-            if (st == page.settings.end()) return OL_ERR_NOT_FOUND;
-            if ((st->flags & OL_SETTING_FLAG_READONLY) != 0) return OL_ERR_DENIED;
-            bool changed = false;
-            const ol_result rc = WriteSetting(s, page.owner, *st, valueText, changed);
-            if (rc != OL_OK) return rc;
-            if (changed) {
+            if (!page.pendingWrites.empty()) {
+                if (s.config == nullptr) return OL_ERR_UNAVAILABLE;
+                for (auto& [name, value] : page.pendingWrites) {
+                    const auto st = std::find_if(page.settings.begin(), page.settings.end(),
+                                                 [&](const SettingStore& x) { return x.key == name; });
+                    bool differs = false;
+                    if (const ol_result rc = CompareStored(s, page.owner, *st, value, differs); rc != OL_OK) return rc;
+                    if (differs) toWrite.emplace_back(name, std::move(value));
+                }
+                if (!toWrite.empty()) {
+                    if (const ol_result rc = s.config->setBatch(page.owner, toWrite); rc != OL_OK) return rc;
+                }
+                // The page may have gone while the store was writing: no event for it then.
                 std::lock_guard lock(mutex_);
-                for (auto& p : pages_) {
-                    if (p.handle == pageId) ++p.pendingChanged;
+                if (std::none_of(pages_.begin(), pages_.end(), [&](const PageRecord& p) { return p.handle == pageId; })) {
+                    return OL_ERR_STALE_HANDLE;
                 }
             }
+            RaiseSettingsEvent(s, pageId, page.owner, OL_SETTINGS_APPLY, static_cast<uint32_t>(toWrite.size()));
             return OL_OK;
         }
 
         // RESET: write the defaults.
-        uint32_t changedCount = 0;
+        if (s.config == nullptr) return OL_ERR_UNAVAILABLE;
         bool found = key == nullptr;
         ol_result result = OL_OK;
         for (const auto& st : page.settings) {
@@ -1862,13 +1903,21 @@ ol_result UiExtService::OnSettingsAction(uint64_t pageId, uint32_t action, const
                                                                          : static_cast<ol_result>(OL_ERR_NOT_FOUND);
                 continue;
             }
-            bool changed = false;
-            const ol_result rc = WriteSetting(s, page.owner, st, st.defaultValue.c_str(), changed);
+            ConfigValue v;
+            bool differs = false;
+            ol_result rc = ParseFor(st, st.defaultValue.c_str(), v);
+            if (rc == OL_OK) rc = CompareStored(s, page.owner, st, v, differs);
             if (rc != OL_OK && result == OL_OK) result = rc;
-            if (changed) ++changedCount;
+            if (differs) toWrite.emplace_back(st.key, std::move(v));
         }
         if (!found) return OL_ERR_NOT_FOUND;
-        RaiseSettingsEvent(s, pageId, page.owner, OL_SETTINGS_RESET, changedCount);
+        if (!toWrite.empty()) {
+            if (const ol_result rc = s.config->setBatch(page.owner, toWrite); rc != OL_OK) {
+                if (result == OL_OK) result = rc;
+                toWrite.clear();
+            }
+        }
+        RaiseSettingsEvent(s, pageId, page.owner, OL_SETTINGS_RESET, static_cast<uint32_t>(toWrite.size()));
         return result;
     });
 }
@@ -1879,10 +1928,12 @@ ol_result UiExtService::OnSettingValue(uint64_t pageId, const char* key, const o
         const Snapshot s = Take();
         uint64_t owner = 0;
         SettingStore setting;
+        std::optional<api::PluginCallGate::Call> call;
         {
             std::lock_guard lock(mutex_);
             auto it = std::find_if(pages_.begin(), pages_.end(), [&](const PageRecord& p) { return p.handle == pageId; });
             if (it == pages_.end()) return OL_ERR_STALE_HANDLE;
+            if (!call.emplace(calls_, it->owner)) return OL_ERR_STALE_HANDLE;
             auto st = std::find_if(it->settings.begin(), it->settings.end(), [&](const SettingStore& x) {
                 return x.kind != OL_SETTING_HEADER && x.key == key;
             });
@@ -1927,6 +1978,37 @@ void UiExtService::QuiescePlugin(ol_plugin plugin) noexcept {
     calls_.Drain(plugin.value);
 }
 
+std::vector<uint64_t> UiExtService::DropPages(uint64_t owner) {
+    std::vector<uint64_t> pageIds;
+    for (auto it = pages_.rbegin(); it != pages_.rend(); ++it) {
+        if (it->owner == owner && it->inHost) pageIds.push_back(it->handle);
+    }
+    // Kept until done, for a teardown that cancels the posted removal.
+    pendingPageRemovals_.insert(pendingPageRemovals_.end(), pageIds.begin(), pageIds.end());
+    std::erase_if(pages_, [&](const PageRecord& p) { return p.owner == owner; });
+    return pageIds;
+}
+
+void UiExtService::RemovePluginPages(ol_plugin plugin) noexcept {
+    try {
+        std::vector<uint64_t> pageIds;
+        {
+            std::lock_guard lock(mutex_);
+            pageIds = DropPages(plugin.value);
+        }
+        if (!pageIds.empty()) CleanUpHostOnUi(pageIds, {});
+    } catch (...) {
+    }
+}
+
+void UiExtService::CleanUpHostOnUi(const std::vector<uint64_t>& pageIds, const std::vector<std::string>& layouts) {
+    if (OnUiThread()) {
+        CleanUpHost(pageIds, layouts);
+        return;
+    }
+    PostToUi([pageIds, layouts](UiExtService& service) { service.CleanUpHost(pageIds, layouts); });
+}
+
 void UiExtService::OnPluginUnload(ol_plugin plugin) noexcept {
     QuiescePlugin(plugin);
     try {
@@ -1936,10 +2018,7 @@ void UiExtService::OnPluginUnload(ol_plugin plugin) noexcept {
             std::lock_guard lock(mutex_);
             std::erase_if(listeners_, [&](const ListenerRecord& l) { return l.owner == plugin.value; });
             std::erase_if(hovers_, [&](const HoverRecord& h) { return h.owner == plugin.value; });
-            for (auto it = pages_.rbegin(); it != pages_.rend(); ++it) {
-                if (it->owner == plugin.value && it->inHost) pageIds.push_back(it->handle);
-            }
-            std::erase_if(pages_, [&](const PageRecord& p) { return p.owner == plugin.value; });
+            pageIds = DropPages(plugin.value);
             for (auto it = patches_.rbegin(); it != patches_.rend(); ++it) {
                 if (it->owner == plugin.value && it->inHost &&
                     std::find(layouts.begin(), layouts.end(), it->layout) == layouts.end()) {
@@ -1955,14 +2034,9 @@ void UiExtService::OnPluginUnload(ol_plugin plugin) noexcept {
             }
             childCounts_.erase(plugin.value);
             // Kept until done, for the teardown that cancels the task below.
-            pendingPageRemovals_.insert(pendingPageRemovals_.end(), pageIds.begin(), pageIds.end());
             pendingLayouts_.insert(pendingLayouts_.end(), layouts.begin(), layouts.end());
         }
-        if (OnUiThread()) {
-            CleanUpHost(pageIds, layouts);
-            return;
-        }
-        PostToUi([pageIds, layouts](UiExtService& service) { service.CleanUpHost(pageIds, layouts); });
+        CleanUpHostOnUi(pageIds, layouts);
     } catch (...) {
     }
 }
