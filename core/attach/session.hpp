@@ -32,6 +32,8 @@ public:
     std::string manifestPath;
     std::string configPath;
     std::string pluginDir;
+    std::string gameVersion_;
+    std::string gameBuild_;
     internal::AttachSnapshot snapshot;
     ol_host_services hostServices;
 

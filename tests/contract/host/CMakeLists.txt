@@ -163,6 +163,20 @@ if(OPENLOADER_WINDOWS_TARGETS)
         add_test(NAME contract.host.family_item15.${scenario} COMMAND ol_host_family_item15_tests ${scenario})
         set_tests_properties(contract.host.family_item15.${scenario} PROPERTIES TIMEOUT 60 LABELS "CONTRACT")
     endforeach()
+
+    # GameRule (service 11) over a fake game-symbol resolver.
+    add_executable(ol_host_family_game_rule_tests family_game_rule_tests.cpp)
+    target_link_libraries(ol_host_family_game_rule_tests PRIVATE ol_gamedata_test_support)
+    target_compile_options(ol_host_family_game_rule_tests PRIVATE /W4 /permissive- /utf-8)
+    foreach(scenario IN ITEMS FullResolverEnablesGameRuleTable TeardownDisablesGameRule NoRuntimeEnablesNoGameRule
+            MaxSocketsReachesFakeGame MaxSocketsRejectsBadCalls TotalMaxStackReachesFakeGame TotalMaxStackRejectsBadCalls
+            RuntimeMaxSkillLevelReadsCallerBank RuntimeMaxSkillLevelRejectsBadCalls CanAllocateSkillChecksGatesCapAndPoints
+            CanAllocateSkillShortCircuitsGates CanAllocateSkillEvaluatesPointCostCalc CanAllocateSkillRejectsBadCalls
+            MissingGameRuleSymbolDisablesOnlyGameRule TownLevelRegistrationFollowsOwnerLifecycle
+            TownRuleSlotsFailClosed)
+        add_test(NAME contract.host.family_game_rule.${scenario} COMMAND ol_host_family_game_rule_tests ${scenario})
+        set_tests_properties(contract.host.family_game_rule.${scenario} PROPERTIES TIMEOUT 60 LABELS "CONTRACT")
+    endforeach()
 endif()
 
 # The host wire (game symbols and game events), header-only on every platform.
@@ -230,7 +244,7 @@ target_include_directories(ol_open_services_contract_tests PRIVATE
     "${PROJECT_SOURCE_DIR}/core/api/include"
     "${PROJECT_SOURCE_DIR}/sdk/include"
 )
-target_link_libraries(ol_open_services_contract_tests PRIVATE ol_frontend_v1 ol_ui_ext Threads::Threads)
+target_link_libraries(ol_open_services_contract_tests PRIVATE ol_frontend_v1 ol_ui_ext ol_render_audio Threads::Threads)
 target_compile_features(ol_open_services_contract_tests PRIVATE cxx_std_20)
 if(MSVC)
     target_compile_options(ol_open_services_contract_tests PRIVATE /W4 /permissive- /utf-8)
@@ -242,7 +256,8 @@ foreach(scenario IN ITEMS unknown_service_ids ui_without_backend ui_rejects_work
         unloaded_plugin_leaves_no_panels net_struct_size cleanup_runs_on_ui_thread backend_reentry
         panel_swept_during_create ui_ext_alone_rejects_worker_threads
         ui_ext_rebind_keeps_old_thread ui_ext_stopped_plugin_is_drained overlay_and_capabilities
-        overlay_quiesce_and_ui_thread_destroy overlay_fault_isolation)
+        overlay_quiesce_and_ui_thread_destroy overlay_fault_isolation render_audio_capabilities
+        render_aspect_stacking render_wrong_thread render_events_reach_session)
     add_test(NAME contract.open_services.${scenario} COMMAND ol_open_services_contract_tests ${scenario})
     set_tests_properties(contract.open_services.${scenario} PROPERTIES TIMEOUT 60 LABELS "CONTRACT")
 endforeach()

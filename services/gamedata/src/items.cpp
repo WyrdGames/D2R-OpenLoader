@@ -8,6 +8,9 @@
 // executeExistingItemTransaction
 // splitStack
 // augmentItemAffix
+// getItemDetails
+// getItemTooltip
+// getItemPreviewTooltip
 // Validation, staging, rollback and verification live here; every native
 // step goes through ItemGame.
 
@@ -2467,6 +2470,14 @@ void DiscardTemp(ItemGame& items, const ItemSession& session, void*& clone) {
 }
 
 Result __cdecl AugmentItemAffix(const PluginContext* ctx, const Items::AffixAugmentRequest* rq, Items::AffixAugmentResult* out) noexcept try {
+	// The slot is populated in every table, so bind and capability checks precede any read/write of caller buffers.
+	Env env;
+	if (!env.Bind()) {
+		return R(Unavailable);
+	}
+	if ((env.items->Capabilities() & Items::ItemServiceCapabilityBit(Items::ItemServiceCapability::AffixAugment)) == 0) {
+		return R(Unsupported);
+	}
 	if (out == nullptr || out->structSize < Items::AffixAugmentResultRequiredSize) {
 		return R(InvalidArgument);
 	}
@@ -2496,15 +2507,10 @@ Result __cdecl AugmentItemAffix(const PluginContext* ctx, const Items::AffixAugm
 		fail(1);
 		return R(InvalidArgument);
 	}
-	Env     env;
 	Session session;
 	if (const uint32_t rc = AcquireSession(env, ctx, r.player, session); rc != Ok) {
 		fail(1);
 		return R(rc);
-	}
-	if ((env.items->Capabilities() & Items::ItemServiceCapabilityBit(Items::ItemServiceCapability::AffixAugment)) == 0) {
-		fail(2);
-		return R(Unsupported);
 	}
 	ItemGame&       items    = *env.items;
 	ItemProvider&   provider = env.Provider();
@@ -2699,13 +2705,25 @@ Result __cdecl AugmentItemAffix(const PluginContext* ctx, const Items::AffixAugm
 	return R(Unavailable);
 }
 
+// Details and tooltips are not implemented: these slots fail closed without touching caller buffers.
+Result __cdecl GetItemDetails(const PluginContext* ctx, ItemHandle, ItemDetails*, ItemStatValue*, uint32_t) noexcept {
+	return R(ctx == nullptr ? InvalidArgument : Unsupported);
+}
+
+Result __cdecl GetItemTooltip(const PluginContext* ctx, ItemHandle, char*, uint32_t, uint32_t*) noexcept {
+	return R(ctx == nullptr ? InvalidArgument : Unsupported);
+}
+
+Result __cdecl GetItemPreviewTooltip(const PluginContext* ctx, const ItemPreviewSpec*, char*, uint32_t, uint32_t*) noexcept {
+	return R(ctx == nullptr ? InvalidArgument : Unsupported);
+}
+
 constexpr uint64_t kCapSharedStashWrite = Items::ItemServiceCapabilityBit(Items::ItemServiceCapability::SharedStashWrite);
 constexpr uint64_t kCapAffixAugment     = Items::ItemServiceCapabilityBit(Items::ItemServiceCapability::AffixAugment);
 
-constexpr D2RL::ItemService MakeServiceTable(uint64_t capabilities) noexcept {
-	const bool hasAffix = (capabilities & kCapAffixAugment) != 0;
+constexpr ItemServiceV050 MakeServiceTable(uint64_t capabilities) noexcept {
 	return {
-		hasAffix ? D2RL::ItemServiceSize : D2RL::ItemServiceCapabilitiesFieldEnd,
+		static_cast<uint32_t>(sizeof(ItemServiceV050)),
 		D2RL::ItemService::AbiVersion,
 		&GetItemInfo,
 		&CreateItem,
@@ -2716,11 +2734,14 @@ constexpr D2RL::ItemService MakeServiceTable(uint64_t capabilities) noexcept {
 		&ExecuteExistingItemTransaction,
 		&SplitStack,
 		capabilities,
-		hasAffix ? &AugmentItemAffix : nullptr,
+		&AugmentItemAffix,
+		&GetItemDetails,
+		&GetItemTooltip,
+		&GetItemPreviewTooltip,
 	};
 }
 
-constexpr D2RL::ItemService ServiceTables[4] {
+constexpr ItemServiceV050 ServiceTables[4] {
 	MakeServiceTable(0),
 	MakeServiceTable(kCapSharedStashWrite),
 	MakeServiceTable(kCapAffixAugment),

@@ -407,6 +407,19 @@ bool RenderAudioService::backendBound() const noexcept {
     return backend_.table != nullptr;
 }
 
+bool RenderAudioService::hasRenderCapability() const noexcept {
+    const ol_render_audio_backend* t = backend().table;
+    // bindCore and setActiveHooks serve both sides, so they count for neither.
+    return t != nullptr && (t->setCamera || t->setVisual || t->setAspect || t->attachUnitEffect ||
+                            t->detachUnitEffect || t->getStats || t->getSettings);
+}
+
+bool RenderAudioService::hasAudioCapability() const noexcept {
+    const ol_render_audio_backend* t = backend().table;
+    return t != nullptr &&
+           (t->playSound || t->stopSound || t->lookupSound || t->getVolumes || t->getSoundTableInfo);
+}
+
 void RenderAudioService::setCoreBindings(const CoreBindings& b) noexcept {
     std::lock_guard lock(mutex_);
     bindings_ = b;
@@ -452,8 +465,16 @@ uint64_t& RenderAudioService::generation(Kind kind) noexcept {
     return genAspect_;
 }
 
+bool RenderAudioService::closedLocked(ol_plugin self) const noexcept { return closedPlugins_.count(self.value) != 0; }
+
 ol_result RenderAudioService::checkCall(ol_plugin self, bool uiOnly) const noexcept {
     if (OL_HANDLE_IS_NULL(self)) return fail(self, OL_ERR_INVALID_ARG, "render_audio: null plugin");
+    bool closed = false;
+    {
+        std::lock_guard lock(mutex_);
+        closed = closedLocked(self);
+    }
+    if (closed) return fail(self, OL_ERR_STALE_HANDLE, "render_audio: the plugin is closed");
     if (!backendBound()) return fail(self, OL_ERR_UNSUPPORTED, "render_audio: no renderer/mixer backend on this host");
     if (uiOnly && !onUiThread()) return fail(self, OL_ERR_WRONG_THREAD, "render_audio: UI thread only");
     return OL_OK;
@@ -575,6 +596,7 @@ void RenderAudioService::reapplyAll() noexcept {
             visual |= o.kind == Kind::Visual;
             aspect |= o.kind == Kind::Aspect;
         }
+        aspect |= hasUserAspect_ || hostHoldsAspect_;
     }
     if (camera) applyEffective(Kind::Camera);
     if (visual) applyEffective(Kind::Visual);
@@ -647,17 +669,12 @@ void RenderAudioService::computeVisual(bool& any, ol_visual_override& out) const
 }
 
 void RenderAudioService::computeAspect(bool& any, ol_aspect_override& out) const {
-    out = ol_aspect_override{};
-    out.structSize = OL_ASPECT_OVERRIDE_V1_SIZE;
     const Override* best = nullptr;
     for (const Override& o : overrides_)
         if (o.kind == Kind::Aspect && beats(o, best)) best = &o;
-    any = best != nullptr;
-    if (best != nullptr) {
-        out = best->aspect;
-        out.structSize = OL_ASPECT_OVERRIDE_V1_SIZE;
-        out.reserved = 0;
-    }
+    any = best != nullptr || hasUserAspect_;
+    out = best != nullptr ? best->aspect : userAspect_;
+    out.structSize = OL_ASPECT_OVERRIDE_V1_SIZE;
 }
 
 ol_result RenderAudioService::applyEffective(Kind kind) noexcept {
@@ -691,6 +708,7 @@ ol_result RenderAudioService::applyEffective(Kind kind) noexcept {
             rc = b.table->setAspect(any ? &aspect : nullptr, b.userData);
         }
         std::lock_guard lock(mutex_);
+        if (kind == Kind::Aspect && rc >= 0) hostHoldsAspect_ = any;
         if (generation(kind) == gen) return rc;
     }
     return rc;
@@ -706,15 +724,18 @@ ol_result RenderAudioService::pushOverride(ol_plugin self, Override record, ol_r
     uint64_t handle = 0;
     try {
         std::lock_guard lock(mutex_);
-        handle = nextHandle();
-        record.handle = handle;
-        record.plugin = self.value;
-        record.seq = nextSeq_++;
-        overrides_.push_back(record);
-        ++generation(record.kind);
+        if (!closedLocked(self)) {
+            handle = nextHandle();
+            record.handle = handle;
+            record.plugin = self.value;
+            record.seq = nextSeq_++;
+            overrides_.push_back(record);
+            ++generation(record.kind);
+        }
     } catch (...) {
         return fail(self, OL_ERR_INTERNAL, "render_audio: out of memory");
     }
+    if (handle == 0) return fail(self, OL_ERR_STALE_HANDLE, "render_audio: the plugin is closed");
     const ol_result rc = applyEffective(record.kind);
     if (OL_FAILED(rc)) {
         {
@@ -787,6 +808,7 @@ ol_result validateVisual(const ol_visual_override& v) noexcept {
     return OL_OK;
 }
 
+// reserved is ignored on input; readAspect stores and forwards it as 0.
 ol_result validateAspect(const ol_aspect_override& a) noexcept {
     if ((a.flags & ~OL_ASPECT_PILLARBOX) != 0) return OL_ERR_INVALID_ARG;
     if ((a.numerator == 0) != (a.denominator == 0)) return OL_ERR_INVALID_ARG;
@@ -795,6 +817,11 @@ ol_result validateAspect(const ol_aspect_override& a) noexcept {
         if (ratio < 0.25 || ratio > 8.0) return OL_ERR_INVALID_ARG;
     }
     return OL_OK;
+}
+bool readAspect(const ol_aspect_override* in, ol_aspect_override& out) noexcept {
+    if (!readIn(in, OL_ASPECT_OVERRIDE_V1_SIZE, out)) return false;
+    out.reserved = 0;
+    return true;
 }
 } // namespace
 
@@ -834,7 +861,7 @@ ol_result RenderAudioService::pushAspect(ol_plugin self, const ol_aspect_overrid
     if (desc == nullptr || out == nullptr) return fail(self, OL_ERR_INVALID_ARG, "render_audio: null argument");
     Override r;
     r.kind = Kind::Aspect;
-    if (!readIn(desc, OL_ASPECT_OVERRIDE_V1_SIZE, r.aspect))
+    if (!readAspect(desc, r.aspect))
         return fail(self, OL_ERR_BAD_STRUCT_SIZE, "render_audio: ol_aspect_override.structSize too small");
     if (OL_FAILED(validateAspect(r.aspect))) return fail(self, OL_ERR_INVALID_ARG, "render_audio: bad aspect values");
     r.priority = r.aspect.priority;
@@ -877,7 +904,7 @@ ol_result RenderAudioService::updateAspect(ol_plugin self, ol_render_override re
     if (desc == nullptr) return fail(self, OL_ERR_INVALID_ARG, "render_audio: null argument");
     Override r;
     r.kind = Kind::Aspect;
-    if (!readIn(desc, OL_ASPECT_OVERRIDE_V1_SIZE, r.aspect))
+    if (!readAspect(desc, r.aspect))
         return fail(self, OL_ERR_BAD_STRUCT_SIZE, "render_audio: ol_aspect_override.structSize too small");
     if (OL_FAILED(validateAspect(r.aspect))) return fail(self, OL_ERR_INVALID_ARG, "render_audio: bad aspect values");
     r.priority = r.aspect.priority;
@@ -901,6 +928,42 @@ ol_result RenderAudioService::removeOverride(ol_plugin self, ol_render_override 
     if (OL_FAILED(failed_.rc)) return fail(self, failed_.rc, failed_.why);
     if (OL_FAILED(applyEffective(kind))) logLine(OL_LOG_WARN, "the host refused the restored override values");
     return OL_OK;
+}
+
+ol_result RenderAudioService::setUserAspect(const ol_aspect_override* desc) noexcept {
+    ol_aspect_override value{};
+    if (desc != nullptr) {
+        if (!readAspect(desc, value) || OL_FAILED(validateAspect(value)))
+            return OL_ERR_INVALID_ARG;
+    }
+    const bool has = value.numerator != 0;
+    bool hadPrevious = false;
+    ol_aspect_override previous{};
+    bool bound = false;
+    {
+        std::lock_guard lock(mutex_);
+        hadPrevious = hasUserAspect_;
+        previous = userAspect_;
+        hasUserAspect_ = has;
+        userAspect_ = value;
+        bound = backend_.table != nullptr;
+        ++generation(Kind::Aspect);
+    }
+    if (!bound) return OL_OK;
+    const ol_result rc = applyEffective(Kind::Aspect);
+    if (OL_SUCCEEDED(rc)) return OL_OK;
+    if (!has) { // like removeOverride, a clear always takes effect
+        logLine(OL_LOG_WARN, "the host refused the restored aspect");
+        return OL_OK;
+    }
+    {
+        std::lock_guard lock(mutex_);
+        hasUserAspect_ = hadPrevious;
+        userAspect_ = previous;
+        ++generation(Kind::Aspect);
+    }
+    applyEffective(Kind::Aspect);
+    return rc;
 }
 
 // =====================================================================================
@@ -947,19 +1010,27 @@ ol_result RenderAudioService::attachUnitEffect(ol_plugin self, const ol_unit_eff
     uint64_t hostId = 0;
     const int32_t rc = b.table->attachUnitEffect(&be, &hostId, b.userData);
     if (rc < 0) return fail(self, rc, "render_audio: the host refused the unit effect");
+    bool closed = false;
     try {
         std::lock_guard lock(mutex_);
-        Effect e;
-        e.handle = nextHandle();
-        e.plugin = self.value;
-        e.unit = d.unit.value;
-        e.ref = be.unit;
-        e.hostId = hostId;
-        effects_.push_back(e);
-        out->value = e.handle;
+        closed = closedLocked(self);
+        if (!closed) {
+            Effect e;
+            e.handle = nextHandle();
+            e.plugin = self.value;
+            e.unit = d.unit.value;
+            e.ref = be.unit;
+            e.hostId = hostId;
+            effects_.push_back(e);
+            out->value = e.handle;
+        }
     } catch (...) {
         b.table->detachUnitEffect(hostId, b.userData);
         return fail(self, OL_ERR_INTERNAL, "render_audio: out of memory");
+    }
+    if (closed) { // closed while the host attached it
+        b.table->detachUnitEffect(hostId, b.userData);
+        return fail(self, OL_ERR_STALE_HANDLE, "render_audio: the plugin is closed");
     }
     return OL_OK;
 }
@@ -1056,22 +1127,27 @@ ol_result RenderAudioService::addHook(ol_plugin self, HookKind kind, uint32_t as
                                       void* userData, uint64_t* outHandle) noexcept {
     if (!backend().coreBound)
         return fail(self, OL_ERR_UNSUPPORTED, "render_audio: the host has no decision points (bindCore)");
+    bool closed = false;
     try {
         std::lock_guard lock(mutex_);
-        Hook h;
-        h.handle = nextHandle();
-        h.plugin = self.value;
-        h.kind = kind;
-        h.assetKind = assetKind;
-        h.priority = priority;
-        h.seq = nextSeq_++;
-        h.fn = fn;
-        h.userData = userData;
-        hooks_.push_back(h);
-        *outHandle = h.handle;
+        closed = closedLocked(self);
+        if (!closed) {
+            Hook h;
+            h.handle = nextHandle();
+            h.plugin = self.value;
+            h.kind = kind;
+            h.assetKind = assetKind;
+            h.priority = priority;
+            h.seq = nextSeq_++;
+            h.fn = fn;
+            h.userData = userData;
+            hooks_.push_back(h);
+            *outHandle = h.handle;
+        }
     } catch (...) {
         return fail(self, OL_ERR_INTERNAL, "render_audio: out of memory");
     }
+    if (closed) return fail(self, OL_ERR_STALE_HANDLE, "render_audio: the plugin is closed");
     refreshActiveHooks();
     return OL_OK;
 }
@@ -1483,6 +1559,7 @@ ol_result RenderAudioService::play(ol_plugin self, const ol_sound_desc* desc, ol
     const uint64_t now = nowMillis();
     const Failure failed_ = [&]() -> Failure {
         std::lock_guard lock(mutex_);
+        if (closedLocked(self)) return Failure{OL_ERR_STALE_HANDLE, "render_audio: the plugin is closed"};
         // Only sounds whose end the service can learn count as live: every
         // sound while the host has the core hooks (soundEnded), and looping
         // sounds always (they end only by stop or unload).
@@ -1521,34 +1598,42 @@ ol_result RenderAudioService::play(ol_plugin self, const ol_sound_desc* desc, ol
         release();
         return fail(self, rc, "render_audio: the host could not play the sound");
     }
+    bool closed = false;
     try {
         std::lock_guard lock(mutex_);
-        Sound s;
-        s.handle = nextHandle();
-        s.plugin = self.value;
-        s.hostId = hostId;
-        s.soundId = d.soundId;
-        s.channel = d.channel;
-        if (d.name != nullptr) s.name = d.name;
-        s.notifiable = notifiable;
-        if (!notifiable) {
-            // Keep only the newest kMaxActiveSounds un-notifiable one-shots of
-            // this plugin (so stop() can still reach a recent one); an older
-            // record is dropped and its handle answers OL_ERR_STALE_HANDLE.
-            uint32_t kept = 0;
-            for (const Sound& o : sounds_) kept += (o.plugin == self.value && !o.notifiable) ? 1u : 0u;
-            if (kept >= kMaxActiveSounds) {
-                auto oldest = std::find_if(sounds_.begin(), sounds_.end(), [&](const Sound& o) {
-                    return o.plugin == self.value && !o.notifiable;
-                });
-                if (oldest != sounds_.end()) sounds_.erase(oldest);
+        closed = closedLocked(self);
+        if (!closed) {
+            Sound s;
+            s.handle = nextHandle();
+            s.plugin = self.value;
+            s.hostId = hostId;
+            s.soundId = d.soundId;
+            s.channel = d.channel;
+            if (d.name != nullptr) s.name = d.name;
+            s.notifiable = notifiable;
+            if (!notifiable) {
+                // Keep only the newest kMaxActiveSounds un-notifiable one-shots of
+                // this plugin (so stop() can still reach a recent one); an older
+                // record is dropped and its handle answers OL_ERR_STALE_HANDLE.
+                uint32_t kept = 0;
+                for (const Sound& o : sounds_) kept += (o.plugin == self.value && !o.notifiable) ? 1u : 0u;
+                if (kept >= kMaxActiveSounds) {
+                    auto oldest = std::find_if(sounds_.begin(), sounds_.end(), [&](const Sound& o) {
+                        return o.plugin == self.value && !o.notifiable;
+                    });
+                    if (oldest != sounds_.end()) sounds_.erase(oldest);
+                }
             }
+            sounds_.push_back(s);
+            out->value = s.handle;
         }
-        sounds_.push_back(s);
-        out->value = s.handle;
     } catch (...) {
         if (b.table->stopSound != nullptr) b.table->stopSound(hostId, b.userData);
         return fail(self, OL_ERR_INTERNAL, "render_audio: out of memory");
+    }
+    if (closed) { // closed while the host started it
+        if (b.table->stopSound != nullptr) b.table->stopSound(hostId, b.userData);
+        return fail(self, OL_ERR_STALE_HANDLE, "render_audio: the plugin is closed");
     }
     return OL_OK;
 }
@@ -1638,6 +1723,7 @@ void RenderAudioService::onPluginUnload(ol_plugin plugin) noexcept {
     Backend b;
     try {
         std::lock_guard lock(mutex_);
+        closedPlugins_.insert(plugin.value); // inside the same lock as the sweep, so no record can slip in after it
         b = backend_;
         for (const Hook& h : hooks_)
             if (h.plugin == plugin.value) owned.push_back({h.handle, 0, 0});

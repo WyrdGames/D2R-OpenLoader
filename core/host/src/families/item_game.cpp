@@ -1,3 +1,4 @@
+#include "game_rule_game.h"
 #include "item_game.h"
 
 #include <openloader/core/game_symbols.h>
@@ -12,7 +13,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
-#include <optional>
 #include <type_traits>
 #include <vector>
 
@@ -28,35 +28,26 @@ using D2RL::Items::ItemInfo;
 using D2RL::Items::ItemServiceCapability;
 using D2RL::Items::ItemServiceCapabilityBit;
 using D2RL::Items::PropertySpec;
+using game_access::Call;
+using game_access::DataTablesFn;
+using game_access::ItemIndexFn;
+using game_access::ItemIntFn;
+using game_access::Read;
+using game_access::ReadWideUnitStatFn;
+using game_access::Resolver;
+using game_access::TryRead;
 using gamedata::AffixLimits;
 using gamedata::AppliedAffix;
-using gamedata::CubeRecipeFacts;
-using gamedata::CubeSocketInput;
-using gamedata::CubeSocketOutput;
 using gamedata::CustomPageView;
 using gamedata::GameDataServices;
 using gamedata::GameRead;
-using gamedata::GameRuleGame;
 using gamedata::InventoryProvider;
 using gamedata::ItemCloneKey;
 using gamedata::ItemLocation;
-using gamedata::ItemRowFacts;
 using gamedata::ItemSession;
 using gamedata::ItemTableInfo;
-using gamedata::ItemTypeSocketFacts;
 using gamedata::NativeItemCreate;
-using gamedata::SkillRuleFacts;
-using gamedata::SocketItemFacts;
 using gamedata::StatSnapshot;
-
-bool ReadBytes(const void* base, size_t offset, void* out, size_t size) noexcept {
-	__try {
-		std::memcpy(out, static_cast<const uint8_t*>(base) + offset, size);
-		return true;
-	} __except (EXCEPTION_EXECUTE_HANDLER) {
-		return false;
-	}
-}
 
 bool WriteBytes(void* base, size_t offset, const void* in, size_t size) noexcept {
 	__try {
@@ -68,35 +59,11 @@ bool WriteBytes(void* base, size_t offset, const void* in, size_t size) noexcept
 }
 
 template <class T>
-bool TryRead(const void* base, size_t offset, T& out) noexcept {
-	if (base == nullptr) {
-		return false;
-	}
-	return ReadBytes(base, offset, &out, sizeof(T));
-}
-
-template <class T>
-T Read(const void* base, size_t offset) noexcept {
-	T value {};
-	(void)TryRead(base, offset, value);
-	return value;
-}
-
-template <class T>
 bool Write(void* base, size_t offset, const T& value) noexcept {
 	if (base == nullptr) {
 		return false;
 	}
 	return WriteBytes(base, offset, &value, sizeof(T));
-}
-
-template <class R, class... A>
-R Call(R (*fn)(A...), std::type_identity_t<R> fallback, std::type_identity_t<A>... args) noexcept {
-	__try {
-		return fn(args...);
-	} __except (EXCEPTION_EXECUTE_HANDLER) {
-		return fallback;
-	}
 }
 
 template <class... A>
@@ -120,73 +87,12 @@ bool CopyPointers(void* const* src, void** dst, size_t count) noexcept {
 	}
 }
 
-class Resolver {
-public:
-	Resolver(const GameSymbols& symbols, std::string& missing) noexcept : symbols_(symbols), missing_(missing) {}
-
-	template <class F>
-	F Fn(const char* name) {
-		F fn = symbols_.Fn<F>(name);
-		if (fn == nullptr) {
-			Miss(name);
-		}
-		return fn;
-	}
-
-	void* Var(const char* name) {
-		void* address = symbols_.Var(name);
-		if (address == nullptr) {
-			Miss(name);
-		}
-		return address;
-	}
-
-	size_t Field(const char* name) {
-		const std::optional<uintptr_t> offset = symbols_.Field(name);
-		if (!offset) {
-			Miss(name);
-		}
-		return offset.value_or(0);
-	}
-
-	uint32_t Const(const char* name) {
-		const std::optional<uint64_t> value = symbols_.Const(name);
-		if (!value) {
-			Miss(name);
-		}
-		return static_cast<uint32_t>(value.value_or(0));
-	}
-
-	uint64_t Const64(const char* name) {
-		const std::optional<uint64_t> value = symbols_.Const(name);
-		if (!value) {
-			Miss(name);
-		}
-		return value.value_or(0);
-	}
-
-	[[nodiscard]] bool Ok() const noexcept { return missing_.empty(); }
-
-private:
-	void Miss(const char* name) {
-		if (missing_.empty()) {
-			missing_ = name;
-		}
-	}
-
-	const GameSymbols& symbols_;
-	std::string&       missing_;
-};
-
 using UnitPtrFn           = void* (*)(void* unit);
 using UnitInventoryFn     = void* (*)(void* unit, const char* file, int line);
 using HasStateFn          = int32_t (*)(void* unit, int32_t state);
 using ItemLocationFn      = void (*)(int32_t* location, void* item);
-using DataTablesFn        = uint8_t* (*)(uint32_t set);
 using ItemRecordFn        = uint8_t* (*)(uint8_t dataSet, uint32_t classId);
-using ItemIntFn           = int32_t (*)(void* item);
 using ItemByteFn          = uint8_t (*)(void* item);
-using ItemIndexFn         = int32_t (*)(void* item, int32_t value);
 using CountFn             = uint32_t (*)();
 using ItemSizeFn          = void (*)(void* item, uint8_t* width, uint8_t* height, const char* file, int32_t line);
 using SetCursorItemFn     = void (*)(void* inventory, void* item);
@@ -211,233 +117,9 @@ using ItemGetGuidFn       = int32_t (*)(void* item, uint8_t* outGuid);
 using ServerCloneItemFn   = void* (*)(void* game, void* item);
 
 // Compat wide-stat exports matching compat/d2rcore/src/widestats/.
-using ReadWideUnitStatFn       = int32_t (*)(void* unit, uint32_t statId, uint32_t layer);
 using ReadWideMaxDurabilityFn  = int32_t (*)(void* item);
 using SetWideUnitStatFn        = bool (*)(void* unit, uint32_t statId, int32_t value, uint32_t layer);
 using AssignSendWideItemStatFn = int32_t (*)(void* item, void* client, int32_t flag, uint32_t statId, int32_t value, uint32_t layer);
-
-// Minimal GameRuleGame subset required by gamedata::ComputeMaxSockets.
-class SocketRuleAdapter final : public GameRuleGame {
-public:
-	SocketRuleAdapter(Resolver& r, DataTablesFn dataTables, ItemIndexFn itemIsType, ItemIndexFn hasFlag, ItemIntFn itemLevel,
-	                  ItemIntFn qualityRecord, ReadWideUnitStatFn readWideStat, size_t unitKind, size_t unitData, size_t unitDataSet,
-	                  size_t unitClassId, size_t itemDataQuality, size_t itemDataFlags, size_t itemRows, size_t itemCount,
-	                  size_t itemRecordCode, size_t itemTypeRows, size_t itemTypeCount, size_t propertiesRows, size_t propertiesCount,
-	                  uint32_t kindItem, uint32_t itemRecordStride, uint32_t itemTypeStride, int32_t statSockets)
-		: dataTables_(dataTables),
-		  itemIsType_(itemIsType),
-		  hasFlag_(hasFlag),
-		  itemLevel_(itemLevel),
-		  qualityRecord_(qualityRecord),
-		  readWideStat_(readWideStat),
-		  unitKind_(unitKind),
-		  unitData_(unitData),
-		  unitDataSet_(unitDataSet),
-		  unitClassId_(unitClassId),
-		  itemDataQuality_(itemDataQuality),
-		  itemDataFlags_(itemDataFlags),
-		  itemRows_(itemRows),
-		  itemCount_(itemCount),
-		  itemRecordCode_(itemRecordCode),
-		  itemTypeRows_(itemTypeRows),
-		  itemTypeCount_(itemTypeCount),
-		  propertiesRows_(propertiesRows),
-		  propertiesCount_(propertiesCount),
-		  cubeMainRows_(r.Field("game.field.data_tables.cubemain_rows")),
-		  cubeMainCount_(r.Field("game.field.data_tables.cubemain_count")),
-		  itemNormCode_(r.Field("game.field.item_record.norm_code")),
-		  itemUberCode_(r.Field("game.field.item_record.uber_code")),
-		  itemUltraCode_(r.Field("game.field.item_record.ultra_code")),
-		  itemInvHeight_(r.Field("game.field.item_record.inv_height")),
-		  itemInvWidth_(r.Field("game.field.item_record.inv_width")),
-		  itemTypeIndex_(r.Field("game.field.item_record.type_index")),
-		  itemGemSockets_(r.Field("game.field.item_record.gem_sockets")),
-		  itemTypeMaxSockets_(r.Field("game.field.item_type.max_sockets")),
-		  itemTypeThresholds_(r.Field("game.field.item_type.socket_thresholds")),
-		  cubeMainEnabled_(r.Field("game.field.cubemain_row.enabled")),
-		  cubeMainInputs_(r.Field("game.field.cubemain_row.inputs")),
-		  cubeInputFlags_(r.Field("game.field.cubemain_input.flags")),
-		  cubeInputId_(r.Field("game.field.cubemain_input.id")),
-		  cubeInputQuality_(r.Field("game.field.cubemain_input.quality")),
-		  cubeInputLevel_(r.Field("game.field.cubemain_input.level")),
-		  cubeMainOutputs_(r.Field("game.field.cubemain_row.outputs")),
-		  cubeOutputFlags_(r.Field("game.field.cubemain_output.flags")),
-		  cubeOutputQuality_(r.Field("game.field.cubemain_output.quality")),
-		  cubeOutputSockets_(r.Field("game.field.cubemain_output.sockets")),
-		  cubeOutputType_(r.Field("game.field.cubemain_output.type")),
-		  cubeOutputMods_(r.Field("game.field.cubemain_output.mods")),
-		  cubeModProperty_(r.Field("game.field.cubemain_mod.property")),
-		  cubeModParam_(r.Field("game.field.cubemain_mod.param")),
-		  cubeModMin_(r.Field("game.field.cubemain_mod.min")),
-		  cubeModMax_(r.Field("game.field.cubemain_mod.max")),
-		  propertyFuncs_(r.Field("game.field.property_row.funcs")),
-		  propertyStats_(r.Field("game.field.property_row.stats")),
-		  kindItem_(kindItem),
-		  itemRecordStride_(itemRecordStride),
-		  itemTypeStride_(itemTypeStride),
-		  propertiesRowStride_(r.Const("game.const.properties_row_stride")),
-		  cubeMainRowStride_(r.Const("game.const.cubemain_row_stride")),
-		  cubeMainInputStride_(r.Const("game.const.cubemain_input_stride")),
-		  cubeMainOutputStride_(r.Const("game.const.cubemain_output_stride")),
-		  cubeMainModStride_(r.Const("game.const.cubemain_mod_stride")),
-		  statSockets_(statSockets) {}
-
-	GameRead ReadSocketItem(void* item, SocketItemFacts& out) noexcept override {
-		uint32_t    kind = 0;
-		const void* data = nullptr;
-		if (item == nullptr || !TryRead(item, unitKind_, kind) || kind != kindItem_ || !TryRead(item, unitData_, data) || data == nullptr) {
-			return GameRead::Missing;
-		}
-		out.bank       = Read<uint8_t>(item, unitDataSet_);
-		out.classId    = Read<uint32_t>(item, unitClassId_);
-		out.itemLevel  = static_cast<uint32_t>(Call(itemLevel_, 0, item));
-		out.quality    = Read<uint32_t>(data, itemDataQuality_);
-		out.inputLevel = static_cast<uint32_t>(Call(qualityRecord_, 0, item));
-		out.itemFlags  = Read<uint32_t>(data, itemDataFlags_);
-		out.hasSockets = Call(hasFlag_, 0, item, static_cast<int32_t>(gamedata::ItemFlagSocketed)) != 0 ||
-		                 Call(readWideStat_, 0, item, static_cast<uint32_t>(statSockets_), 0u) > 0;
-		return GameRead::Ok;
-	}
-
-	GameRead ReadItemRow(uint8_t bank, uint32_t row, ItemRowFacts& out) noexcept override {
-		const uint8_t* rec = Row(bank, itemRows_, itemCount_, itemRecordStride_, row);
-		if (rec == nullptr) {
-			return GameRead::Missing;
-		}
-		out.code       = Read<uint32_t>(rec, itemRecordCode_);
-		out.normCode   = Read<uint32_t>(rec, itemNormCode_);
-		out.uberCode   = Read<uint32_t>(rec, itemUberCode_);
-		out.ultraCode  = Read<uint32_t>(rec, itemUltraCode_);
-		out.invHeight  = Read<uint8_t>(rec, itemInvHeight_);
-		out.invWidth   = Read<uint8_t>(rec, itemInvWidth_);
-		out.typeIndex  = Read<uint16_t>(rec, itemTypeIndex_);
-		out.gemSockets = Read<uint8_t>(rec, itemGemSockets_);
-		return GameRead::Ok;
-	}
-
-	GameRead ReadItemTypeSockets(uint8_t bank, uint32_t row, ItemTypeSocketFacts& out) noexcept override {
-		const uint8_t* rec = Row(bank, itemTypeRows_, itemTypeCount_, itemTypeStride_, row);
-		if (rec == nullptr) {
-			return GameRead::Missing;
-		}
-		for (size_t i = 0; i < 3; ++i) {
-			out.maxSockets[i] = Read<uint8_t>(rec, itemTypeMaxSockets_ + i);
-		}
-		out.levelThreshold[0] = Read<uint8_t>(rec, itemTypeThresholds_);
-		out.levelThreshold[1] = Read<uint8_t>(rec, itemTypeThresholds_ + 1);
-		return GameRead::Ok;
-	}
-
-	uint32_t CubeRecipeCount(uint8_t bank) noexcept override {
-		const uint8_t* tables = Call(dataTables_, nullptr, static_cast<uint32_t>(bank));
-		if (tables == nullptr || Read<const void*>(tables, cubeMainRows_) == nullptr) {
-			return 0;
-		}
-		const uint64_t count = Read<uint64_t>(tables, cubeMainCount_);
-		return static_cast<uint32_t>(std::min<uint64_t>(count, UINT32_MAX));
-	}
-
-	GameRead ReadCubeRecipe(uint8_t bank, uint32_t row, CubeRecipeFacts& out) noexcept override {
-		const uint8_t* rec = Row(bank, cubeMainRows_, cubeMainCount_, cubeMainRowStride_, row);
-		if (rec == nullptr) {
-			return GameRead::Missing;
-		}
-		out.enabled = Read<uint8_t>(rec, cubeMainEnabled_) != 0;
-		for (size_t k = 0; k < 3; ++k) {
-			CubeSocketInput& input = out.inputs[k];
-			const uint8_t*   in    = rec + cubeMainInputs_ + k * cubeMainInputStride_;
-			input.flags            = Read<uint16_t>(in, cubeInputFlags_);
-			input.id               = Read<uint32_t>(in, cubeInputId_);
-			input.quality          = Read<uint8_t>(in, cubeInputQuality_);
-			input.level            = Read<uint16_t>(in, cubeInputLevel_);
-
-			CubeSocketOutput& output = out.outputs[k];
-			const uint8_t*    o      = rec + cubeMainOutputs_ + k * cubeMainOutputStride_;
-			output.flags             = Read<uint8_t>(o, cubeOutputFlags_);
-			output.quality           = Read<uint8_t>(o, cubeOutputQuality_);
-			output.sockets           = Read<uint8_t>(o, cubeOutputSockets_);
-			output.type              = Read<uint8_t>(o, cubeOutputType_);
-			for (size_t m = 0; m < 5; ++m) {
-				const uint8_t* mod       = o + cubeOutputMods_ + m * cubeMainModStride_;
-				output.mods[m].property  = Read<uint32_t>(mod, cubeModProperty_);
-				output.mods[m].param     = Read<int16_t>(mod, cubeModParam_);
-				output.mods[m].min       = Read<int16_t>(mod, cubeModMin_);
-				output.mods[m].max       = Read<int16_t>(mod, cubeModMax_);
-			}
-		}
-		return GameRead::Ok;
-	}
-
-	GameRead PropertyAddsSockets(uint8_t bank, uint32_t property, bool& adds) noexcept override {
-		adds               = false;
-		const uint8_t* rec = Row(bank, propertiesRows_, propertiesCount_, propertiesRowStride_, property);
-		if (rec == nullptr) {
-			return GameRead::Missing;
-		}
-		for (size_t i = 0; i < 7; ++i) {
-			if (Read<uint8_t>(rec, propertyFuncs_ + i) != 0 &&
-			    Read<uint16_t>(rec, propertyStats_ + 2 * i) == static_cast<uint16_t>(statSockets_)) {
-				adds = true;
-				break;
-			}
-		}
-		return GameRead::Ok;
-	}
-
-	GameRead ItemIsType(void* item, uint32_t type, bool& is) noexcept override {
-		is = item != nullptr && Call(itemIsType_, 0, item, static_cast<int32_t>(type)) != 0;
-		return GameRead::Ok;
-	}
-
-	GameRead TotalMaxStack(void*, int32_t&) noexcept override { return GameRead::Unsupported; }
-	uint8_t  GameBank(void*) noexcept override { return 0; }
-	uint8_t  UnitBank(void*) noexcept override { return 0; }
-	GameRead ReadSkillRules(uint8_t, uint32_t, SkillRuleFacts&) noexcept override { return GameRead::Unsupported; }
-	GameRead SkillGate(uint32_t, void*, uint32_t, bool&) noexcept override { return GameRead::Unsupported; }
-	GameRead PlayerSkill(void*, uint32_t, void*&) noexcept override { return GameRead::Unsupported; }
-	GameRead SkillLevel(void*, void*, bool, int32_t&) noexcept override { return GameRead::Unsupported; }
-	GameRead EvaluateSkillCalc(uint8_t, void*, int32_t, uint32_t, int32_t, int32_t&) noexcept override { return GameRead::Unsupported; }
-	GameRead UnitStat(void*, uint32_t, uint32_t, int64_t&) noexcept override { return GameRead::Unsupported; }
-
-private:
-	const uint8_t* Row(uint8_t bank, size_t rowsOffset, size_t countOffset, uint32_t stride, uint32_t row) noexcept {
-		if (stride == 0) {
-			return nullptr;
-		}
-		const uint8_t* tables = Call(dataTables_, nullptr, static_cast<uint32_t>(bank));
-		if (tables == nullptr) {
-			return nullptr;
-		}
-		const uint8_t* rows  = Read<const uint8_t*>(tables, rowsOffset);
-		const uint64_t count = Read<uint64_t>(tables, countOffset);
-		if (rows == nullptr || row >= count) {
-			return nullptr;
-		}
-		return rows + static_cast<size_t>(row) * stride;
-	}
-
-	DataTablesFn       dataTables_;
-	ItemIndexFn        itemIsType_;
-	ItemIndexFn        hasFlag_;
-	ItemIntFn          itemLevel_;
-	ItemIntFn          qualityRecord_;
-	ReadWideUnitStatFn readWideStat_;
-	size_t             unitKind_, unitData_, unitDataSet_, unitClassId_;
-	size_t             itemDataQuality_, itemDataFlags_;
-	size_t             itemRows_, itemCount_, itemRecordCode_;
-	size_t             itemTypeRows_, itemTypeCount_;
-	size_t             propertiesRows_, propertiesCount_;
-	size_t             cubeMainRows_, cubeMainCount_;
-	size_t             itemNormCode_, itemUberCode_, itemUltraCode_, itemInvHeight_, itemInvWidth_, itemTypeIndex_, itemGemSockets_;
-	size_t             itemTypeMaxSockets_, itemTypeThresholds_;
-	size_t             cubeMainEnabled_, cubeMainInputs_, cubeInputFlags_, cubeInputId_, cubeInputQuality_, cubeInputLevel_;
-	size_t             cubeMainOutputs_, cubeOutputFlags_, cubeOutputQuality_, cubeOutputSockets_, cubeOutputType_, cubeOutputMods_;
-	size_t             cubeModProperty_, cubeModParam_, cubeModMin_, cubeModMax_;
-	size_t             propertyFuncs_, propertyStats_;
-	uint32_t           kindItem_, itemRecordStride_, itemTypeStride_;
-	uint32_t           propertiesRowStride_, cubeMainRowStride_, cubeMainInputStride_, cubeMainOutputStride_, cubeMainModStride_;
-	int32_t            statSockets_;
-};
 
 class SymbolItemGame final : public gamedata::ItemGame {
 public:
@@ -605,9 +287,7 @@ public:
 		  statQuantity_(static_cast<int32_t>(r.Const("game.const.stat_quantity"))),
 		  statDurability_(static_cast<int32_t>(r.Const("game.const.stat_durability"))),
 		  statSockets_(static_cast<int32_t>(r.Const("game.const.stat_num_sockets"))),
-		  socketRules_(r, dataTables_, itemIsType_, hasFlag_, itemLevel_, qualityRecord_, readWideStat_, unitKind_, unitData_, unitDataSet_,
-		               unitClassId_, itemDataQuality_, itemDataFlags_, itemRows_, itemCount_, itemRecordCode_, itemTypeRows_, itemTypeCount_,
-		               propertiesRows_, propertiesCount_, kindItem_, itemRecordStride_, itemTypeStride_, statSockets_) {}
+		  socketRules_(r) {}
 
 	uint64_t Capabilities() const noexcept override { return ItemServiceCapabilityBit(ItemServiceCapability::SharedStashWrite); }
 

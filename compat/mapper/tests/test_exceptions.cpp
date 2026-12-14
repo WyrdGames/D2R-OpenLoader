@@ -31,7 +31,8 @@ static void tv08_exception_directory() {
     auto vr = validatePe64(data.data(), data.size(), img);
     MT_CHECK(vr.ok);
 
-    auto mr = mapPe64(data, img, nullptr);
+    auto fx = mt::mapFixture(data, img, nullptr);
+    auto& mr = fx.mr;
     MT_CHECK(mr.ok);
     MT_CHECK(mr.image.functionTableAdded);
 

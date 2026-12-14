@@ -57,7 +57,13 @@ endif()
 
 # Windows-gated mapper implementation (links into the library on Windows).
 if(WIN32)
-  target_sources(ol_mapper_core PRIVATE src/mapper.cpp src/static_tls.cpp src/launch_env.cpp)
+  target_sources(ol_mapper_core PRIVATE
+    src/mapper.cpp
+    src/image_file.cpp
+    src/process_identity.cpp
+    src/static_tls.cpp
+    src/launch_env.cpp
+  )
 endif()
 
 # ── ol_tls_host: no-CRT DLL whose static TLS block carries the mapped image's TLS ──
@@ -124,6 +130,8 @@ if(OPENLOADER_BUILD_TESTS)
     tests/test_game_data.cpp
     tests/test_imports.cpp
     tests/test_mapping.cpp
+    tests/test_image_view.cpp
+    tests/test_identity.cpp
     tests/test_exceptions.cpp
     tests/test_tls.cpp
     tests/test_integration.cpp

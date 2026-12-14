@@ -4,6 +4,7 @@
 #include "companion_resources.h"
 
 #include <openloader/api/ol_dispatch.h>
+#include <openloader/gamedata/game_rules.h>
 #include <openloader/gamedata/gamedata.h>
 #include <openloader/runtime/runtime_services.h>
 
@@ -25,6 +26,31 @@ std::filesystem::path Utf8Path(std::string_view text) {
 	return std::filesystem::path(Widen(text));
 }
 
+// [RC-03] The [render] base aspect first, so binding hands the host the effective value at once.
+void BindRenderAudio(Core& core, const HostSettings& settings, internal::HostServices& host, LogSink& log) noexcept {
+	const RenderSettings& render = settings.render;
+	if (render.aspectNumerator != 0 && render.aspectDenominator != 0) {
+		ol_aspect_override aspect {};
+		aspect.structSize  = OL_ASPECT_OVERRIDE_V1_SIZE;
+		aspect.numerator   = render.aspectNumerator;
+		aspect.denominator = render.aspectDenominator;
+		aspect.flags       = render.aspectPillarboxUi ? OL_ASPECT_PILLARBOX : 0u;
+		if (OL_FAILED(core.SetUserAspect(&aspect))) {
+			log.Write(LogLevel::Warn, "OpenLoader.toml: the [render] aspect was refused; the game keeps its own.");
+		}
+	}
+	const ol_render_audio_backend* backend = host.renderAudio();
+	if (backend == nullptr) {
+		return;
+	}
+	if (const ol_result result = core.BindRenderAudio(backend, host.hostUserData()); OL_FAILED(result)) {
+		try {
+			log.Write(LogLevel::Warn, "The host's render/audio backend was refused (" + std::to_string(result) + ").");
+		} catch (...) {
+		}
+	}
+}
+
 // ABI 2 and 3 plugins are served on the ABI 4 surface.
 uint32_t ServedAbi(uint32_t abi) noexcept {
 	return abi < 4 ? 4 : abi;
@@ -42,6 +68,25 @@ internal::OwnerRef MakeRef(const PluginRuntime& runtime) {
 struct UseRecord {
 	OwnerUse use;
 };
+
+AttachBuildMetadata ReadBuildMetadata(const internal::AttachSnapshot& attach) {
+	AttachBuildMetadata meta;
+	meta.buildVersion        = attach.gameVersion != nullptr ? attach.gameVersion : "";
+	meta.buildName           = attach.gameBuild != nullptr ? attach.gameBuild : "";
+	meta.runtimeFlags        = attach.runtimeFlags;
+	meta.launchPlatform      = attach.launchPlatform;
+	meta.modDataVersionBuild = attach.dataBuildNumber;
+	return meta;
+}
+
+void LogBuildMetadata(LogSink& log, const AttachBuildMetadata& meta) {
+	if (meta.buildVersion.empty() && meta.buildName.empty() && meta.modDataVersionBuild == 0) {
+		return;
+	}
+	const std::string dataBuild = meta.modDataVersionBuild != 0 ? std::to_string(meta.modDataVersionBuild) : "?";
+	log.Write(LogLevel::Info, "OL-CONTEXT-META version=" + (meta.buildVersion.empty() ? "?" : meta.buildVersion)
+	                              + " build=" + (meta.buildName.empty() ? "?" : meta.buildName) + " data_build=" + dataBuild);
+}
 
 const char* TooltipAnchorName(D2RL::SharedEvents::ItemTooltipAnchor anchor) noexcept {
 	switch (anchor) {
@@ -321,17 +366,20 @@ bool HostSession::Link() {
 		ServiceFamilyContext context {*core_, tables_, gamedata_, host_.hasGameSymbols() ? &symbols_ : nullptr, &events_, log_,
 		                              host_, *queues_, *hub_, &settings_};
 		for (auto create : {&CreateDataFamily, &CreateItemFamily, &CreateSettingsUiFamily, &CreateMultiplayerUiFamily,
-		                    &CreateUiFamily, &CreateOverlayFamily, &CreateNetworkFamily, &CreateLocalizationFamily}) {
+		                    &CreateUiFamily, &CreateOverlayFamily, &CreateNetworkFamily, &CreateLocalizationFamily,
+		                    &CreateGameplayFamily}) {
 			if (std::unique_ptr<ServiceFamily> family = create(context)) {
 				AddFamily(std::move(family));
 			}
 		}
 		AddFamily(std::make_unique<RuntimeEventsFamily>(events_));
 		gameServices->Bind(gamedata_);
+		gameRules_.store(&gameServices->GameRules(), std::memory_order_release);
 	} catch (...) {
 		Unlink();
 		return false;
 	}
+	BindRenderAudio(*core_, settings_, host_, log_);
 	// Single coordinated sink brackets SDK and Open API callbacks inside runtime session and shutdown windows.
 	ownedSinks_.push_back(std::make_unique<OpenLifecycleSink>(*this));
 	for (const auto& sink : ownedSinks_) {
@@ -345,6 +393,7 @@ bool HostSession::Link() {
 }
 
 void HostSession::Unlink() noexcept {
+	gameRules_.store(nullptr, std::memory_order_release);
 	if (hub_ != nullptr) {
 		for (auto it = sinks_.rbegin(); it != sinks_.rend(); ++it) {
 			hub_->removeSink(**it);
@@ -359,6 +408,10 @@ void HostSession::Unlink() noexcept {
 	patching_.SetApi(nullptr);
 	hub_ = nullptr;
 	unloadAll();
+	// After the plugins: their overrides are gone, so clearing the user aspect hands the host back stock.
+	if (core_ != nullptr) {
+		core_->UnbindRenderAudio();
+	}
 	ReleaseFamilies();
 }
 
@@ -385,8 +438,19 @@ void HostSession::OpenLifecycleSink::onFrame(uint64_t frameIndex) noexcept {
 }
 
 void HostSession::OpenLifecycleSink::onUiFrame(uint64_t frameIndex) noexcept {
+	// GameJoined, GameLeft and the other gameplay events dispatch here, on the UI thread only.
+	if (runtime::RuntimeServices* services = SessionRuntimeServices(session_.core_.get())) {
+		runtime::GameplaySnapshot snapshot {};
+		if (services->HasGameplayHooks()) {
+			snapshot = services->ReadGameplay();
+		} else {
+			snapshot.game = static_cast<uintptr_t>(session_.activeHostSession_.load(std::memory_order_acquire));
+		}
+		services->lifecycle.PollGameplay(snapshot);
+	}
 	try {
 		if (session_.core_ != nullptr) {
+			session_.core_->SetRenderAudioUiThread(std::this_thread::get_id());
 			session_.core_->RunOpenOverlayFrame(frameIndex);
 		}
 	} catch (...) {
@@ -394,10 +458,10 @@ void HostSession::OpenLifecycleSink::onUiFrame(uint64_t frameIndex) noexcept {
 }
 
 void HostSession::OpenLifecycleSink::onGameCreate(uint32_t sessionId) noexcept {
+	session_.activeHostSession_.store(sessionId, std::memory_order_release);
 	if (runtime::RuntimeServices* services = SessionRuntimeServices(session_.core_.get())) {
 		services->lifecycle.BeginGameSession();
 		services->thread.BeginSession(sessionId);
-		services->lifecycle.DispatchGameJoined();
 	}
 	try {
 		if (session_.core_ != nullptr) {
@@ -408,8 +472,11 @@ void HostSession::OpenLifecycleSink::onGameCreate(uint32_t sessionId) noexcept {
 }
 
 void HostSession::OpenLifecycleSink::onGameDestroy(uint32_t sessionId) noexcept {
-	if (runtime::RuntimeServices* services = SessionRuntimeServices(session_.core_.get())) {
-		services->lifecycle.DispatchGameLeft();
+	uint32_t   expected = sessionId;
+	const bool matched  = session_.activeHostSession_.compare_exchange_strong(expected, 0, std::memory_order_acq_rel);
+	// A stale destroy arriving after a newer create must neither clear nor end that newer session.
+	if (!matched && expected != 0) {
+		return;
 	}
 	try {
 		if (session_.core_ != nullptr) {
@@ -424,6 +491,7 @@ void HostSession::OpenLifecycleSink::onGameDestroy(uint32_t sessionId) noexcept 
 }
 
 void HostSession::OpenLifecycleSink::onShutdown() noexcept {
+	session_.activeHostSession_.store(0, std::memory_order_release);
 	try {
 		if (session_.core_ != nullptr) {
 			session_.core_->OpenApi().SetPhase(OL_PHASE_SHUTDOWN);
@@ -448,6 +516,8 @@ int32_t HostSession::loadAll() noexcept {
 		for (const std::string& warning : launch.warnings) {
 			log_.Write(LogLevel::Warn, warning);
 		}
+		const AttachBuildMetadata buildMeta = ReadBuildMetadata(attach_);
+		LogBuildMetadata(log_, buildMeta);
 		if (!launch.gameDirectory.empty()) {
 			LoadScopes(launch);
 			return OL_OK;
@@ -469,7 +539,12 @@ int32_t HostSession::loadAll() noexcept {
 		request.loadOrder       = settings_.loadOrder;
 		request.dependencies    = settings_.dependencies;
 		request.imageBase       = attach_.moduleBase;
-		report_                 = core_->LoadPluginDirectory(request);
+		request.buildVersion        = buildMeta.buildVersion;
+		request.buildName           = buildMeta.buildName;
+		request.runtimeFlags        = buildMeta.runtimeFlags;
+		request.launchPlatform      = buildMeta.launchPlatform;
+		request.modDataVersionBuild = buildMeta.modDataVersionBuild;
+		report_                     = core_->LoadPluginDirectory(request);
 		return OL_OK;
 	} catch (...) {
 		return OL_ERR_INTERNAL;
@@ -477,7 +552,7 @@ int32_t HostSession::loadAll() noexcept {
 }
 
 void HostSession::LoadScopes(const LaunchScope& launch) {
-	const StartupSettings startup = ReadStartupSettings(launch, settings_, attach_.moduleBase);
+	const StartupSettings startup = ReadStartupSettings(launch, settings_, attach_.moduleBase, ReadBuildMetadata(attach_));
 	for (const std::string& warning : startup.warnings) {
 		log_.Write(LogLevel::Warn, warning);
 	}
@@ -507,6 +582,7 @@ void HostSession::unloadAll() noexcept {
 		// RefreshStringsAfterRemoval must not call back into game file readers.
 		if (runtime::RuntimeServices* services = runtime::ActiveRuntimeServices()) {
 			services->SetGameHooks(nullptr);
+			services->SetGameplayHooks(nullptr);
 		}
 		if (core_ != nullptr) {
 			// Run every plugin's unload export (joining managed threads such as
@@ -569,6 +645,11 @@ int32_t HostSession::readPluginResource(const char* virtualPath, void* buffer, s
 	} catch (...) {
 		return OL_ERR_INTERNAL;
 	}
+}
+
+bool HostSession::isCustomTownLevel(uint32_t levelId) const noexcept {
+	const gamedata::GameRuleProvider* rules = gameRules_.load(std::memory_order_acquire);
+	return rules != nullptr && rules->IsCustomTownLevel(levelId);
 }
 
 bool HostSession::find(const void* pluginContext, internal::OwnerRef& out) const noexcept {

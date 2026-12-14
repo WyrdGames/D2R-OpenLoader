@@ -203,18 +203,15 @@ void checkProbe(const Probe& p, uint32_t templateSize, uint32_t zeroFill) {
     MT_CHECK(zeroOk);
 }
 
-struct Mapped {
-    std::vector<uint8_t> file;
-    ParsedImage          img;
-    MapResult            mr;
+struct Mapped : mt::MappedFixture {
+    ParsedImage img;
 };
 
 Mapped mapSpec(const StaticTlsSpec& spec) {
-    Mapped m;
-    m.file = staticTlsImage(spec).build();
-    MT_CHECK(parse(m.file, m.img));
-    m.mr = mapPe64(m.file, m.img, nullptr);
-    return m;
+    const auto data = staticTlsImage(spec).build();
+    ParsedImage img;
+    MT_CHECK(parse(data, img));
+    return {mt::mapFixture(data, img, nullptr), img};
 }
 
 LONG reasonCount(int reason) { return InterlockedCompareExchange(&g_reasons[reason], 0, 0); }

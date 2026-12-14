@@ -11,13 +11,13 @@
 #include "ol_mapper/log.h"
 #include "ol_mapper/mapper.h"
 #include "ol_mapper/pe_validate.h"
+#include "ol_mapper/process_identity.h"
 
 #include <openloader/host/attach.h>
 
 #include <cstdlib>
 #include <filesystem>
-#include <fstream>
-#include <vector>
+#include <string>
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -40,6 +40,22 @@ static void logSinkCb(int32_t level, const char* subsystem,
     case 4: lname = "ERROR"; break;
     }
     std::fprintf(stderr, "[%s] [%s] %s\n", lname, subsystem, message);
+}
+
+// argv arrives in the ANSI code page; openImageFile takes UTF-8.
+static bool ansiToUtf8(const std::string& ansi, std::string& utf8) {
+    const int wideLen = MultiByteToWideChar(CP_ACP, MB_ERR_INVALID_CHARS, ansi.c_str(), -1, nullptr, 0);
+    if (wideLen <= 0) return false;
+    std::wstring wide(static_cast<size_t>(wideLen), L'\0');
+    if (MultiByteToWideChar(CP_ACP, MB_ERR_INVALID_CHARS, ansi.c_str(), -1, wide.data(), wideLen) != wideLen)
+        return false;
+    const int utf8Len = WideCharToMultiByte(CP_UTF8, 0, wide.c_str(), -1, nullptr, 0, nullptr, nullptr);
+    if (utf8Len <= 0) return false;
+    utf8.assign(static_cast<size_t>(utf8Len), '\0');
+    if (WideCharToMultiByte(CP_UTF8, 0, wide.c_str(), -1, utf8.data(), utf8Len, nullptr, nullptr) != utf8Len)
+        return false;
+    utf8.pop_back();
+    return true;
 }
 
 struct ShutdownContext {
@@ -119,21 +135,24 @@ int launcherMain(int argc, const char* const* argv) {
 
     // Game-data preflight: the install's .build.info and Data/ must describe one build, and that build must
     // not be one the owner's data policy refuses for this image. Runs before the image is read.
+    GameDataReport gameData;
     if (!args.gameDir.empty()) {
-        int rc = runGameDataPreflight(args.gameDir, args.dataPolicyPath, args.strictDataBuild, log);
+        int rc = runGameDataPreflight(args.gameDir, args.dataPolicyPath, args.strictDataBuild, log, &gameData);
         if (rc != kExitOk) return rc;
     }
 
-    std::ifstream file(args.imagePath, std::ios::binary | std::ios::ate);
-    if (!file) {
-        log.log(LogLevel::Error, "cannot open image: %s", args.imagePath.c_str());
+    std::string imagePathUtf8;
+    if (!ansiToUtf8(args.imagePath, imagePathUtf8)) {
+        log.log(LogLevel::Error, "cannot convert the image path to UTF-8: %s", args.imagePath.c_str());
         return kExitUsage;
     }
-    auto fileSize = file.tellg();
-    file.seekg(0);
-    std::vector<uint8_t> fileData(static_cast<size_t>(fileSize));
-    file.read(reinterpret_cast<char*>(fileData.data()), fileSize);
-    file.close();
+    // Held open from here: the bytes validated below are the ones mapImageFile maps.
+    auto fileRes = openImageFile(imagePathUtf8);
+    if (!fileRes.ok) {
+        log.log(LogLevel::Error, "cannot open image: %s: %s", args.imagePath.c_str(), fileRes.diagnostic.c_str());
+        return fileRes.exitCode;
+    }
+    const std::vector<uint8_t>& fileData = fileRes.file.bytes;
 
     ParsedImage img;
     auto vr = validatePe64(fileData.data(), fileData.size(), img);
@@ -179,7 +198,7 @@ int launcherMain(int argc, const char* const* argv) {
     }
     if (!gameRoot.empty()) log.log(LogLevel::Info, "game dir: %s", gameRoot.c_str());
 
-    auto mr = mapPe64(fileData, img, profile);
+    auto mr = mapImageFile(fileRes.file, img, profile);
     if (!mr.ok) {
         log.log(LogLevel::Error, "mapping failed: %s", mr.diagnostic.c_str());
         if (mr.image.base) freeMappedImage(mr.image, img);
@@ -187,6 +206,14 @@ int launcherMain(int argc, const char* const* argv) {
     }
 
     log.log(LogLevel::Info, "image mapped at %p", mr.image.base);
+
+    // Before loadCore: plugins load during attach and must already see the image as GetModuleHandleW(NULL).
+    auto idRes = alignProcessIdentity(mr.image);
+    if (!idRes.ok) {
+        log.log(LogLevel::Error, "process identity: %s", idRes.diagnostic.c_str());
+        freeMappedImage(mr.image, img);
+        return idRes.exitCode;
+    }
 
     namespace fs = std::filesystem;
     std::string launcherDir = fs::path(argv[0]).parent_path().string();
@@ -202,8 +229,11 @@ int launcherMain(int argc, const char* const* argv) {
     uint32_t ifaceVer = (OL_HOST_ATTACH_INTERFACE_VERSION < coreVer)
                             ? OL_HOST_ATTACH_INTERFACE_VERSION : coreVer;
 
+    const std::string gameBuild =
+        gameData.dataBuild != 0 ? std::to_string(gameData.dataBuild) : gameData.configBuildName;
+
     ol_host_attach_info info{};
-    info.structSize      = sizeof(ol_host_attach_info);
+    info.structSize     = sizeof(ol_host_attach_info);
     info.interfaceVersion = ifaceVer;
     info.moduleBase      = mr.image.base;
     info.moduleSize      = mr.image.sizeOfImage;
@@ -212,6 +242,9 @@ int launcherMain(int argc, const char* const* argv) {
     info.configPath      = args.configPath.empty() ? nullptr : args.configPath.c_str();
     info.pluginDir       = args.pluginDir.empty() ? nullptr : args.pluginDir.c_str();
     info.imageHash       = igr.computedHash.c_str();
+    info.gameVersion     = gameData.version.empty() ? nullptr : gameData.version.c_str();
+    info.gameBuild       = gameBuild.empty() ? nullptr : gameBuild.c_str();
+    info.dataBuildNumber = gameData.dataBuild;
 
     if (profile && profile->populateAttachInfo) {
         if (profile->populateAttachInfo(&info, profile->context) != 0) {

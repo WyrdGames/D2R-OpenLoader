@@ -30,6 +30,21 @@ GameHooks& RuntimeServices::Hooks() noexcept {
 	return *hooks_.load();
 }
 
+void RuntimeServices::SetGameplayHooks(GameplayHooks* hooks) noexcept {
+	gameplayHooks_.store(hooks, std::memory_order_release);
+}
+
+bool RuntimeServices::HasGameplayHooks() const noexcept {
+	return gameplayHooks_.load(std::memory_order_acquire) != nullptr;
+}
+
+GameplaySnapshot RuntimeServices::ReadGameplay() noexcept {
+	if (GameplayHooks* hooks = gameplayHooks_.load(std::memory_order_acquire)) {
+		return hooks->ReadGameplay();
+	}
+	return Hooks().ReadGameplay();
+}
+
 void register_runtime_services(core::Core& core) {
 	std::lock_guard lock(g_mutex);
 	// Only one core is active at a time, so the previous services belong to a

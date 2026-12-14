@@ -31,6 +31,16 @@ bool readable(uint32_t prot) { return (prot & kReadable) != 0 && (prot & PAGE_GU
 bool writable(uint32_t prot) { return (prot & kWritable) != 0 && (prot & PAGE_GUARD) == 0; }
 bool executable(uint32_t prot) { return (prot & kExecutable) != 0; }
 
+// Copy-on-write image pages materialize from WRITECOPY to READWRITE on first write on Windows
+// without any VirtualProtect call; treat them as equivalent access permissions in diff/restore.
+uint32_t canonicalProtect(uint32_t prot) {
+    const uint32_t base = prot & 0xffu;
+    const uint32_t mods = prot & ~0xffu;
+    if (base == PAGE_WRITECOPY) return PAGE_READWRITE | mods;
+    if (base == PAGE_EXECUTE_WRITECOPY) return PAGE_EXECUTE_READWRITE | mods;
+    return prot;
+}
+
 [[noreturn]] void throwLastError(const char* what) {
     throw std::system_error(static_cast<int>(GetLastError()), std::system_category(), what);
 }
@@ -188,13 +198,15 @@ void Snapshot::diff(const Snapshot& after, std::vector<WriteRun>& writes, std::v
                 protOpen = false;
                 continue;
             }
-            if (a.prot[page] == b.prot[page]) {
+            const uint32_t pa = canonicalProtect(a.prot[page]);
+            const uint32_t pb = canonicalProtect(b.prot[page]);
+            if (pa == pb) {
                 protOpen = false;
-            } else if (protOpen && protects.back().oldProtect == a.prot[page] &&
-                       protects.back().newProtect == b.prot[page]) {
+            } else if (protOpen && protects.back().oldProtect == pa &&
+                       protects.back().newProtect == pb) {
                 protects.back().size += len;
             } else {
-                protects.push_back({addr, len, a.prot[page], b.prot[page]});
+                protects.push_back({addr, len, pa, pb});
                 protOpen = true;
             }
             if (!readable(a.prot[page]) || !readable(b.prot[page])) {
@@ -241,7 +253,7 @@ size_t Snapshot::restore(const PageSet* exclude) const {
                     if (executable(saved)) FlushInstructionCache(GetCurrentProcess(), addr, len);
                 }
             }
-            if (cur != saved) {
+            if (canonicalProtect(cur) != canonicalProtect(saved)) {
                 DWORD old = 0;
                 if (!VirtualProtect(addr, len, saved, &old)) throwLastError("VirtualProtect");
             }

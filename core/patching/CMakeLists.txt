@@ -82,6 +82,7 @@ if(BUILD_TESTING)
 		direct_patches direct_hooks hook_teardown hook_concurrency chained_hooks mutation_commit
 		mutation_rollback mutation_lifecycle diagnostics memory_patch_recipes fingerprint engine_reset
 		hook_protection_boundary diagnostics_range_order hook_invalid_following_instruction
+		host_hook_disable_then_remove
 		mutation_conflict_order)
 		add_test(NAME patching.${test_name} COMMAND ol_patching_tests ${test_name})
 	endforeach()

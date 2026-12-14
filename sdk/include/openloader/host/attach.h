@@ -236,7 +236,16 @@ typedef struct ol_host_attach_info {
     const char* imageHash;     /* SHA-256 identifying the hosted image, as 64
                                   lowercase hex digits; NULL or "" = none.
                                   Host-supplied; the core never computes it. */
+    const char* gameVersion;      /* Detected game data version string (e.g. from .build.info) or profile fallback; NULL or "" = unknown */
+    const char* gameBuild;        /* Detected game data build name string or profile fallback; NULL or "" = unknown */
+    uint32_t dataBuildNumber;     /* Numeric active game/data build number; 0 = unknown */
+    uint32_t launchPlatform;      /* Launch platform identifier; 0 = unspecified */
+    uint32_t runtimeFlags;        /* Runtime flag bitmask; 0 = none */
+    uint32_t reserved0;           /* must be 0; pads trailing fields to 8-byte boundary */
 } ol_host_attach_info;
+
+/* Defined in <openloader/host/backend/render_audio.h>; including it here would be circular. */
+struct ol_render_audio_backend;
 
 typedef struct ol_host_services {
     uint32_t structSize; /* >= OL_HOST_SERVICES_V1_SIZE */
@@ -246,6 +255,7 @@ typedef struct ol_host_services {
     ol_post_game_thread_fn postToGameThread; /* NULL = unavailable */
     ol_vfs_read_fn vfsRead;                  /* NULL = plain files only */
     ol_resolve_game_symbol_fn resolveGameSymbol; /* NULL = no game symbols */
+    const struct ol_render_audio_backend* renderAudio; /* NULL = render/audio backend unavailable */
     /* Later versions append optional per-area backends here. */
 } ol_host_services;
 
@@ -494,6 +504,9 @@ typedef uint8_t (OL_CALL *ol_tcpenv_is_admitted_cb)(void* userData, uint32_t cli
 typedef void (OL_CALL *ol_tcpenv_forget_client_cb)(void* userData, uint32_t clientId) OL_NOEXCEPT_TYPE;
 /* Clears every environment record, reassembly buffer and queued packet. */
 typedef void (OL_CALL *ol_tcpenv_reset_cb)(void* userData) OL_NOEXCEPT_TYPE;
+/* Returns 1 when levelId is a plugin-registered custom town level, 0 otherwise.
+ * Lock-free on the hot path; safe to call from any thread while attached. */
+typedef uint8_t (OL_CALL *ol_is_custom_town_level_cb)(uint32_t levelId) OL_NOEXCEPT_TYPE;
 
 /* The host sets structSize to the size of its buffer (>= V1 size) before the
  * call. On OL_OK the core zero-fills and fills the fields it knows that fit,
@@ -553,6 +566,7 @@ typedef struct ol_core_callbacks {
     ol_tcpenv_is_admitted_cb tcpenvIsAdmitted;
     ol_tcpenv_forget_client_cb tcpenvForgetClient;
     ol_tcpenv_reset_cb tcpenvReset;
+    ol_is_custom_town_level_cb isCustomTownLevel;
 } ol_core_callbacks;
 
 /* ---- v1 sizes and the growth rule ---------------------------------------- */

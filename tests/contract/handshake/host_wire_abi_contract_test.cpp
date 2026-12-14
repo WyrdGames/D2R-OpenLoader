@@ -25,7 +25,8 @@ static_assert(sizeof(void*) == 8);
 
 static_assert(OL_HOST_SERVICES_V1_SIZE == 40);
 static_assert(offsetof(ol_host_services, resolveGameSymbol) == 40);
-static_assert(sizeof(ol_host_services) == 48);
+static_assert(offsetof(ol_host_services, renderAudio) == 48);
+static_assert(sizeof(ol_host_services) == 56);
 
 static_assert(OL_CORE_CALLBACKS_V1_SIZE == 48);
 static_assert(offsetof(ol_core_callbacks, onOverlayFrame) == 48);
@@ -74,7 +75,8 @@ static_assert(offsetof(ol_core_callbacks, tcpenvAdmit) == 384);
 static_assert(offsetof(ol_core_callbacks, tcpenvIsAdmitted) == 392);
 static_assert(offsetof(ol_core_callbacks, tcpenvForgetClient) == 400);
 static_assert(offsetof(ol_core_callbacks, tcpenvReset) == 408);
-static_assert(sizeof(ol_core_callbacks) == 416);
+static_assert(offsetof(ol_core_callbacks, isCustomTownLevel) == 416);
+static_assert(sizeof(ol_core_callbacks) == 424);
 
 static_assert(sizeof(ol_page_use) == 24);
 static_assert(sizeof(ol_grid_claim) == 32);
@@ -165,6 +167,7 @@ static_assert(std::is_nothrow_invocable_r_v<uint8_t, ol_keybind_is_bound_cb, voi
 static_assert(std::is_nothrow_invocable_r_v<void, ol_keybind_panel_event_cb, void*, uint32_t, uint32_t>);
 static_assert(std::is_nothrow_invocable_r_v<uint8_t, ol_panel_visit_controller_routes_cb, void*, uint8_t, ol_panel_controller_route_visitor_fn, void*>);
 static_assert(std::is_nothrow_invocable_r_v<uint8_t, ol_panel_set_controller_route_active_cb, void*, uint8_t>);
+static_assert(std::is_nothrow_invocable_r_v<uint8_t, ol_is_custom_town_level_cb, uint32_t>);
 
 int32_t resolveNothing(const char*, uint32_t, uint64_t*, void*) { return OL_SYM_NOT_FOUND; }
 
@@ -217,6 +220,7 @@ ol_core_callbacks everyCallback() {
     core.tcpenvIsAdmitted = [](void*, uint32_t) noexcept -> uint8_t { return 0u; };
     core.tcpenvForgetClient = [](void*, uint32_t) noexcept {};
     core.tcpenvReset = [](void*) noexcept {};
+    core.isCustomTownLevel = [](uint32_t) noexcept -> uint8_t { return 0u; };
     return core;
 }
 
@@ -228,8 +232,22 @@ void test_resolver_needs_struct_size() {
     host.structSize = OL_HOST_SERVICES_V1_SIZE;
     CHECK(snapshotServices(host).resolveGameSymbol == nullptr);
     CHECK(snapshotServices(host).structSize == OL_HOST_SERVICES_V1_SIZE);
-    host.structSize = sizeof(host) - 1;
+    host.structSize = offsetof(ol_host_services, renderAudio) - 1;
     CHECK(snapshotServices(host).resolveGameSymbol == nullptr);
+}
+
+void test_render_audio_needs_struct_size() {
+    int backend = 0;
+    ol_host_services host{};
+    host.renderAudio = reinterpret_cast<const ol_render_audio_backend*>(&backend);
+    host.structSize = sizeof(host);
+    CHECK(snapshotServices(host).renderAudio == host.renderAudio);
+    CHECK(snapshotServices(host).structSize == sizeof(host));
+    host.structSize = sizeof(host) - 1;
+    CHECK(snapshotServices(host).renderAudio == nullptr);
+    CHECK(snapshotServices(host).structSize == offsetof(ol_host_services, renderAudio));
+    host.structSize = OL_HOST_SERVICES_V1_SIZE;
+    CHECK(snapshotServices(host).renderAudio == nullptr);
 }
 
 void test_older_host_keeps_its_tail() {
@@ -285,6 +303,7 @@ void test_newer_host_gets_every_event() {
     CHECK(OL_STRUCT_HAS_FIELD(&out, ol_core_callbacks, onPanelVisitControllerRoutes));
     CHECK(OL_STRUCT_HAS_FIELD(&out, ol_core_callbacks, onPanelSetControllerRouteActive));
     CHECK(OL_STRUCT_HAS_FIELD(&out, ol_core_callbacks, tcpenvReset));
+    CHECK(OL_STRUCT_HAS_FIELD(&out, ol_core_callbacks, isCustomTownLevel));
     CHECK(out.onOverlayFrame == core.onOverlayFrame && out.onKeyEvent == core.onKeyEvent);
     CHECK(out.onUiMessage == core.onUiMessage && out.onItemGridEvent == core.onItemGridEvent);
     CHECK(out.onPluginPacket == core.onPluginPacket);
@@ -309,6 +328,7 @@ void test_newer_host_gets_every_event() {
     CHECK(out.tcpenvDeliverClientManifest == core.tcpenvDeliverClientManifest && out.tcpenvClassifyOutgoing == core.tcpenvClassifyOutgoing);
     CHECK(out.tcpenvAdmit == core.tcpenvAdmit && out.tcpenvIsAdmitted == core.tcpenvIsAdmitted);
     CHECK(out.tcpenvForgetClient == core.tcpenvForgetClient && out.tcpenvReset == core.tcpenvReset);
+    CHECK(out.isCustomTownLevel == core.isCustomTownLevel);
     clearCallbacks(&out);
     CHECK(out.onOverlayFrame == nullptr && out.onKeyEvent == nullptr && out.onUiMessage == nullptr);
     CHECK(out.onItemGridEvent == nullptr && out.onPluginPacket == nullptr);
@@ -333,6 +353,7 @@ void test_newer_host_gets_every_event() {
     CHECK(out.tcpenvDeliverClientManifest == nullptr && out.tcpenvClassifyOutgoing == nullptr);
     CHECK(out.tcpenvAdmit == nullptr && out.tcpenvIsAdmitted == nullptr);
     CHECK(out.tcpenvForgetClient == nullptr && out.tcpenvReset == nullptr);
+    CHECK(out.isCustomTownLevel == nullptr);
 }
 
 struct Case {
@@ -342,6 +363,7 @@ struct Case {
 
 const Case kCases[] = {
     {"resolver_needs_struct_size", test_resolver_needs_struct_size},
+    {"render_audio_needs_struct_size", test_render_audio_needs_struct_size},
     {"older_host_keeps_its_tail", test_older_host_keeps_its_tail},
     {"newer_host_gets_every_event", test_newer_host_gets_every_event},
 };

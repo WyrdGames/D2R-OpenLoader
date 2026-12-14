@@ -12,6 +12,7 @@
 #include <openloader/core/settings.h>
 #include <openloader/core/ui_thread.h>
 
+#include <openloader/host/backend/render_audio.h>
 #include <openloader/host/backend/ui.h>
 #include <openloader/host/backend/ui_ext.h>
 
@@ -151,6 +152,9 @@ struct DirectoryLoadRequest {
 	uintptr_t                                       imageBase = 0;
 	std::string                                     buildName;
 	std::string                                     buildVersion;
+	uint32_t                                        runtimeFlags        = 0;
+	uint32_t                                        launchPlatform      = 0;
+	uint32_t                                        modDataVersionBuild = 0;
 };
 
 struct LoadedPlugin {
@@ -201,6 +205,14 @@ public:
 	// Serves OL_SERVICE_UI_EXT over the host's UI-ext backend, on the same thread rule; returns the bind result.
 	ol_result BindOpenUiExt(const ol_ui_ext_backend* backend, void* userData, const UiThread& ui) noexcept;
 	void      RunOpenOverlayFrame(uint64_t frameIndex, int32_t viewportWidth = 0, int32_t viewportHeight = 0);
+	// Serves OL_SERVICE_RENDER / OL_SERVICE_AUDIO over the host's backend (null unbinds); every backend call gets
+	// userData unchanged. Returns the bind result.
+	ol_result BindRenderAudio(const ol_render_audio_backend* backend, void* userData) noexcept;
+	// Clears the user aspect, so the host goes back to stock, and drops the backend. Call after plugins unload.
+	void      UnbindRenderAudio() noexcept;
+	// [RC-03] The [render] base aspect below every plugin override; null clears it.
+	ol_result SetUserAspect(const ol_aspect_override* aspect) noexcept;
+	void      SetRenderAudioUiThread(std::thread::id thread) noexcept;
 
 	// Replaces CoreOptions::dependencies. Call before any plugin loads; the
 	// unload path reads it without synchronization.

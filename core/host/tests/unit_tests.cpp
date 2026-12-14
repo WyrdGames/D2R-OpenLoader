@@ -15,6 +15,7 @@
 #include <openloader/core/settings_ui_layout.h>
 #include <openloader/core/startup_settings.h>
 #include <openloader_internal/mod_name.h>
+#include <openloader/api/ol_dispatch.h>
 
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
@@ -32,6 +33,7 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -305,6 +307,210 @@ void TestStartupSettings() {
 	std::filesystem::remove_all(game, error);
 }
 
+void TestStartupSettingsGlobalToml() {
+	const auto game       = FreshFolder(L"ol-startup-global");
+	const auto globalToml = game / L"d2rloader" / L"config" / L"d2rloader.toml";
+	const auto modToml    = game / L"mods" / L"test-mod" / L"d2rloader" / L"config" / L"d2rloader.toml";
+	const auto parseHost  = [&](const char* text) { return ParseHostSettings(ConfigDocument::Parse(text), game); };
+
+	LaunchScope vanilla;
+	vanilla.gameDirectory = game;
+	LaunchScope modded    = vanilla;
+	modded.activeMod      = "test-mod";
+
+	for (const LaunchScope& launch : {vanilla, modded}) {
+		const auto result = ReadStartupSettings(launch, parseHost(""), 0);
+		CHECK(result.warnings.empty());
+		CHECK(result.loader.allowModExtensions);
+		CHECK_EQ(result.loader.entityPoolMb, 70u);
+	}
+
+	WriteText(globalToml, "[d2rloader.advanced]\nallow_mod_extensions = false\nentity_pool_mb = 128\n");
+	for (const LaunchScope& launch : {vanilla, modded}) {
+		const auto result = ReadStartupSettings(launch, parseHost(""), 0);
+		CHECK(result.warnings.empty());
+		CHECK(!result.loader.allowModExtensions);
+		CHECK_EQ(result.loader.entityPoolMb, 128u);
+	}
+	CHECK(GetScopeGate(ReadStartupSettings(modded, parseHost(""), 0).loader, LoadScope::Mod) == ScopeGate::DisabledBySettings);
+
+	// Explicit OpenLoader.toml keys win, even when they equal the defaults.
+	WriteText(globalToml, "[d2rloader.advanced]\nallow_mod_extensions = false\nentity_pool_mb = 512\n");
+	const auto explicitDefaults = parseHost("[core]\nentity_pool_mb = 70\n[plugins]\nallow_mod_extensions = true\n");
+	for (const LaunchScope& launch : {vanilla, modded}) {
+		const auto result = ReadStartupSettings(launch, explicitDefaults, 0);
+		CHECK(result.loader.allowModExtensions);
+		CHECK_EQ(result.loader.entityPoolMb, 70u);
+	}
+
+	// Each key falls back on its own.
+	auto result = ReadStartupSettings(modded, parseHost("[core]\nentity_pool_mb = 256\n"), 0);
+	CHECK(!result.loader.allowModExtensions);
+	CHECK_EQ(result.loader.entityPoolMb, 256u);
+
+	// A clamped value is still explicit; a wrong type is not.
+	result = ReadStartupSettings(modded, parseHost("[core]\nentity_pool_mb = 16\n"), 0);
+	CHECK_EQ(result.loader.entityPoolMb, 70u);
+	result = ReadStartupSettings(modded, parseHost("[core]\nentity_pool_mb = \"big\"\n[plugins]\nallow_mod_extensions = 1\n"), 0);
+	CHECK(!result.loader.allowModExtensions);
+	CHECK_EQ(result.loader.entityPoolMb, 512u);
+
+	WriteText(globalToml, "[d2rloader.advanced]\nallow_mod_extensions = true\nentity_pool_mb = 256\n");
+	result = ReadStartupSettings(modded, parseHost("[core]\nentity_pool_mb = 512\n[plugins]\nallow_mod_extensions = false\n"), 0);
+	CHECK(!result.loader.allowModExtensions);
+	CHECK_EQ(result.loader.entityPoolMb, 512u);
+
+	// Security: a mod's own d2rloader.toml grants itself nothing.
+	WriteText(modToml, "[d2rloader.advanced]\nallow_mod_extensions = true\nentity_pool_mb = 512\n");
+	WriteText(globalToml, "[d2rloader.advanced]\nallow_mod_extensions = false\nentity_pool_mb = 128\n");
+	result = ReadStartupSettings(modded, parseHost(""), 0);
+	CHECK(!result.loader.allowModExtensions);
+	CHECK_EQ(result.loader.entityPoolMb, 128u);
+	CHECK(GetScopeGate(result.loader, LoadScope::Mod) == ScopeGate::DisabledBySettings);
+
+	result = ReadStartupSettings(modded, parseHost("[core]\nentity_pool_mb = 70\n[plugins]\nallow_mod_extensions = false\n"), 0);
+	CHECK(!result.loader.allowModExtensions);
+	CHECK_EQ(result.loader.entityPoolMb, 70u);
+
+	std::filesystem::remove(globalToml);
+	result = ReadStartupSettings(modded, parseHost(""), 0);
+	CHECK(result.loader.allowModExtensions);
+	CHECK_EQ(result.loader.entityPoolMb, 70u);
+
+	result = ReadStartupSettings(modded, parseHost("[plugins]\nallow_mod_extensions = false\n"), 0);
+	CHECK(!result.loader.allowModExtensions);
+	CHECK_EQ(result.loader.entityPoolMb, 70u);
+
+	// Nor does it restrict what the host allows.
+	WriteText(modToml, "[d2rloader.advanced]\nallow_mod_extensions = false\nentity_pool_mb = 512\n");
+	result = ReadStartupSettings(modded, parseHost(""), 0);
+	CHECK(result.loader.allowModExtensions);
+	CHECK_EQ(result.loader.entityPoolMb, 70u);
+	std::filesystem::remove(modToml);
+
+	// Global warnings name the file.
+	for (const auto& [value, clamped] : {std::pair {"4096", 2040u}, std::pair {"16", 70u}}) {
+		WriteText(globalToml, std::string("[d2rloader.advanced]\nentity_pool_mb = ") + value + "\n");
+		result = ReadStartupSettings(vanilla, parseHost(""), 0);
+		CHECK_EQ(result.loader.entityPoolMb, clamped);
+		CHECK_EQ(result.warnings.size(), size_t {1});
+		CHECK(result.warnings[0].rfind("d2rloader.toml: ", 0) == 0);
+		CHECK(result.warnings[0].find("entity_pool_mb") != std::string::npos);
+	}
+
+	WriteText(globalToml, "[d2rloader.advanced]\nallow_mod_extensions = false\nx = 01\n");
+	result = ReadStartupSettings(vanilla, parseHost(""), 0);
+	CHECK(result.loader.allowModExtensions);
+	CHECK_EQ(result.loader.entityPoolMb, 70u);
+	CHECK_EQ(result.warnings.size(), size_t {1});
+
+	std::error_code error;
+	std::filesystem::remove_all(game, error);
+}
+
+void TestStartupSettingsBuildMetadata() {
+	const auto  game = FreshFolder(L"ol-startup-metadata");
+	LaunchScope launch;
+	launch.gameDirectory = game;
+
+	AttachBuildMetadata metadata;
+	metadata.buildVersion        = "9.9.10001";
+	metadata.buildName           = "10001";
+	metadata.runtimeFlags        = 0x12u;
+	metadata.launchPlatform      = 3u;
+	metadata.modDataVersionBuild = 10001u;
+
+	for (const char* mod : {"", "test-mod"}) {
+		launch.activeMod = mod;
+
+		const auto with = ReadStartupSettings(launch, HostSettings {}, 0, metadata);
+		CHECK_EQ(with.loader.buildVersion, std::string("9.9.10001"));
+		CHECK_EQ(with.loader.buildName, std::string("10001"));
+		CHECK_EQ(with.loader.runtimeFlags, 0x12u);
+		CHECK_EQ(with.loader.launchPlatform, 3u);
+		CHECK_EQ(with.loader.modDataVersionBuild, 10001u);
+
+		const auto without = ReadStartupSettings(launch, HostSettings {}, 0);
+		CHECK(without.loader.buildVersion.empty() && without.loader.buildName.empty());
+		CHECK_EQ(without.loader.runtimeFlags, 0u);
+		CHECK_EQ(without.loader.launchPlatform, 0u);
+		CHECK_EQ(without.loader.modDataVersionBuild, 0u);
+	}
+
+	std::error_code error;
+	std::filesystem::remove_all(game, error);
+}
+
+void TestGlobalLoaderToml() {
+	const auto valid = ParseGlobalLoaderToml("[d2rloader.advanced]\nallow_mod_extensions = false\nentity_pool_mb = 256\n");
+	CHECK(valid.warnings.empty());
+	CHECK(valid.allowModExtensions.has_value() && !*valid.allowModExtensions);
+	CHECK(valid.entityPoolMb.has_value() && *valid.entityPoolMb == 256u);
+
+	const auto allowed = ParseGlobalLoaderToml("d2rloader.advanced.allow_mod_extensions = true\n");
+	CHECK(allowed.allowModExtensions.has_value() && *allowed.allowModExtensions);
+	CHECK(!allowed.entityPoolMb.has_value());
+
+	for (const auto& [value, expected, warnings] :
+	     {std::tuple {"70", 70u, 0}, std::tuple {"2040", 2040u, 0}, std::tuple {"69", 70u, 1}, std::tuple {"-5", 70u, 1},
+	      std::tuple {"2041", 2040u, 1}, std::tuple {"4294967366", 2040u, 1}}) {
+		const auto parsed = ParseGlobalLoaderToml(std::string("[d2rloader.advanced]\nentity_pool_mb = ") + value + "\n");
+		CHECK(parsed.entityPoolMb.has_value());
+		CHECK_EQ(*parsed.entityPoolMb, expected);
+		CHECK_EQ(parsed.warnings.size(), static_cast<size_t>(warnings));
+	}
+
+	const auto wrongTypes = ParseGlobalLoaderToml("[d2rloader.advanced]\nallow_mod_extensions = \"no\"\nentity_pool_mb = \"big\"\n");
+	CHECK(!wrongTypes.allowModExtensions.has_value() && !wrongTypes.entityPoolMb.has_value());
+	CHECK_EQ(wrongTypes.warnings.size(), size_t {2});
+
+	const auto broken = ParseGlobalLoaderToml("[d2rloader.advanced]\nallow_mod_extensions = false\nx = 01\n");
+	CHECK(!broken.allowModExtensions.has_value() && !broken.entityPoolMb.has_value());
+	CHECK_EQ(broken.warnings.size(), size_t {1});
+
+	for (const char* text : {"", "[d2rloader.advanced]\n", "[d2rloader.plugins]\nallow_mod_extensions = false\nentity_pool_mb = 256\n",
+	                         "[plugins]\nallow_mod_extensions = false\n[core]\nentity_pool_mb = 256\n"}) {
+		const auto empty = ParseGlobalLoaderToml(text);
+		CHECK(!empty.allowModExtensions.has_value() && !empty.entityPoolMb.has_value());
+		CHECK(empty.warnings.empty());
+	}
+}
+
+void TestHostSettingsExplicitKeys() {
+	CHECK_EQ(kEntityPoolMinMb, 70u);
+	CHECK_EQ(kEntityPoolMaxMb, 2040u);
+	CHECK_EQ(kEntityPoolDefaultMb, 70u);
+
+	const auto parse = [](const std::string& text) { return ParseHostSettings(ConfigDocument::Parse(text), L"C:\\Base"); };
+
+	const auto omitted = parse("");
+	CHECK(omitted.allowModExtensions && !omitted.allowModExtensionsExplicit);
+	CHECK_EQ(omitted.entityPoolMb, 70u);
+	CHECK(!omitted.entityPoolMbExplicit);
+
+	const auto off = parse("[plugins]\nallow_mod_extensions = false\n");
+	CHECK(!off.allowModExtensions && off.allowModExtensionsExplicit);
+	const auto on = parse("[plugins]\nallow_mod_extensions = true\n");
+	CHECK(on.allowModExtensions && on.allowModExtensionsExplicit);
+	const auto notBoolean = parse("[plugins]\nallow_mod_extensions = \"no\"\n");
+	CHECK(notBoolean.allowModExtensions && !notBoolean.allowModExtensionsExplicit);
+	CHECK_EQ(notBoolean.warnings.size(), size_t {1});
+
+	for (const auto& [value, expected, warnings] :
+	     {std::tuple {"70", 70u, 0}, std::tuple {"512", 512u, 0}, std::tuple {"2040", 2040u, 0}, std::tuple {"16", 70u, 1},
+	      std::tuple {"-5", 70u, 1}, std::tuple {"4096", 2040u, 1}}) {
+		const auto parsed = parse(std::string("[core]\nentity_pool_mb = ") + value + "\n");
+		CHECK(parsed.entityPoolMbExplicit);
+		CHECK_EQ(parsed.entityPoolMb, expected);
+		CHECK_EQ(parsed.warnings.size(), static_cast<size_t>(warnings));
+	}
+
+	const auto notInteger = parse("[core]\nentity_pool_mb = \"big\"\n");
+	CHECK_EQ(notInteger.entityPoolMb, 70u);
+	CHECK(!notInteger.entityPoolMbExplicit);
+	CHECK_EQ(notInteger.warnings.size(), size_t {1});
+}
+
 void TestHostSettings() {
 	const auto defaults = ParseHostSettings(ConfigDocument {}, L"C:\\Base");
 	CHECK(defaults.logLevel == LoaderLogLevel::Info);
@@ -433,6 +639,62 @@ void TestHostSettings() {
 	CHECK_EQ(badTypes.backupMaxBackups, 10u);
 	CHECK(badTypes.backupIncludeSharedStashes);
 	CHECK_EQ(badTypes.warnings.size(), size_t {14});
+}
+
+void TestHostSettingsRender() {
+	const auto directory = std::filesystem::temp_directory_path() / L"ol_render_settings_test";
+	std::filesystem::create_directories(directory);
+	const auto path = directory / L"OpenLoader.toml";
+	const auto load = [&](const std::string& body) {
+		std::ofstream(path, std::ios::binary | std::ios::trunc) << body;
+		return LoadHostSettings(path, directory);
+	};
+	const auto loadAspect = [&](const std::string& value) { return load("[render]\naspect = " + value + "\n"); };
+
+	for (const char* body : {"", "[render]\n", "[render]\naspect = \"stock\"\n", "[render]\naspect = \"\"\n", "[render]\naspect = \" StOcK \"\n"}) {
+		const auto settings = load(body);
+		CHECK(settings.fromFile);
+		CHECK_EQ(settings.render.aspectNumerator, 0u);
+		CHECK_EQ(settings.render.aspectDenominator, 0u);
+		CHECK(!settings.render.aspectPillarboxUi);
+		CHECK(settings.warnings.empty());
+	}
+
+	const std::tuple<const char*, uint32_t, uint32_t> accepted[] = {
+		{"\"ultrawide\"", 8, 1}, {"\"ULTRAWIDE\"", 8, 1}, {"\"unclamped\"", 8, 1}, {"\"  Unclamped\\t\"", 8, 1},
+		{"\"21:9\"", 21, 9},     {"\" 64:27 \"", 64, 27},  {"\"43:18\"", 43, 18},   {"\"32:9\"", 32, 9},
+		{"\"16:9\"", 16, 9},     {"\"4:3\"", 4, 3},        {"\"1:4\"", 1, 4},       {"\"8:1\"", 8, 1},
+		{"\"4294967295:4294967295\"", 4294967295u, 4294967295u},
+	};
+	for (const auto& [value, numerator, denominator] : accepted) {
+		const auto settings = loadAspect(value);
+		CHECK_EQ(settings.render.aspectNumerator, numerator);
+		CHECK_EQ(settings.render.aspectDenominator, denominator);
+		CHECK(settings.warnings.empty());
+	}
+
+	for (const char* value : {"\"0:9\"", "\"21:0\"", "\"0:0\"", "\"1:5\"", "\"9:1\"", "\"21/9\"", "\"abc\"", "\"-21:9\"", "\"21:-9\"",
+	                          "\"+21:9\"", "\"21 : 9\"", "\"21:9x\"", "\"x21:9\"", "\"21:9:1\"", "\":9\"", "\"21:\"", "\"21\"",
+	                          "\"2.35:1\"", "\"4294967296:4294967295\"", "21", "2.35", "true", "[\"21:9\"]"}) {
+		const auto settings = loadAspect(value);
+		CHECK_EQ(settings.render.aspectNumerator, 0u);
+		CHECK_EQ(settings.render.aspectDenominator, 0u);
+		CHECK_EQ(settings.warnings.size(), size_t {1});
+		CHECK(settings.warnings.front().starts_with("render.aspect: "));
+	}
+
+	const auto pillarbox = load("[render]\naspect = \"21:9\"\naspect_pillarbox_ui = true\n");
+	CHECK(pillarbox.render.aspectPillarboxUi);
+	CHECK_EQ(pillarbox.render.aspectNumerator, 21u);
+	CHECK(pillarbox.warnings.empty());
+	for (const char* value : {"\"true\"", "1"}) {
+		const auto settings = load(std::string("[render]\naspect_pillarbox_ui = ") + value + "\n");
+		CHECK(!settings.render.aspectPillarboxUi);
+		CHECK_EQ(settings.warnings.size(), size_t {1});
+		CHECK(settings.warnings.front().starts_with("render.aspect_pillarbox_ui: "));
+	}
+
+	std::filesystem::remove_all(directory);
 }
 
 void TestSettingsDraftBackup() {
@@ -875,6 +1137,90 @@ void TestCrashDumpGate() {
 	core.HandleRuntimeFault(nullptr, "unit test");
 	CHECK_EQ(g_crashDumpSpawnCalls.load(), 0);
 	CHECK_EQ(g_crashDumpEndCalls.load(), 1);
+}
+
+struct CoreAspectHost {
+	int  calls     = 0;
+	bool hasAspect = false;
+	ol_aspect_override last {};
+	void* aspectUserData = nullptr;
+	void* bindUserData   = nullptr;
+};
+CoreAspectHost g_coreAspect;
+
+int32_t OL_CALL CoreFakeSetAspect(const ol_aspect_override* aspect, void* userData) OL_NOEXCEPT {
+	++g_coreAspect.calls;
+	g_coreAspect.aspectUserData = userData;
+	g_coreAspect.hasAspect = aspect != nullptr;
+	g_coreAspect.last      = aspect != nullptr ? *aspect : ol_aspect_override {};
+	return OL_OK;
+}
+
+int32_t OL_CALL CoreFakeBindCore(const ol_render_audio_core_hooks*, void*, void* userData) OL_NOEXCEPT {
+	g_coreAspect.bindUserData = userData;
+	return OL_OK;
+}
+
+// [RC-03] Core forwards the render/audio binding, the user aspect and the UI thread to its Open API services.
+void TestCoreRenderAudio() {
+	g_coreAspect = CoreAspectHost {};
+	CoreOptions options;
+	options.optionalServices = false;
+	Core core(std::move(options));
+	const auto query = [&core](uint32_t id, uint32_t version) {
+		const void* table = nullptr;
+		return core.OpenApi().Table().queryService(ol_plugin {1}, id, version, &table);
+	};
+	CHECK_EQ(query(OL_SERVICE_RENDER, OL_RENDER_VERSION), OL_ERR_UNSUPPORTED);
+	CHECK((core.OpenApi().Capabilities() & (OL_CAP_RENDER | OL_CAP_AUDIO)) == 0);
+
+	ol_aspect_override user {};
+	user.structSize  = OL_ASPECT_OVERRIDE_V1_SIZE;
+	user.numerator   = 8;
+	user.denominator = 1;
+	user.flags       = OL_ASPECT_PILLARBOX;
+	CHECK_EQ(core.SetUserAspect(&user), OL_OK);
+	CHECK_EQ(g_coreAspect.calls, 0);
+
+	ol_render_audio_backend backend {};
+	backend.structSize = OL_RENDER_AUDIO_BACKEND_V1_SIZE;
+	backend.bindCore   = CoreFakeBindCore;
+	backend.setAspect  = CoreFakeSetAspect;
+	int hostContext    = 0;
+	CHECK_EQ(core.BindRenderAudio(&backend, &hostContext), OL_OK);
+	CHECK(g_coreAspect.bindUserData == &hostContext);
+	CHECK(g_coreAspect.aspectUserData == &hostContext);
+	CHECK(g_coreAspect.hasAspect);
+	CHECK_EQ(g_coreAspect.last.numerator, 8u);
+	CHECK_EQ(g_coreAspect.last.denominator, 1u);
+	CHECK_EQ(g_coreAspect.last.flags, OL_ASPECT_PILLARBOX);
+	CHECK_EQ(query(OL_SERVICE_RENDER, OL_RENDER_VERSION), OL_OK);
+	CHECK_EQ(query(OL_SERVICE_AUDIO, OL_AUDIO_VERSION), OL_ERR_UNSUPPORTED);
+	CHECK((core.OpenApi().Capabilities() & (OL_CAP_RENDER | OL_CAP_AUDIO)) == OL_CAP_RENDER);
+
+	const void* table = nullptr;
+	CHECK_EQ(core.OpenApi().Table().queryService(ol_plugin {1}, OL_SERVICE_RENDER, OL_RENDER_VERSION, &table), OL_OK);
+	const auto* render = static_cast<const ol_render_api*>(table);
+	core.SetRenderAudioUiThread(std::this_thread::get_id());
+	ol_aspect_override pushed = user;
+	pushed.numerator   = 21;
+	pushed.denominator = 9;
+	pushed.flags       = 0;
+	ol_render_override record {};
+	ol_result worker = OL_OK;
+	std::thread([&] { worker = render->pushAspect(ol_plugin {2}, &pushed, &record); }).join();
+	CHECK_EQ(worker, OL_ERR_WRONG_THREAD);
+	CHECK_EQ(render->pushAspect(ol_plugin {2}, &pushed, &record), OL_OK);
+	CHECK_EQ(g_coreAspect.last.numerator, 21u);
+	CHECK(g_coreAspect.aspectUserData == &hostContext);
+	CHECK_EQ(render->removeOverride(ol_plugin {2}, record), OL_OK);
+	CHECK_EQ(g_coreAspect.last.numerator, 8u);
+
+	core.UnbindRenderAudio();
+	CHECK(!g_coreAspect.hasAspect);
+	CHECK_EQ(query(OL_SERVICE_RENDER, OL_RENDER_VERSION), OL_ERR_UNSUPPORTED);
+	CHECK((core.OpenApi().Capabilities() & OL_CAP_RENDER) == 0);
+	CHECK_EQ(core.BindRenderAudio(nullptr, nullptr), OL_OK);
 }
 
 void TestSelection() {
@@ -2422,9 +2768,14 @@ int main() {
 	TestLoadOrderValidation();
 	TestLoadOrderToml();
 	TestModLoaderToml();
+	TestGlobalLoaderToml();
 	TestLaunchScope();
 	TestStartupSettings();
+	TestStartupSettingsGlobalToml();
+	TestStartupSettingsBuildMetadata();
 	TestHostSettings();
+	TestHostSettingsExplicitKeys();
+	TestHostSettingsRender();
 	TestSettingsDraftBackup();
 	TestSettingsDraftMultiplayerButton();
 	TestMultiplayerUiHelpers();
@@ -2432,6 +2783,7 @@ int main() {
 	TestSettingsPanelStateMachine();
 	TestModInfoJson();
 	TestCrashDumpGate();
+	TestCoreRenderAudio();
 	TestSelection();
 	TestScopedOrderPlugins();
 	TestValidatePluginInfo();

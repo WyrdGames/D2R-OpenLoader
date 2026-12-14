@@ -222,7 +222,9 @@ Core::Core(CoreOptions options)
 		                                     size_t* outLength) {
 			return OpenConfigGetString(self, scope, key, buffer, capacity, outLength);
 		};
-		openServices_ = std::make_unique<OpenServices>(openApi_->Table(), openApi_->Phase());
+		openServices_ = std::make_unique<OpenServices>(openApi_->Table(), openApi_->Phase(), [this](uint32_t level, const char* line) {
+			log_->Write(level == OL_LOG_ERROR ? LogLevel::Error : level == OL_LOG_WARN ? LogLevel::Warn : LogLevel::Info, line);
+		});
 		openServices_->Connect(*openApi_);
 		openServices_->SetOverlayCallbackGuard(
 		    [](ol_draw_fn callback, const ol_draw_context* dc, void* userData, api::FaultCapture* fault) noexcept {
@@ -766,6 +768,25 @@ void Core::RunOpenOverlayFrame(uint64_t frameIndex, int32_t viewportWidth, int32
 	}
 }
 
+ol_result Core::BindRenderAudio(const ol_render_audio_backend* backend, void* userData) noexcept {
+	const ol_result result = openServices_->BindRenderAudio(backend, userData);
+	SyncOpenCapabilities();
+	return result;
+}
+
+void Core::UnbindRenderAudio() noexcept {
+	openServices_->UnbindRenderAudio();
+	SyncOpenCapabilities();
+}
+
+ol_result Core::SetUserAspect(const ol_aspect_override* aspect) noexcept {
+	return openServices_->SetUserAspect(aspect);
+}
+
+void Core::SetRenderAudioUiThread(std::thread::id thread) noexcept {
+	openServices_->SetRenderAudioUiThread(thread);
+}
+
 bool Core::QuiesceOpenPlugin(PluginRuntime& runtime) {
 	openServices_->QuiescePlugin(runtime.openHandle);
 	if (openApi_->QuiescePlugin(runtime.openHandle)) {
@@ -958,6 +979,9 @@ LoadReport Core::LoadPluginDirectory(const DirectoryLoadRequest& request) {
 	env.buildName              = request.buildName;
 	env.buildVersion           = request.buildVersion;
 	env.exeBase                = request.imageBase;
+	env.runtimeFlags           = request.runtimeFlags;
+	env.launchPlatform         = request.launchPlatform;
+	env.modDataVersionBuild    = request.modDataVersionBuild;
 
 	const EnumerationResult files = EnumeratePluginDlls(request.pluginDirectory);
 	if (!files.ok) {

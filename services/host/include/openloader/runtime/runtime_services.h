@@ -8,6 +8,8 @@
 #include <openloader/runtime/shared_event_service.h>
 #include <openloader/runtime/thread_service.h>
 
+#include <atomic>
+
 namespace openloader::core {
 class Core;
 }
@@ -30,6 +32,11 @@ public:
 	void       SetGameHooks(GameHooks* hooks) noexcept;
 	[[nodiscard]] GameHooks& Hooks() noexcept;
 
+	// The gameplay poll's reader, separate from GameHooks so the two can be installed independently. Null falls back to Hooks().
+	void SetGameplayHooks(GameplayHooks* hooks) noexcept;
+	[[nodiscard]] bool             HasGameplayHooks() const noexcept;
+	[[nodiscard]] GameplaySnapshot ReadGameplay() noexcept;
+
 	LifecycleServiceProvider           lifecycle;
 	ResourceServiceProvider            resource;
 	SharedEventServiceProvider         sharedEvent;
@@ -41,6 +48,7 @@ private:
 	core::Core&             core_;
 	GameHooks               defaultHooks_;
 	std::atomic<GameHooks*> hooks_;
+	std::atomic<GameplayHooks*> gameplayHooks_ {nullptr};
 };
 
 // Registers the six providers with the core's service registry. When the core

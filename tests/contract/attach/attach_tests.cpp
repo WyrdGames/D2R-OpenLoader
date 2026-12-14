@@ -148,6 +148,57 @@ void grownStructs() {
     CHECK_EQ(capturedSnapshot()->hostServicesSize, static_cast<uint32_t>(sizeof(GrownServices)));
 }
 
+void hostInfoExtension() {
+    SYSTEM_INFO system{};
+    GetSystemInfo(&system);
+    const size_t page = system.dwPageSize;
+    auto* pages = static_cast<unsigned char*>(VirtualAlloc(nullptr, 2 * page, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+    CHECK(pages != nullptr);
+    DWORD previous = 0;
+    CHECK(VirtualProtect(pages + page, page, PAGE_NOACCESS, &previous));
+
+    constexpr uint32_t kV1 = OL_HOST_ATTACH_INFO_V1_SIZE;
+    constexpr uint32_t kPartial = static_cast<uint32_t>(offsetof(ol_host_attach_info, gameBuild) + sizeof(const char*));
+    constexpr uint32_t kFull = static_cast<uint32_t>(sizeof(ol_host_attach_info));
+    for (const uint32_t size : {kV1, kPartial, kFull}) {
+        FakeHost host;
+        resetDoubles();
+        host.refresh();
+        std::string version = "9.9.10001";
+        std::string build = "10001";
+        ol_host_attach_info full = host.info;
+        full.structSize = size;
+        full.gameVersion = version.c_str();
+        full.gameBuild = build.c_str();
+        full.dataBuildNumber = 10001u;
+        full.launchPlatform = 2u;
+        full.runtimeFlags = 0x5u;
+        full.reserved0 = 0u;
+        // The host's struct ends at a no-access page: a read past structSize faults.
+        unsigned char* info = pages + page - size;
+        std::memcpy(info, &full, size);
+        CHECK_EQ(ol_host_attach(reinterpret_cast<const ol_host_attach_info*>(info), &host.services, &host.callbacks), OL_OK);
+        CHECK(allCallbacksSet(host.callbacks));
+        version.assign(version.size(), 'x');
+        build.assign(build.size(), 'x');
+
+        const auto& snapshot = *capturedSnapshot();
+        CHECK_EQ(snapshot.hostInfoSize, size);
+        if (size >= kPartial) {
+            CHECK(snapshot.gameVersion != nullptr && std::strcmp(snapshot.gameVersion, "9.9.10001") == 0);
+            CHECK(snapshot.gameBuild != nullptr && std::strcmp(snapshot.gameBuild, "10001") == 0);
+        } else {
+            CHECK(snapshot.gameVersion == nullptr);
+            CHECK(snapshot.gameBuild == nullptr);
+        }
+        CHECK_EQ(snapshot.dataBuildNumber, size == kFull ? 10001u : 0u);
+        CHECK_EQ(snapshot.launchPlatform, size == kFull ? 2u : 0u);
+        CHECK_EQ(snapshot.runtimeFlags, size == kFull ? 0x5u : 0u);
+        CHECK_EQ(ol_host_detach(), OL_OK);
+    }
+    CHECK(VirtualFree(pages, 0, MEM_RELEASE));
+}
+
 void nullServicesAreUnavailable() {
     FakeHost host;
     host.refresh();
@@ -522,6 +573,7 @@ int main(int argc, char** argv) {
         {"lifecycle", lifecycle},
         {"bad_inputs_refused", badInputsRefused},
         {"grown_structs", grownStructs},
+        {"host_info_extension", hostInfoExtension},
         {"null_services_are_unavailable", nullServicesAreUnavailable},
         {"strings_are_copied", stringsAreCopied},
         {"game_symbol_resolver", gameSymbolResolver},

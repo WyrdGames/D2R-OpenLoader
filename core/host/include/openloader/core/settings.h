@@ -2,6 +2,7 @@
 
 #include <openloader/core/config.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <filesystem>
 #include <map>
@@ -10,6 +11,20 @@
 #include <vector>
 
 namespace openloader::core {
+
+inline constexpr uint32_t kEntityPoolMinMb     = 70u;
+inline constexpr uint32_t kEntityPoolMaxMb     = 2040u;
+inline constexpr uint32_t kEntityPoolDefaultMb = 70u;
+
+// Clamps a configured entity pool size to the supported range, warning when the value had to change.
+[[nodiscard]] inline uint32_t ClampEntityPoolMb(std::string_view key, int64_t requested, std::vector<std::string>& warnings) {
+	const auto clamped = static_cast<uint32_t>(std::clamp<int64_t>(requested, kEntityPoolMinMb, kEntityPoolMaxMb));
+	if (requested != static_cast<int64_t>(clamped)) {
+		warnings.push_back(std::string(key) + ": " + std::to_string(requested) + " is out of range [" + std::to_string(kEntityPoolMinMb)
+		                   + ", " + std::to_string(kEntityPoolMaxMb) + "]; clamped to " + std::to_string(clamped));
+	}
+	return clamped;
+}
 
 // [LH-12] A plugin fault outside gameplay stops the plugin and marks it failed under either policy; during gameplay it ends the process.
 enum class FaultPolicy : uint8_t {
@@ -22,6 +37,12 @@ enum class FaultPolicy : uint8_t {
 
 enum class LoaderLogLevel : uint8_t { Error, Warn, Info, Debug, Trace };
 
+struct RenderSettings {
+	uint32_t aspectNumerator   = 0;     // 0/0 = stock
+	uint32_t aspectDenominator = 0;     // 0/0 = stock
+	bool     aspectPillarboxUi = false; // OL_ASPECT_PILLARBOX
+};
+
 // [CF-03] The loader settings from OpenLoader.toml, read once at attach. The
 // host never writes the file and never changes this struct afterwards; every
 // consumer holds a const reference. A bad value is replaced by its default and
@@ -31,6 +52,7 @@ enum class LoaderLogLevel : uint8_t { Error, Warn, Info, Debug, Trace };
 //             enable_hooks = true
 //             no_dialogs = false
 //             crash_dumps = true
+//             entity_pool_mb = 70            70..2040, clamped
 //   [plugins] load_order = ["a", "*", "z"]
 //             default_fault_policy = "disable"   disable | report
 //             allow_global_extensions = true
@@ -44,6 +66,8 @@ enum class LoaderLogLevel : uint8_t { Error, Warn, Info, Debug, Trace };
 //   [backup]  enabled = false
 //             max_backups = 10               1..100
 //             include_shared_stashes = true
+//   [render]  aspect = "stock"              stock | ultrawide | unclamped | "<num>:<den>" (1:4..8:1)
+//             aspect_pillarbox_ui = false
 struct HostSettings {
 	static constexpr uint16_t kDefaultMultiplayerHostPort = 4000;
 	static constexpr uint16_t kMinMultiplayerHostPort     = 1024;
@@ -55,6 +79,9 @@ struct HostSettings {
 	bool                     crashDumps                 = true;
 	bool                     allowGlobalExtensions      = true;
 	bool                     allowModExtensions         = true;
+	bool                     allowModExtensionsExplicit = false;
+	uint32_t                 entityPoolMb               = kEntityPoolDefaultMb;
+	bool                     entityPoolMbExplicit       = false;
 	bool                     diagnosticsProbes          = false;
 	bool                     hideCharSelectOnlineTabs   = true;
 	bool                     showMultiplayerButton      = true;
@@ -65,6 +92,7 @@ struct HostSettings {
 	bool                     backupEnabled              = false;
 	uint32_t                 backupMaxBackups           = 10;
 	bool                     backupIncludeSharedStashes = true;
+	RenderSettings           render;
 	std::vector<std::string> loadOrder;
 	FaultPolicy              defaultFaultPolicy    = FaultPolicy::Disable;
 	std::map<std::string, FaultPolicy>               faultPolicies;

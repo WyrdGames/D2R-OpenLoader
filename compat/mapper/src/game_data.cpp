@@ -398,7 +398,8 @@ std::string describeGameData(const GameDataReport& r) {
     return s;
 }
 
-int runGameDataPreflight(const std::string& gameDir, const std::string& policyPath, bool strict, Logger& log) {
+int runGameDataPreflight(const std::string& gameDir, const std::string& policyPath, bool strict, Logger& log,
+                         GameDataReport* outReport) {
     DataPolicy policy;
     if (!policyPath.empty()) {
         std::string err;
@@ -406,6 +407,11 @@ int runGameDataPreflight(const std::string& gameDir, const std::string& policyPa
         if (!err.empty()) {
             log.log(LogLevel::Error, "OL-GAME-DATA status=refused reason=policy exit=%d", kExitDataBuildRefused);
             log.log(LogLevel::Error, "%s", err.c_str());
+            if (outReport) {
+                *outReport = {};
+                outReport->exitCode = kExitDataBuildRefused;
+                outReport->diagnostic = err;
+            }
             return kExitDataBuildRefused;
         }
     }
@@ -413,6 +419,7 @@ int runGameDataPreflight(const std::string& gameDir, const std::string& policyPa
     opts.policy = policy.loaded ? &policy : nullptr;
     opts.strict = strict;
     auto r = checkGameData(gameDir, opts);
+    if (outReport) *outReport = r;
     log.log(r.ok ? LogLevel::Info : LogLevel::Error, "%s", describeGameData(r).c_str());
     for (const auto& w : r.warnings) log.log(LogLevel::Warn, "game data: %s", w.c_str());
     if (!r.ok) {

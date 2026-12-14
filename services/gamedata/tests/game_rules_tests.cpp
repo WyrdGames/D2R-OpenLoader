@@ -247,11 +247,16 @@ GAMEDATA_TEST(UnboundIsUnavailable) {
 
 GAMEDATA_TEST(QueryReturnsTable) {
 	Fixture f;
-	CHECK_EQ(f.service->serviceSize, 0x28u);
+	CHECK_EQ(f.service->serviceSize, 0x40u);
 	CHECK_EQ(f.service->serviceVersion, 1u);
+	CHECK(f.service->serviceSize >= D2RL::GameRuleServiceSize);
 	CHECK(D2RL::HasGameRuleServiceField(f.service, D2RL::GameRuleServiceRequiredSize));
+	CHECK(D2RL::HasGameRuleServiceField(f.service, GameRuleServiceV050Size));
 	CHECK(f.service->getMaxSockets != nullptr && f.service->getTotalMaxStack != nullptr);
 	CHECK(f.service->getRuntimeMaxSkillLevel != nullptr && f.service->canAllocateSkill != nullptr);
+	const auto* full = reinterpret_cast<const GameRuleServiceV050*>(f.service);
+	CHECK(full->getMaxSockets == f.service->getMaxSockets && full->canAllocateSkill == f.service->canAllocateSkill);
+	CHECK(full->registerTownLevel != nullptr && full->registerTownRule != nullptr && full->unregisterTownRule != nullptr);
 	const void* table = nullptr;
 	CHECK(f.host.Query(*f.owner, D2RL::ServiceId::GameRule, 0, &table) == D2RL::ServiceQueryResult::UnsupportedVersion);
 }
@@ -625,6 +630,195 @@ GAMEDATA_TEST(CanAllocateSkill) {
 	CHECK(!allowed);
 	f.rules.allocSupported = false;
 	CHECK(f.service->canAllocateSkill(f.ctx(), f.player, kSkill, &allowed) == Result::Unavailable);
+	f.rules.allocSupported = true;
+
+	// No edition on the player.
+	f.rules.unitBank  = 0;
+	f.rules.gateCalls = 0;
+	allowed           = true;
+	CHECK(f.service->canAllocateSkill(f.ctx(), f.player, kSkill, &allowed) == Result::Unavailable);
+	CHECK(!allowed);
+	CHECK_EQ(f.rules.gateCalls, 0);
+}
+
+namespace {
+
+// A host with game rules bound and owners that stay Loading until published.
+struct TownFixture {
+	TestHost                   host;
+	FakeUnits                  units;
+	FakeRules                  rules;
+	const GameRuleServiceV050* service = nullptr;
+
+	TownFixture() {
+		GameData data;
+		data.units     = &units;
+		data.gameRules = &rules;
+		host.Bind(data);
+	}
+
+	TestOwner& Loading(const std::string& id) {
+		TestOwner& owner = host.AddOwner(id, false);
+		const auto* table = host.Get<D2RL::GameRuleService>(owner);
+		CHECK(table != nullptr);
+		service = reinterpret_cast<const GameRuleServiceV050*>(table);
+		return owner;
+	}
+
+	Result Register(const TestOwner& owner, uint32_t levelId) { return service->registerTownLevel(&owner.context, levelId); }
+	GameRuleProvider& Provider() { return host.Services().GameRules(); }
+};
+
+void ExampleTownCallback(const D2RL::PluginContext*, TownRuleEvent*, void*) noexcept {}
+
+}
+
+GAMEDATA_TEST(TownLevelRegistersWhileLoading) {
+	TownFixture f;
+	auto&       owner = f.Loading("town.owner");
+	CHECK(!f.Provider().IsCustomTownLevel(200));
+	CHECK(!f.Provider().IsTownLevel(200));
+	CHECK(f.Register(owner, 200) == Result::Success);
+	CHECK(f.Provider().IsCustomTownLevel(200));
+	CHECK(f.Provider().IsTownLevel(200));
+	CHECK(!f.Provider().IsCustomTownLevel(201));
+	CHECK(!f.Provider().IsCustomTownLevel(199));
+	// Bit-word edges.
+	CHECK(f.Register(owner, 63) == Result::Success);
+	CHECK(f.Register(owner, 64) == Result::Success);
+	CHECK(f.Register(owner, 65535) == Result::Success);
+	CHECK(f.Provider().IsCustomTownLevel(63) && f.Provider().IsCustomTownLevel(64));
+	CHECK(f.Provider().IsCustomTownLevel(65535));
+	CHECK(!f.Provider().IsCustomTownLevel(62) && !f.Provider().IsCustomTownLevel(65));
+	CHECK(!f.Provider().IsCustomTownLevel(0) && !f.Provider().IsCustomTownLevel(65536));
+	CHECK(!f.Provider().IsTownLevel(0) && !f.Provider().IsTownLevel(65536));
+
+	// Publication keeps the registrations; later calls are refused.
+	CHECK(f.host.Publish(owner));
+	CHECK(f.Provider().IsCustomTownLevel(200));
+	CHECK(f.Register(owner, 300) == Result::Unavailable);
+	CHECK(!f.Provider().IsCustomTownLevel(300));
+	CHECK(f.Register(owner, 1) == Result::Unavailable);
+}
+
+GAMEDATA_TEST(TownLevelRejectsBadCalls) {
+	TownFixture f;
+	auto&       owner = f.Loading("town.owner");
+	CHECK(f.Register(owner, 0) == Result::InvalidArgument);
+	CHECK(f.Register(owner, 65536) == Result::InvalidArgument);
+	CHECK(f.Register(owner, 0xffffffffu) == Result::InvalidArgument);
+	CHECK(f.service->registerTownLevel(nullptr, 200) == Result::InvalidArgument);
+	// An unknown context is not a loading owner.
+	D2RL::PluginContext stranger = owner.context;
+	CHECK(f.service->registerTownLevel(&stranger, 200) == Result::Unavailable);
+	CHECK(!f.Provider().IsCustomTownLevel(200));
+}
+
+GAMEDATA_TEST(StockTownsAreTownsWithoutRegistration) {
+	TownFixture f;
+	auto&       owner = f.Loading("town.owner");
+	for (uint32_t town : {1u, 40u, 75u, 103u, 109u}) {
+		CHECK(f.Provider().IsTownLevel(town));
+		CHECK(f.Register(owner, town) == Result::Success);
+		CHECK(!f.Provider().IsCustomTownLevel(town));
+	}
+	CHECK(!f.Provider().IsTownLevel(2));
+	f.host.Unload(owner);
+	CHECK(f.Provider().IsTownLevel(1) && f.Provider().IsTownLevel(109));
+}
+
+GAMEDATA_TEST(TownLevelDuplicateIsIdempotent) {
+	TownFixture f;
+	auto&       owner = f.Loading("town.owner");
+	CHECK(f.Register(owner, 200) == Result::Success);
+	CHECK(f.Register(owner, 200) == Result::Success);
+	CHECK(f.host.Publish(owner));
+	f.host.Unload(owner);
+	CHECK(!f.Provider().IsCustomTownLevel(200));
+}
+
+GAMEDATA_TEST(TownLevelRefCountsAcrossOwners) {
+	TownFixture f;
+	auto&       a = f.Loading("town.a");
+	auto&       b = f.Loading("town.b");
+	CHECK(f.Register(a, 200) == Result::Success);
+	CHECK(f.Register(b, 200) == Result::Success);
+	CHECK(f.Register(a, 201) == Result::Success);
+	CHECK(f.host.Publish(a));
+	CHECK(f.host.Publish(b));
+	f.host.Unload(a);
+	CHECK(f.Provider().IsCustomTownLevel(200));
+	CHECK(!f.Provider().IsCustomTownLevel(201));
+	f.host.Unload(b);
+	CHECK(!f.Provider().IsCustomTownLevel(200));
+	CHECK(!f.Provider().IsTownLevel(200));
+}
+
+GAMEDATA_TEST(TownLevelClearedOnFailedLoad) {
+	TownFixture f;
+	auto&       owner = f.Loading("town.owner");
+	CHECK(f.Register(owner, 200) == Result::Success);
+	CHECK(f.host.Core().Owners().Rollback(owner.key));
+	CHECK(!f.Provider().IsCustomTownLevel(200));
+	// The next loading plugin may register it again.
+	auto& again = f.Loading("town.again");
+	CHECK(f.Register(again, 200) == Result::Success);
+	CHECK(f.Provider().IsCustomTownLevel(200));
+}
+
+GAMEDATA_TEST(TownLevelClearedOnFaultQuiesce) {
+	TownFixture f;
+	auto&       owner = f.Loading("town.owner");
+	CHECK(f.Register(owner, 200) == Result::Success);
+	CHECK(f.host.Publish(owner));
+	f.host.Quiesce(owner);
+	CHECK(!f.Provider().IsCustomTownLevel(200));
+	// Finalize after quiesce is a no-op for the registry.
+	f.host.Unload(owner);
+	CHECK(!f.Provider().IsCustomTownLevel(200));
+}
+
+GAMEDATA_TEST(TownRuleFailsClosed) {
+	TownFixture    f;
+	auto&          owner = f.Loading("town.owner");
+	TownRule       rule {sizeof(TownRule), 0, 0, 0, &ExampleTownCallback, nullptr};
+	TownRuleHandle handle = 77;
+	CHECK(f.service->registerTownRule(&owner.context, &rule, &handle) == Result::Unsupported);
+	CHECK_EQ(handle, 0u);
+
+	handle = 77;
+	CHECK(f.service->registerTownRule(nullptr, &rule, &handle) == Result::InvalidArgument);
+	CHECK_EQ(handle, 0u);
+	CHECK(f.service->registerTownRule(&owner.context, nullptr, &handle) == Result::InvalidArgument);
+	CHECK(f.service->registerTownRule(&owner.context, &rule, nullptr) == Result::InvalidArgument);
+	TownRule small = rule;
+	small.structSize = sizeof(TownRule) - 1;
+	handle           = 77;
+	CHECK(f.service->registerTownRule(&owner.context, &small, &handle) == Result::InvalidArgument);
+	CHECK_EQ(handle, 0u);
+	TownRule reserved = rule;
+	reserved.reserved = 1;
+	CHECK(f.service->registerTownRule(&owner.context, &reserved, &handle) == Result::InvalidArgument);
+	TownRule noCallback = rule;
+	noCallback.callback = nullptr;
+	CHECK(f.service->registerTownRule(&owner.context, &noCallback, &handle) == Result::InvalidArgument);
+	TownRule flagged = rule;
+	flagged.flags    = 1;
+	handle           = 77;
+	CHECK(f.service->registerTownRule(&owner.context, &flagged, &handle) == Result::Unsupported);
+	CHECK_EQ(handle, 0u);
+
+	CHECK(f.service->unregisterTownRule(nullptr, 5) == Result::InvalidArgument);
+	CHECK(f.service->unregisterTownRule(&owner.context, 0) == Result::InvalidArgument);
+	CHECK(f.service->unregisterTownRule(&owner.context, 5) == Result::NotFound);
+
+	// Fault containment on invalid non-null caller pointers.
+	const auto* poisonedRule   = reinterpret_cast<const TownRule*>(uintptr_t {1});
+	auto*       poisonedHandle = reinterpret_cast<TownRuleHandle*>(uintptr_t {1});
+	handle                     = 77;
+	CHECK(f.service->registerTownRule(&owner.context, poisonedRule, &handle) == Result::CallbackFault);
+	CHECK_EQ(handle, 0u);
+	CHECK(f.service->registerTownRule(&owner.context, &rule, poisonedHandle) == Result::CallbackFault);
 }
 
 GAMEDATA_TEST(UnboundAfterQueryIsUnavailable) {

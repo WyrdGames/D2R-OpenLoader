@@ -23,6 +23,8 @@ public:
     [[nodiscard]] bool hasPostToGameThread() const noexcept override { return services_.postToGameThread != nullptr; }
     [[nodiscard]] bool hasVfsRead() const noexcept override { return services_.vfsRead != nullptr; }
     [[nodiscard]] bool hasGameSymbols() const noexcept override { return services_.resolveGameSymbol != nullptr; }
+    [[nodiscard]] const ol_render_audio_backend* renderAudio() const noexcept override { return services_.renderAudio; }
+    [[nodiscard]] void* hostUserData() const noexcept override { return services_.userData; }
 
     void log(ol_log_level_t level, const char* subsystem, const char* message) noexcept override;
     int32_t postToGameThread(ol_task_fn task, void* taskContext) noexcept override;

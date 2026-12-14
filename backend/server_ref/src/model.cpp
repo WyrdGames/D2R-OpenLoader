@@ -331,7 +331,10 @@ void Server::Impl::enterArea(Game& g, Unit& p, uint32_t areaId, int32_t x, int32
 }
 
 void Server::Impl::addAreaInternal(Game& g, const AreaConfig& c) {
-    g.areas[c.areaId] = c;
+    {
+        std::lock_guard lock(mu); /* isTownLevel reads areas off the game thread */
+        g.areas[c.areaId] = c;
+    }
     uint32_t seed = (g.config.mapSeed * 2654435761u) ^ (c.areaId * 40503u + 0x1234567u);
     g.levelSeeds[c.areaId] = seed;
     ol_ev_level_created ev {};

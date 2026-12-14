@@ -93,9 +93,18 @@ void structSizeGrowth() {
     static_assert(offsetof(ol_core_callbacks, tcpenvIsAdmitted) == offsetof(ol_core_callbacks, tcpenvAdmit) + kPtr);
     static_assert(offsetof(ol_core_callbacks, tcpenvForgetClient) == offsetof(ol_core_callbacks, tcpenvIsAdmitted) + kPtr);
     static_assert(offsetof(ol_core_callbacks, tcpenvReset) == offsetof(ol_core_callbacks, tcpenvForgetClient) + kPtr);
-    static_assert(sizeof(ol_core_callbacks) == offsetof(ol_core_callbacks, tcpenvReset) + kPtr);
+    static_assert(offsetof(ol_core_callbacks, isCustomTownLevel) == offsetof(ol_core_callbacks, tcpenvReset) + kPtr);
+    static_assert(sizeof(ol_core_callbacks) == offsetof(ol_core_callbacks, isCustomTownLevel) + kPtr);
 #if UINTPTR_MAX == 0xFFFFFFFFFFFFFFFFu
-    static_assert(sizeof(ol_core_callbacks) == 416u);
+    static_assert(sizeof(ol_core_callbacks) == 424u);
+    static_assert(OL_HOST_ATTACH_INFO_V1_SIZE == 64u);
+    static_assert(offsetof(ol_host_attach_info, gameVersion) == OL_HOST_ATTACH_INFO_V1_SIZE);
+    static_assert(offsetof(ol_host_attach_info, gameBuild) == 72u);
+    static_assert(offsetof(ol_host_attach_info, dataBuildNumber) == 80u);
+    static_assert(offsetof(ol_host_attach_info, launchPlatform) == 84u);
+    static_assert(offsetof(ol_host_attach_info, runtimeFlags) == 88u);
+    static_assert(offsetof(ol_host_attach_info, reserved0) == 92u);
+    static_assert(sizeof(ol_host_attach_info) == 96u);
 #endif
 
     HostInput ok;
@@ -111,6 +120,28 @@ void structSizeGrowth() {
     HostInput small3;
     small3.callbacks.structSize = 0u;
     CHECK(small3.check() == OL_ERR_BAD_STRUCT_SIZE);
+
+    // Appended host-info fields are optional: v1, a partial tail and the full struct are all accepted.
+    constexpr size_t kPartialInfo = offsetof(ol_host_attach_info, gameBuild) + sizeof(const char*);
+    for (const size_t size : {size_t{OL_HOST_ATTACH_INFO_V1_SIZE}, kPartialInfo, sizeof(ol_host_attach_info)}) {
+        HostInput input;
+        input.info.structSize = static_cast<uint32_t>(size);
+        CHECK(input.check() == OL_OK);
+        CHECK(OL_STRUCT_HAS_FIELD(&input.info, ol_host_attach_info, gameVersion) == (size >= kPartialInfo));
+        CHECK(OL_STRUCT_HAS_FIELD(&input.info, ol_host_attach_info, dataBuildNumber) == (size == sizeof(ol_host_attach_info)));
+    }
+
+    // reserved0 must be 0 when included in structSize, and ignored when structSize stops before it.
+    {
+        HostInput badReserved;
+        badReserved.info.structSize = sizeof(ol_host_attach_info);
+        badReserved.info.reserved0 = 1u;
+        CHECK(badReserved.check() == OL_ERR_INVALID_ARG);
+        HostInput shortReserved;
+        shortReserved.info.structSize = static_cast<uint32_t>(offsetof(ol_host_attach_info, reserved0));
+        shortReserved.info.reserved0 = 1u;
+        CHECK(shortReserved.check() == OL_OK);
+    }
 
     // A newer host with larger structs works.
     struct GrownInfo { ol_host_attach_info v1; const char* futureField; } grownInfo{};
@@ -181,6 +212,7 @@ void structSizeGrowth() {
     core.tcpenvIsAdmitted = [](void*, uint32_t) noexcept -> uint8_t { return 0u; };
     core.tcpenvForgetClient = [](void*, uint32_t) noexcept {};
     core.tcpenvReset = [](void*) noexcept {};
+    core.isCustomTownLevel = [](uint32_t) noexcept -> uint8_t { return 0u; };
     writeCallbacks(grownCallbacks.v1, core);
     CHECK(grownCallbacks.v1.structSize == sizeof(ol_core_callbacks));
     CHECK(grownCallbacks.v1.onShutdown == core.onShutdown);
@@ -205,6 +237,7 @@ void structSizeGrowth() {
     CHECK(grownCallbacks.v1.tcpenvIsAdmitted == core.tcpenvIsAdmitted);
     CHECK(grownCallbacks.v1.tcpenvForgetClient == core.tcpenvForgetClient);
     CHECK(grownCallbacks.v1.tcpenvReset == core.tcpenvReset);
+    CHECK(grownCallbacks.v1.isCustomTownLevel == core.isCustomTownLevel);
     CHECK(grownCallbacks.futureCallback == &grownCallbacks);
 
     // A host built before the tcpenv callbacks keeps its tail untouched.
@@ -247,13 +280,14 @@ void structSizeGrowth() {
     dirty.onPanelSetControllerRouteActive = core.onPanelSetControllerRouteActive;
     dirty.tcpenvAdmit = core.tcpenvAdmit;
     dirty.tcpenvReset = core.tcpenvReset;
+    dirty.isCustomTownLevel = core.isCustomTownLevel;
     clearCallbacks(&dirty);
     CHECK(dirty.onFrame == nullptr && dirty.onSavedPageLoadBegin == nullptr && dirty.onSavedPagePlace == nullptr &&
           dirty.onSavedPageLoadEnd == nullptr && dirty.onNativePageGridDimensions == nullptr &&
           dirty.readPluginResource == nullptr && dirty.onPanelVisitChildLayouts == nullptr &&
           dirty.onKeybindPanelEvent == nullptr && dirty.onPanelVisitControllerRoutes == nullptr &&
           dirty.onPanelSetControllerRouteActive == nullptr && dirty.tcpenvAdmit == nullptr &&
-          dirty.tcpenvReset == nullptr && dirty.structSize == sizeof(ol_core_callbacks));
+          dirty.tcpenvReset == nullptr && dirty.isCustomTownLevel == nullptr && dirty.structSize == sizeof(ol_core_callbacks));
     ol_core_callbacks dirtyV1{};
     dirtyV1.structSize = OL_CORE_CALLBACKS_V1_SIZE;
     dirtyV1.onFrame = [](uint64_t) noexcept {};

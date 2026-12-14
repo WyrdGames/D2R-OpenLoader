@@ -248,6 +248,40 @@ void testMemMap() {
     CHECK(toJson(coreOnly, "load").rfind("{\"phase\":\"load\",\"image\":null,", 0) == 0);
 }
 
+void testCopyOnWriteEquivalence() {
+    HANDLE mapping = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0,
+                                        static_cast<DWORD>(2 * kPageSize), nullptr);
+    CHECK(mapping != nullptr);
+    if (!mapping) return;
+    auto* view = static_cast<uint8_t*>(MapViewOfFile(mapping, FILE_MAP_COPY, 0, 0, 2 * kPageSize));
+    CHECK(view != nullptr);
+    if (!view) {
+        CloseHandle(mapping);
+        return;
+    }
+
+    const Region r{view, 2 * kPageSize};
+    const Snapshot before = Snapshot::capture({&r, 1});
+    view[17] = 0x5A;
+    const Snapshot after = Snapshot::capture({&r, 1});
+
+    std::vector<WriteRun> writes;
+    std::vector<ProtectChange> protects;
+    before.diff(after, writes, protects, nullptr);
+    CHECK(writes.size() == 1);
+    CHECK(protects.empty());
+
+    CHECK(before.restore(nullptr) == 1);
+    CHECK(view[17] == 0);
+    const Snapshot restored = Snapshot::capture({&r, 1});
+    before.diff(restored, writes, protects, nullptr);
+    CHECK(writes.empty());
+    CHECK(protects.empty());
+
+    UnmapViewOfFile(view);
+    CloseHandle(mapping);
+}
+
 void timeArena() {
     constexpr size_t kSize = 64ull << 20;
     Block b(kSize);
@@ -281,6 +315,7 @@ int main() {
     testOneByteWriteAndProtectFlip();
     testCoalesceBulkAndExclude();
     testUnreadablePage();
+    testCopyOnWriteEquivalence();
     testProtectAndSpaceNames();
     testMemMap();
     timeArena();

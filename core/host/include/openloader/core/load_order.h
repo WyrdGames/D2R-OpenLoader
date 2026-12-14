@@ -3,6 +3,8 @@
 #include <D2RLPlugin/lifecycle.h>
 
 #include <cstddef>
+#include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -42,6 +44,16 @@ struct ModLoaderTomlResult {
 // Parses the document once for both keys. A syntax error is reported through
 // loadOrder (Invalid) and leaves suppress_global_extensions false.
 [[nodiscard]] ModLoaderTomlResult ParseModLoaderToml(std::string_view toml);
+
+// [d2rloader.advanced] keys that only the global d2rloader.toml may grant; empty when absent or unusable.
+struct GlobalLoaderTomlResult {
+	std::optional<bool>      allowModExtensions;
+	std::optional<uint32_t>  entityPoolMb;
+	std::vector<std::string> warnings;
+};
+
+// For <game>/d2rloader/config/d2rloader.toml only; never pass it a mod's d2rloader.toml.
+[[nodiscard]] GlobalLoaderTomlResult ParseGlobalLoaderToml(std::string_view tomlText);
 
 struct OrderCandidate {
 	std::string     id;

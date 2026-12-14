@@ -230,6 +230,7 @@ void Unbacked() {
 	CHECK(s.host.Logged("Data tables are unavailable: the game symbol game.fn.get_data_tables is not bound."));
 	CHECK(s.Game().dataTables == nullptr);
 	s.hub.gameCreate(1);
+	s.hub.uiFrame(1);
 	CHECK(HasRecord("joined"));
 	CHECK_EQ(FindRecord("tables-loaded:"), -1);
 }
@@ -249,11 +250,14 @@ void PackedTables() {
 	CHECK(HasRecord("row:2:xy:0:5"));
 	CHECK(HasRecord("info:1:0:4:1"));
 	CHECK(HasRecord("row:1:bas:8:9"));
+	s.hub.uiFrame(1);
 	// Plugins hear of the loaded tables before they hear of the game.
 	CHECK(FindRecord("tables-loaded:1") >= 0);
 	CHECK(FindRecord("tables-loaded:1") < FindRecord("joined"));
 	s.hub.gameDestroy(1);
+	s.hub.uiFrame(2);
 	s.hub.gameCreate(2);
+	s.hub.uiFrame(3);
 	CHECK_EQ(RecordCount("joined"), size_t {2});
 	CHECK_EQ(RecordCount("tables-loaded:1"), size_t {1});
 	CHECK_EQ(FindRecord("tables-loaded:2"), -1);

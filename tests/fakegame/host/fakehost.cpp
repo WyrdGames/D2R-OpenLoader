@@ -575,7 +575,7 @@ int main(int argc, char** argv) {
 
     if (mode == "bad-struct-size") {
         ol_host_attach_info badInfo = info;
-        badInfo.structSize = sizeof(ol_host_attach_info) - 4u;
+        badInfo.structSize = OL_HOST_ATTACH_INFO_V1_SIZE - 4u;
         const int32_t rc1 = fnAttach(&badInfo, &services, &callbacks);
 
         ol_host_services badSvc = services;

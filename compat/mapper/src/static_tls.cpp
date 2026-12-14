@@ -58,13 +58,21 @@ bool loadHost(std::string& diagnostic) {
         return false;
     }
 
-    wchar_t exePath[MAX_PATH];
-    DWORD n = GetModuleFileNameW(nullptr, exePath, MAX_PATH);
-    if (n == 0 || n == MAX_PATH) {
-        diagnostic = "static TLS host: executable path unavailable";
+    // The module holding this code, not the process image: PEB->ImageBaseAddress may name the mapped view.
+    HMODULE selfMod = nullptr;
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                            reinterpret_cast<LPCWSTR>(&loadHost), &selfMod) ||
+        !selfMod) {
+        diagnostic = "static TLS host: own module not found (error " + std::to_string(GetLastError()) + ")";
         return false;
     }
-    std::wstring path(exePath, n);
+    wchar_t selfPath[MAX_PATH];
+    DWORD n = GetModuleFileNameW(selfMod, selfPath, MAX_PATH);
+    if (n == 0 || n == MAX_PATH) {
+        diagnostic = "static TLS host: own module path unavailable";
+        return false;
+    }
+    std::wstring path(selfPath, n);
     path.resize(path.find_last_of(L"\\/") + 1);
     path += OL_TLS_HOST_DLL_NAME;
 

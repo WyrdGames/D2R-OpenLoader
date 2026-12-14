@@ -11,6 +11,8 @@ extern void run_core_loader_tests();
 extern void run_game_data_tests();
 extern void run_import_tests();
 extern void run_mapping_tests();
+extern void runImageViewTests();
+extern void runIdentityTests();
 extern void run_exception_tests();
 extern void run_tls_tests();
 extern void run_integration_tests();
@@ -44,6 +46,8 @@ int main(int argc, char* argv[]) {
     if (want("game_data"))   run_game_data_tests();
     if (want("imports"))     run_import_tests();
     if (want("mapping"))     run_mapping_tests();
+    if (want("image_view"))  runImageViewTests();
+    if (want("identity"))    runIdentityTests();
     if (want("exceptions"))  run_exception_tests();
     if (want("tls"))         run_tls_tests();
     if (want("integration")) run_integration_tests();

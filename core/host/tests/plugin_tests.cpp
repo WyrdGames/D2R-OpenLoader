@@ -1822,100 +1822,331 @@ void OpenApiCapabilities() {
 #endif
 }
 
-void HostSessionOpenLifecycle() {
-	struct MiniRegistry final : openloader::internal::Registry {
-		std::map<openloader::internal::ComponentId, std::pair<uint32_t, void*>> entries;
-		bool publish(openloader::internal::ComponentId id, uint32_t version, void* iface) noexcept override {
-			if (iface == nullptr || entries.contains(id)) return false;
-			entries[id] = {version, iface};
-			return true;
-		}
-		void* find(openloader::internal::ComponentId id, uint32_t minVersion) const noexcept override {
-			const auto it = entries.find(id);
-			return it != entries.end() && it->second.first >= minVersion ? it->second.second : nullptr;
-		}
-		void withdraw(openloader::internal::ComponentId id) noexcept override { entries.erase(id); }
-		void setCapability(openloader::internal::Capability, openloader::internal::Availability, const char*) noexcept override {}
-		openloader::internal::Availability capability(openloader::internal::Capability) const noexcept override {
-			return openloader::internal::Availability::Available;
-		}
-		const char* capabilityDetail(openloader::internal::Capability) const noexcept override { return ""; }
-	};
-	struct MiniHost final : openloader::internal::HostServices {
-		openloader::internal::AttachSnapshot snap;
-		const openloader::internal::AttachSnapshot& attach() const noexcept override { return snap; }
-		bool hasLogSink() const noexcept override { return true; }
-		bool hasPostToGameThread() const noexcept override { return false; }
-		bool hasVfsRead() const noexcept override { return false; }
-		bool hasGameSymbols() const noexcept override { return false; }
-		int32_t resolveGameSymbol(const char*, ol_symbol_kind_t, uint64_t*) noexcept override { return OL_SYM_NOT_FOUND; }
-		void log(ol_log_level_t, const char*, const char*) noexcept override {}
-		int32_t postToGameThread(ol_task_fn, void*) noexcept override { return OL_ERR_UNAVAILABLE; }
-		int32_t vfsRead(const char*, void*, size_t, size_t*) noexcept override { return OL_ERR_UNAVAILABLE; }
-	};
-	struct MiniHub final : openloader::internal::LifecycleHub {
-		std::vector<openloader::internal::LifecycleSink*> sinks;
-		bool down = false;
-		bool addSink(openloader::internal::LifecycleSink& s) noexcept override {
-			sinks.push_back(&s);
-			return true;
-		}
-		void removeSink(openloader::internal::LifecycleSink& s) noexcept override { std::erase(sinks, &s); }
-		bool shutdownRequested() const noexcept override { return down; }
-	};
-	struct MiniQueues final : openloader::internal::ThreadQueues {
-		std::vector<openloader::internal::Task> game;
-		std::vector<openloader::internal::Task> ui;
+// Seam fakes for driving a HostSession's lifecycle sink by hand.
+struct MiniRegistry final : openloader::internal::Registry {
+	std::map<openloader::internal::ComponentId, std::pair<uint32_t, void*>> entries;
+	bool publish(openloader::internal::ComponentId id, uint32_t version, void* iface) noexcept override {
+		if (iface == nullptr || entries.contains(id)) return false;
+		entries[id] = {version, iface};
+		return true;
+	}
+	void* find(openloader::internal::ComponentId id, uint32_t minVersion) const noexcept override {
+		const auto it = entries.find(id);
+		return it != entries.end() && it->second.first >= minVersion ? it->second.second : nullptr;
+	}
+	void withdraw(openloader::internal::ComponentId id) noexcept override { entries.erase(id); }
+	void setCapability(openloader::internal::Capability, openloader::internal::Availability, const char*) noexcept override {}
+	openloader::internal::Availability capability(openloader::internal::Capability) const noexcept override {
+		return openloader::internal::Availability::Available;
+	}
+	const char* capabilityDetail(openloader::internal::Capability) const noexcept override { return ""; }
+};
+struct MiniHost final : openloader::internal::HostServices {
+	openloader::internal::AttachSnapshot snap;
+	const ol_render_audio_backend*       render = nullptr;
+	void*                                userData = nullptr;
+	const ol_render_audio_backend* renderAudio() const noexcept override { return render; }
+	void* hostUserData() const noexcept override { return userData; }
+	const openloader::internal::AttachSnapshot& attach() const noexcept override { return snap; }
+	bool hasLogSink() const noexcept override { return true; }
+	bool hasPostToGameThread() const noexcept override { return false; }
+	bool hasVfsRead() const noexcept override { return false; }
+	bool hasGameSymbols() const noexcept override { return false; }
+	int32_t resolveGameSymbol(const char*, ol_symbol_kind_t, uint64_t*) noexcept override { return OL_SYM_NOT_FOUND; }
+	void log(ol_log_level_t, const char*, const char*) noexcept override {}
+	int32_t postToGameThread(ol_task_fn, void*) noexcept override { return OL_ERR_UNAVAILABLE; }
+	int32_t vfsRead(const char*, void*, size_t, size_t*) noexcept override { return OL_ERR_UNAVAILABLE; }
+};
+struct MiniHub final : openloader::internal::LifecycleHub {
+	std::vector<openloader::internal::LifecycleSink*> sinks;
+	bool down = false;
+	bool addSink(openloader::internal::LifecycleSink& s) noexcept override {
+		sinks.push_back(&s);
+		return true;
+	}
+	void removeSink(openloader::internal::LifecycleSink& s) noexcept override { std::erase(sinks, &s); }
+	bool shutdownRequested() const noexcept override { return down; }
+};
+struct MiniQueues final : openloader::internal::ThreadQueues {
+	std::vector<openloader::internal::Task> game;
+	std::vector<openloader::internal::Task> ui;
 
-		~MiniQueues() override { shutdown(); }
-		bool isGameThread() const noexcept override { return true; }
-		bool isUiThread() const noexcept override { return true; }
-		openloader::internal::QueueStatus postToGame(const openloader::internal::Task& task) noexcept override {
-			if (task.fn == nullptr) return openloader::internal::QueueStatus::InvalidArgument;
-			game.push_back(task);
-			return openloader::internal::QueueStatus::Accepted;
+	~MiniQueues() override { shutdown(); }
+	bool isGameThread() const noexcept override { return true; }
+	DWORD uiThread = 0; // 0: every thread counts as the UI thread
+	bool isUiThread() const noexcept override { return uiThread == 0 || GetCurrentThreadId() == uiThread; }
+	openloader::internal::QueueStatus postToGame(const openloader::internal::Task& task) noexcept override {
+		if (task.fn == nullptr) return openloader::internal::QueueStatus::InvalidArgument;
+		game.push_back(task);
+		return openloader::internal::QueueStatus::Accepted;
+	}
+	openloader::internal::QueueStatus postToUi(const openloader::internal::Task& task) noexcept override {
+		if (task.fn == nullptr) return openloader::internal::QueueStatus::InvalidArgument;
+		ui.push_back(task);
+		return openloader::internal::QueueStatus::Accepted;
+	}
+	openloader::internal::ThreadRoleLatch::Result enterCallback(openloader::internal::ThreadRole) noexcept override {
+		return openloader::internal::ThreadRoleLatch::Result::Matched;
+	}
+	size_t drain(openloader::internal::ThreadRole role) noexcept override {
+		auto& queue = role == openloader::internal::ThreadRole::Game ? game : ui;
+		std::vector<openloader::internal::Task> batch;
+		batch.swap(queue);
+		for (const auto& task : batch) {
+			task.fn(task.context, openloader::internal::TaskDisposition::Run);
 		}
-		openloader::internal::QueueStatus postToUi(const openloader::internal::Task& task) noexcept override {
-			if (task.fn == nullptr) return openloader::internal::QueueStatus::InvalidArgument;
-			ui.push_back(task);
-			return openloader::internal::QueueStatus::Accepted;
-		}
-		openloader::internal::ThreadRoleLatch::Result enterCallback(openloader::internal::ThreadRole) noexcept override {
-			return openloader::internal::ThreadRoleLatch::Result::Matched;
-		}
-		size_t drain(openloader::internal::ThreadRole role) noexcept override {
-			auto& queue = role == openloader::internal::ThreadRole::Game ? game : ui;
-			std::vector<openloader::internal::Task> batch;
-			batch.swap(queue);
-			for (const auto& task : batch) {
-				task.fn(task.context, openloader::internal::TaskDisposition::Run);
-			}
-			return batch.size();
-		}
-		void cancelOwner(openloader::internal::OwnerToken owner) noexcept override {
-			for (auto* queue : {&game, &ui}) {
-				std::vector<openloader::internal::Task> keep;
-				for (const auto& task : *queue) {
-					if (task.owner == owner) {
-						task.fn(task.context, openloader::internal::TaskDisposition::Cancelled);
-					} else {
-						keep.push_back(task);
-					}
-				}
-				*queue = std::move(keep);
-			}
-		}
-		void shutdown() noexcept override {
-			for (auto* queue : {&game, &ui}) {
-				std::vector<openloader::internal::Task> batch;
-				batch.swap(*queue);
-				for (const auto& task : batch) {
+		return batch.size();
+	}
+	void cancelOwner(openloader::internal::OwnerToken owner) noexcept override {
+		for (auto* queue : {&game, &ui}) {
+			std::vector<openloader::internal::Task> keep;
+			for (const auto& task : *queue) {
+				if (task.owner == owner) {
 					task.fn(task.context, openloader::internal::TaskDisposition::Cancelled);
+				} else {
+					keep.push_back(task);
 				}
 			}
+			*queue = std::move(keep);
 		}
-	};
+	}
+	void shutdown() noexcept override {
+		for (auto* queue : {&game, &ui}) {
+			std::vector<openloader::internal::Task> batch;
+			batch.swap(*queue);
+			for (const auto& task : batch) {
+				task.fn(task.context, openloader::internal::TaskDisposition::Cancelled);
+			}
+		}
+	}
+};
 
+// Binds every ABI plugin; HostSession loads none without an adapter.
+struct MiniAdapter final : openloader::internal::compat::CompatAdapter {
+	bool supportsAbi(uint32_t) const noexcept override { return true; }
+	bool bindPlugin(const openloader::internal::compat::PluginBinding&) noexcept override { return true; }
+	void unbindPlugin(const void*) noexcept override {}
+	bool findBinding(const void*, openloader::internal::compat::PluginBinding&) const noexcept override { return false; }
+	openloader::internal::compat::QueryResult query(const void*, uint32_t, uint32_t, const void** service) noexcept override {
+		if (service != nullptr) *service = nullptr;
+		return openloader::internal::compat::QueryResult::Unavailable;
+	}
+	void resetSession() noexcept override {}
+};
+
+enum class PluginRoute { GameScopes, PluginDirectory };
+
+// Loads the ABI 4 fixture through a HostSession and checks the build metadata in the context it received.
+void CheckHostSessionContext(const std::string& name, PluginRoute route, bool hostReportsBuild) {
+	const bool scopes = route == PluginRoute::GameScopes;
+	Game       game(name);
+	const fs::path plugins = game.root / L"plugins";
+	fs::create_directories(plugins);
+	if (scopes) {
+		game.Put(FIXTURE_DLL_good, LoadScope::Mod, L"good.dll");
+	} else {
+		openloader::test::CopyFile(FIXTURE_DLL_good, plugins / L"good.dll");
+	}
+	SetEnvironmentVariableW(L"OPENLOADER_GAME_DIR", scopes ? game.root.c_str() : nullptr);
+	SetEnvironmentVariableW(L"OPENLOADER_ACTIVE_MOD", scopes ? L"testmod" : nullptr);
+
+	MiniRegistry registry;
+	MiniHost     hostServices;
+	MiniHub      hub;
+	MiniQueues   queues;
+	MiniAdapter  adapter;
+	registry.publish(openloader::internal::ComponentId::LifecycleHub, 1, &hub);
+	registry.publish(openloader::internal::ComponentId::ThreadQueues, 1, &queues);
+	registry.publish(openloader::internal::ComponentId::CompatAdapter, 1,
+	                 static_cast<openloader::internal::compat::CompatAdapter*>(&adapter));
+
+	const std::string pluginDirUtf8 = Utf8(plugins);
+	if (!scopes) {
+		hostServices.snap.pluginDir = pluginDirUtf8;
+	}
+	if (hostReportsBuild) {
+		hostServices.snap.gameVersion     = "9.9.10001";
+		hostServices.snap.gameBuild       = "10001";
+		hostServices.snap.dataBuildNumber = 10001u;
+		hostServices.snap.launchPlatform  = 3u;
+		hostServices.snap.runtimeFlags    = 0x12u;
+	}
+
+	HostSession session(registry, hostServices.snap, hostServices);
+	CHECK(session.Link());
+	CHECK_EQ(session.loadAll(), OL_OK);
+
+	const auto loaded = session.CoreRef().LoadedPlugins();
+	const auto good   = FindLoaded(loaded, "good.plugin");
+	CHECK(good.has_value());
+	const D2RL::PluginContext* context = good->context;
+	CHECK_EQ(context->abiVersion, 4u);
+	if (hostReportsBuild) {
+		CHECK(context->buildVersion != nullptr && context->buildName != nullptr);
+		CHECK_EQ(std::string(context->buildVersion), std::string("9.9.10001"));
+		CHECK_EQ(std::string(context->buildName), std::string("10001"));
+		CHECK_EQ(context->modDataVersionBuild, 10001u);
+		CHECK_EQ(context->launchPlatform, 3u);
+		CHECK_EQ(context->runtimeFlags, 0x12u);
+	} else {
+		CHECK(context->buildVersion == nullptr);
+		CHECK(context->buildName == nullptr);
+		CHECK_EQ(context->modDataVersionBuild, 0u);
+		CHECK_EQ(context->launchPlatform, 0u);
+		CHECK_EQ(context->runtimeFlags, 0u);
+	}
+	session.Unlink();
+}
+
+void HostSessionContextScopes() {
+	CheckHostSessionContext("host_session_context_scopes", PluginRoute::GameScopes, true);
+}
+
+void HostSessionContextScopesV1() {
+	CheckHostSessionContext("host_session_context_scopes_v1", PluginRoute::GameScopes, false);
+}
+
+void HostSessionContextDirectory() {
+	CheckHostSessionContext("host_session_context_directory", PluginRoute::PluginDirectory, true);
+}
+
+void HostSessionContextDirectoryV1() {
+	CheckHostSessionContext("host_session_context_directory_v1", PluginRoute::PluginDirectory, false);
+}
+
+struct SessionAspectHost {
+	int  calls     = 0;
+	bool hasAspect = false;
+	ol_aspect_override last {};
+	void* aspectUserData = nullptr;
+	void* bindUserData   = nullptr;
+};
+SessionAspectHost g_sessionAspect;
+
+int32_t OL_CALL SessionFakeSetAspect(const ol_aspect_override* aspect, void* userData) OL_NOEXCEPT {
+	++g_sessionAspect.calls;
+	g_sessionAspect.aspectUserData = userData;
+	g_sessionAspect.hasAspect = aspect != nullptr;
+	g_sessionAspect.last      = aspect != nullptr ? *aspect : ol_aspect_override {};
+	return OL_OK;
+}
+
+int32_t OL_CALL SessionFakeBindCore(const ol_render_audio_core_hooks*, void*, void* userData) OL_NOEXCEPT {
+	g_sessionAspect.bindUserData = userData;
+	return OL_OK;
+}
+
+// [RC-03] A HostSession over a host that may lend a render backend, with OpenLoader.toml's [render] section.
+struct RenderSessionRig {
+	Game         game;
+	fs::path     hostToml;
+	std::string  hostTomlUtf8;
+	MiniRegistry registry;
+	MiniHost     hostServices;
+	MiniHub      hub;
+	MiniQueues   queues;
+	ol_render_audio_backend backend {};
+	int          hostContext = 0; // stands in for ol_host_services.userData
+
+	RenderSessionRig(const std::string& name, const std::string& renderToml, bool lendBackend) : game(name) {
+		SetEnvironmentVariableW(L"OPENLOADER_GAME_DIR", nullptr);
+		SetEnvironmentVariableW(L"OPENLOADER_ACTIVE_MOD", nullptr);
+		hostToml = game.root / L"OpenLoader.toml";
+		{
+			std::ofstream out(hostToml, std::ios::binary | std::ios::trunc);
+			out << renderToml;
+		}
+		hostTomlUtf8 = Utf8(hostToml);
+		hostServices.snap.configPath = hostTomlUtf8;
+		registry.publish(openloader::internal::ComponentId::LifecycleHub, 1, &hub);
+		registry.publish(openloader::internal::ComponentId::ThreadQueues, 1, &queues);
+		backend.structSize = OL_RENDER_AUDIO_BACKEND_V1_SIZE;
+		backend.bindCore   = SessionFakeBindCore;
+		backend.setAspect  = SessionFakeSetAspect;
+		hostServices.userData = &hostContext;
+		if (lendBackend) hostServices.render = &backend;
+		g_sessionAspect = SessionAspectHost {};
+	}
+};
+
+ol_result QueryRender(HostSession& session, const ol_render_api** out = nullptr) {
+	const void* table = nullptr;
+	const ol_result result =
+	    session.CoreRef().OpenApi().Table().queryService(ol_plugin {1}, OL_SERVICE_RENDER, OL_RENDER_VERSION, &table);
+	if (out != nullptr) *out = static_cast<const ol_render_api*>(table);
+	return result;
+}
+
+// Link hands the host the [render] aspect at once; the first UI frame fixes the render thread; Unlink restores stock.
+void HostSessionRenderAspect() {
+	RenderSessionRig rig("host_session_render_aspect", "[render]\naspect = \"ultrawide\"\naspect_pillarbox_ui = true\n", true);
+	{
+		HostSession session(rig.registry, rig.hostServices.snap, rig.hostServices);
+		CHECK(session.Settings().render.aspectNumerator == 8u && session.Settings().render.aspectDenominator == 1u);
+		CHECK(session.Link());
+		CHECK(g_sessionAspect.hasAspect);
+		CHECK_EQ(g_sessionAspect.last.numerator, 8u);
+		CHECK_EQ(g_sessionAspect.last.denominator, 1u);
+		CHECK_EQ(g_sessionAspect.last.flags, OL_ASPECT_PILLARBOX);
+		// ol_host_services.userData reaches the backend unchanged.
+		CHECK(g_sessionAspect.bindUserData == &rig.hostContext);
+		CHECK(g_sessionAspect.aspectUserData == &rig.hostContext);
+		CHECK((session.CoreRef().OpenApi().Capabilities() & OL_CAP_RENDER) != 0);
+		const ol_render_api* render = nullptr;
+		CHECK_EQ(QueryRender(session, &render), OL_OK);
+		CHECK(render != nullptr);
+		if (render == nullptr) return;
+
+		ol_aspect_override pushed {};
+		pushed.structSize  = OL_ASPECT_OVERRIDE_V1_SIZE;
+		pushed.numerator   = 21;
+		pushed.denominator = 9;
+		ol_render_override record {};
+		ol_result worker = OL_ERR_INTERNAL;
+		std::thread([&] { worker = render->pushAspect(ol_plugin {2}, &pushed, &record); }).join();
+		CHECK_EQ(worker, OL_OK);
+		CHECK_EQ(g_sessionAspect.last.numerator, 21u);
+		for (auto* sink : rig.hub.sinks) sink->onUiFrame(1);
+		std::thread([&] { worker = render->removeOverride(ol_plugin {2}, record); }).join();
+		CHECK_EQ(worker, OL_ERR_WRONG_THREAD);
+		CHECK_EQ(render->removeOverride(ol_plugin {2}, record), OL_OK);
+		CHECK_EQ(g_sessionAspect.last.numerator, 8u);
+
+		session.Unlink();
+		CHECK(!g_sessionAspect.hasAspect);
+		CHECK_EQ(QueryRender(session), OL_ERR_UNSUPPORTED);
+		CHECK((session.CoreRef().OpenApi().Capabilities() & OL_CAP_RENDER) == 0);
+		const int calls = g_sessionAspect.calls;
+		CHECK_EQ(render->pushAspect(ol_plugin {2}, &pushed, &record), OL_ERR_UNSUPPORTED);
+		CHECK_EQ(g_sessionAspect.calls, calls);
+	}
+	CHECK(!g_sessionAspect.hasAspect);
+}
+
+// A stock [render] section hands the host no aspect of its own.
+void HostSessionRenderStock() {
+	RenderSessionRig rig("host_session_render_stock", "[render]\naspect = \"stock\"\naspect_pillarbox_ui = true\n", true);
+	HostSession session(rig.registry, rig.hostServices.snap, rig.hostServices);
+	CHECK(session.Link());
+	CHECK(!g_sessionAspect.hasAspect);
+	CHECK_EQ(QueryRender(session), OL_OK);
+	session.Unlink();
+	CHECK(!g_sessionAspect.hasAspect);
+}
+
+// Without a host render backend the session links, and the render table is not served.
+void HostSessionRenderNoBackend() {
+	RenderSessionRig rig("host_session_render_no_backend", "[render]\naspect = \"ultrawide\"\n", false);
+	HostSession session(rig.registry, rig.hostServices.snap, rig.hostServices);
+	CHECK(session.Link());
+	CHECK_EQ(QueryRender(session), OL_ERR_UNSUPPORTED);
+	CHECK((session.CoreRef().OpenApi().Capabilities() & (OL_CAP_RENDER | OL_CAP_AUDIO)) == 0);
+	CHECK_EQ(g_sessionAspect.calls, 0);
+	session.Unlink();
+	CHECK_EQ(g_sessionAspect.calls, 0);
+}
+
+void HostSessionOpenLifecycle() {
 	Game game("host_session_open_lifecycle");
 	const fs::path plugins = game.root / L"plugins";
 	fs::create_directories(plugins);
@@ -1959,6 +2190,8 @@ void HostSessionOpenLifecycle() {
 		bool                                  openCreateInGame             = false;
 		bool                                  sdkLeaveInGame               = false;
 		bool                                  openDestroyInGame            = false;
+		uint64_t                              joinGeneration               = 0;
+		uint64_t                              leaveGeneration              = 0;
 		uint32_t                              shutdownPhase                = 0;
 		bool                                  shutdownWorkersClosed        = true;
 		bool                                  shutdownDataTablesDispatched = false;
@@ -1982,11 +2215,13 @@ void HostSessionOpenLifecycle() {
 			const bool inGame = probe->services != nullptr && probe->services->lifecycle.InActiveGame();
 			if (ev->kind == D2RL::Lifecycle::GameplayEventKind::GameJoined) {
 				probe->order.push_back("sdk:join");
-				probe->sdkJoinInGame = inGame;
-				probe->sdkJoinQueue  = probe->services->thread.Queue(probe->sdkContext, &OnGameTask, probe, true);
+				probe->sdkJoinInGame  = inGame;
+				probe->joinGeneration = ev->sessionGeneration;
+				probe->sdkJoinQueue   = probe->services->thread.Queue(probe->sdkContext, &OnGameTask, probe, true);
 			} else if (ev->kind == D2RL::Lifecycle::GameplayEventKind::GameLeft) {
 				probe->order.push_back("sdk:leave");
-				probe->sdkLeaveInGame = inGame;
+				probe->sdkLeaveInGame  = inGame;
+				probe->leaveGeneration = ev->sessionGeneration;
 				probe->sdkLeaveQueue  = probe->services->thread.Queue(probe->sdkContext, &OnGameTask, probe, true);
 			}
 		}
@@ -2073,26 +2308,48 @@ void HostSessionOpenLifecycle() {
 	CHECK(HasRecord("openframe:open.frame.ok:43"));
 
 	CHECK(!runtimeServices->lifecycle.InActiveGame());
+	for (auto* s : hub.sinks) s->onUiFrame(1);
+	CHECK(probe.order.empty());
+
+	// The game thread opens the session; GameJoined waits for the next UI frame.
 	for (auto* s : hub.sinks) s->onGameCreate(7);
 	CHECK_EQ(probe.createdSession, uint32_t {7});
-	CHECK(probe.sdkJoinInGame);
 	CHECK(probe.openCreateInGame);
 	CHECK(runtimeServices->lifecycle.InActiveGame());
-	CHECK(probe.sdkJoinQueue == D2RL::Threads::Result::Success);
 	CHECK(probe.openCreateQueue == D2RL::Threads::Result::Success);
-	CHECK((probe.order == std::vector<std::string> {"sdk:join", "open:create"}));
+	CHECK((probe.order == std::vector<std::string> {"open:create"}));
+
+	const uint64_t generation = runtimeServices->lifecycle.SessionGeneration();
+	for (auto* s : hub.sinks) s->onUiFrame(2);
+	CHECK(probe.sdkJoinInGame);
+	CHECK(probe.sdkJoinQueue == D2RL::Threads::Result::Success);
+	CHECK_EQ(probe.joinGeneration, generation);
+	CHECK((probe.order == std::vector<std::string> {"open:create", "sdk:join"}));
+	for (auto* s : hub.sinks) s->onUiFrame(3);
+	CHECK((probe.order == std::vector<std::string> {"open:create", "sdk:join"}));
 
 	for (auto* s : hub.sinks) s->onGameDestroy(7);
 	CHECK_EQ(probe.destroyedSession, uint32_t {7});
-	CHECK(probe.sdkLeaveInGame);
 	CHECK(probe.openDestroyInGame);
-	CHECK(!runtimeServices->lifecycle.InActiveGame());
-	CHECK(probe.sdkLeaveQueue == D2RL::Threads::Result::Success);
 	CHECK(probe.openDestroyQueue == D2RL::Threads::Result::Success);
-	CHECK((probe.order == std::vector<std::string> {"sdk:join", "open:create", "sdk:leave", "open:destroy"}));
-	// Game tasks queued in session create/destroy carry session 7 and drop once EndSession(7) clears it.
-	CHECK_EQ(queues.drain(openloader::internal::ThreadRole::Game), size_t {4});
+	CHECK((probe.order == std::vector<std::string> {"open:create", "sdk:join", "open:destroy"}));
+	// The poll's game stays open until its GameLeft has run.
+	CHECK(runtimeServices->lifecycle.InActiveGame());
+	// Game tasks queued from create, join and destroy carry session 7 and drop once EndSession(7) clears it.
+	CHECK_EQ(queues.drain(openloader::internal::ThreadRole::Game), size_t {3});
 	CHECK_EQ(probe.gameTasksRan, 0);
+
+	for (auto* s : hub.sinks) s->onUiFrame(4);
+	CHECK(probe.sdkLeaveInGame);
+	CHECK_EQ(probe.leaveGeneration, generation);
+	CHECK(!runtimeServices->lifecycle.InActiveGame());
+	CHECK((probe.order == std::vector<std::string> {"open:create", "sdk:join", "open:destroy", "sdk:leave"}));
+	// GameLeft runs after EndSession(7), so its game task carries no session and still runs.
+	CHECK(probe.sdkLeaveQueue == D2RL::Threads::Result::Success);
+	CHECK_EQ(queues.drain(openloader::internal::ThreadRole::Game), size_t {1});
+	CHECK_EQ(probe.gameTasksRan, 1);
+	for (auto* s : hub.sinks) s->onUiFrame(5);
+	CHECK_EQ(probe.order.size(), size_t {4});
 
 	hub.down = true;
 	for (auto* s : hub.sinks) s->onShutdown();
@@ -2112,6 +2369,225 @@ void HostSessionOpenLifecycle() {
 	queues.cancelOwner(sdkKey->generation);
 	CHECK(session.CoreRef().Owners().Drain(*sdkKey));
 	CHECK(session.CoreRef().Owners().Finalize(*sdkKey));
+	session.Unlink();
+}
+
+// The UI frame polls GameplayHooks; every gameplay event reaches its listener on the UI thread, in order.
+void HostSessionGameplayPoll() {
+	using Kind = D2RL::Lifecycle::GameplayEventKind;
+	using openloader::runtime::GameplaySnapshot;
+
+	struct MockGameplay final : openloader::runtime::GameplayHooks {
+		GameplaySnapshot next {};
+		DWORD            readThread = 0;
+		GameplaySnapshot ReadGameplay() noexcept override {
+			readThread = GetCurrentThreadId();
+			return next;
+		}
+	};
+	struct Seen {
+		Kind     kind;
+		uint32_t player;
+		int32_t  previous;
+		int32_t  current;
+		uint32_t difficulty;
+		uint32_t quest;
+		uint64_t generation;
+		DWORD    thread;
+	};
+	struct Want {
+		Kind     kind;
+		uint32_t player   = D2RL::Lifecycle::InvalidUnitId;
+		int32_t  previous = 0;
+		int32_t  current  = 0;
+		uint32_t difficulty = 0;
+		uint32_t quest      = 0;
+	};
+	struct Listener {
+		std::vector<Seen> seen;
+		static void __cdecl OnGameplay(const D2RL::PluginContext*, const D2RL::Lifecycle::GameplayEvent* ev, void* ud) noexcept {
+			static_cast<Listener*>(ud)->seen.push_back({ev->kind, ev->playerId, ev->previousValue, ev->currentValue,
+			                                            ev->difficulty, ev->questRecordId, ev->sessionGeneration,
+			                                            GetCurrentThreadId()});
+		}
+	};
+
+	Game game("host_session_gameplay_poll");
+	MiniRegistry registry;
+	MiniHost     hostServices;
+	MiniHub      hub;
+	MiniQueues   queues;
+	const DWORD  uiThread = GetCurrentThreadId();
+	queues.uiThread       = uiThread;
+	registry.publish(openloader::internal::ComponentId::LifecycleHub, 1, &hub);
+	registry.publish(openloader::internal::ComponentId::ThreadQueues, 1, &queues);
+	HostSession session(registry, hostServices.snap, hostServices);
+	CHECK(session.Link());
+	openloader::runtime::RuntimeServices* services = openloader::runtime::ActiveRuntimeServices();
+	CHECK(services != nullptr);
+	// Without game symbols no family reads the client, so the host session drives the poll.
+	CHECK(!services->HasGameplayHooks());
+
+	D2RL::PluginContext context {};
+	context.contextSize = D2RL::PluginContextSize;
+	context.abiVersion  = 4;
+	context.pluginId    = "host.gameplay.probe";
+	const auto key = session.CoreRef().Owners().Register(&context);
+	CHECK(key.has_value());
+	Listener listener;
+	const auto* table = static_cast<const D2RL::LifecycleService*>(services->lifecycle.Table());
+	for (uint32_t kind = 1; kind <= 8; ++kind) {
+		const D2RL::Lifecycle::GameplayEventListener entry {D2RL::Lifecycle::GameplayEventListenerSize, 0,
+		                                                    static_cast<Kind>(kind), 0, &Listener::OnGameplay, &listener};
+		D2RL::Lifecycle::ListenerHandle handle = 0;
+		CHECK(table->registerGameplayEventListener(&context, &entry, &handle) == D2RL::Lifecycle::Result::Success);
+	}
+	CHECK(session.CoreRef().Owners().Publish(*key));
+
+	MockGameplay mock;
+	services->SetGameplayHooks(&mock);
+	CHECK(services->HasGameplayHooks());
+
+	uint64_t frame = 0;
+	const auto uiFrame = [&] {
+		for (auto* s : hub.sinks) s->onUiFrame(++frame);
+	};
+	const auto onServer = [&](auto&& call) {
+		DWORD       serverThread = 0;
+		std::thread server([&] {
+			serverThread = GetCurrentThreadId();
+			for (auto* s : hub.sinks) call(*s);
+		});
+		server.join();
+		CHECK(serverThread != uiThread);
+	};
+	const auto expect = [&](std::initializer_list<Want> wants, uint64_t generation) {
+		CHECK_EQ(listener.seen.size(), wants.size());
+		size_t i = 0;
+		for (const Want& want : wants) {
+			if (i >= listener.seen.size()) {
+				break;
+			}
+			const Seen& got = listener.seen[i++];
+			CHECK(got.kind == want.kind);
+			CHECK_EQ(got.player, want.player);
+			CHECK_EQ(got.previous, want.previous);
+			CHECK_EQ(got.current, want.current);
+			CHECK_EQ(got.difficulty, want.difficulty);
+			CHECK_EQ(got.quest, want.quest);
+			CHECK_EQ(got.generation, generation);
+			CHECK_EQ(got.thread, uiThread);
+		}
+		listener.seen.clear();
+	};
+	const auto inTown = [](uintptr_t game) {
+		GameplaySnapshot s {};
+		s.game           = game;
+		s.hasPlayer      = true;
+		s.playerId       = 5;
+		s.act            = 0;
+		s.level          = 1;
+		s.characterLevel = 10;
+		s.mode           = 1;
+		s.hasQuests      = {true, true, true};
+		return s;
+	};
+	constexpr uintptr_t GameA = 0x1000;
+
+	// Out of game: an empty client and a faulted read raise nothing.
+	uiFrame();
+	CHECK_EQ(mock.readThread, uiThread);
+	mock.next = GameplaySnapshot {.valid = false};
+	uiFrame();
+	expect({}, 0);
+	CHECK(!services->lifecycle.InActiveGame());
+
+	// The server thread creates the game; the client game appears before its player.
+	onServer([](openloader::internal::LifecycleSink& s) { s.onGameCreate(11); });
+	CHECK(services->lifecycle.InActiveGame());
+	expect({}, 0);
+	const uint64_t first = services->lifecycle.SessionGeneration();
+	mock.next      = GameplaySnapshot {};
+	mock.next.game = GameA;
+	uiFrame();
+	expect({{Kind::GameJoined}}, first);
+
+	mock.next = inTown(GameA);
+	uiFrame();
+	expect({{Kind::LocalPlayerReady, 5}, {Kind::ActChanged, 5, -1, 0}, {Kind::LevelChanged, 5, -1, 1}}, first);
+	uiFrame();
+	expect({}, first);
+
+	mock.next.level = 2;
+	uiFrame();
+	expect({{Kind::LevelChanged, 5, 1, 2}}, first);
+	mock.next.act   = 1;
+	mock.next.level = 40;
+	uiFrame();
+	expect({{Kind::ActChanged, 5, 0, 1}, {Kind::LevelChanged, 5, 2, 40}}, first);
+	mock.next.characterLevel = 11;
+	uiFrame();
+	expect({{Kind::PlayerLevelChanged, 5, 10, 11}}, first);
+	mock.next.quests[1][3] |= openloader::runtime::QuestPrimaryGoalDone;
+	uiFrame();
+	expect({{Kind::QuestCompleted, 5, 0, 0, 1, 3}}, first);
+	mock.next.mode = 0;
+	uiFrame();
+	expect({}, first);
+	mock.next.mode = 1;
+	uiFrame();
+	expect({{Kind::PlayerResurrected, 5}}, first);
+	GameplaySnapshot held = mock.next;
+	mock.next             = GameplaySnapshot {.valid = false};
+	uiFrame();
+	expect({}, first);
+	mock.next = held;
+
+	// Save & Exit: the server ends the game while the client still names it.
+	onServer([](openloader::internal::LifecycleSink& s) { s.onGameDestroy(11); });
+	CHECK(services->lifecycle.InActiveGame());
+	uiFrame();
+	expect({{Kind::GameLeft, 5}}, first);
+	CHECK(!services->lifecycle.InActiveGame());
+	uiFrame();
+	mock.next = GameplaySnapshot {};
+	uiFrame();
+	expect({}, 0);
+
+	// Re-enter on the same game pointer: a new generation, and completions already held are the baseline.
+	onServer([](openloader::internal::LifecycleSink& s) { s.onGameCreate(12); });
+	const uint64_t second = services->lifecycle.SessionGeneration();
+	CHECK(second != first);
+	mock.next = held;
+	mock.next.act   = 0;
+	mock.next.level = 1;
+	uiFrame();
+	expect({{Kind::GameJoined}, {Kind::LocalPlayerReady, 5}, {Kind::ActChanged, 5, -1, 0}, {Kind::LevelChanged, 5, -1, 1}},
+	       second);
+	// A late destroy for the older session neither ends nor leaves the newer one.
+	onServer([](openloader::internal::LifecycleSink& s) { s.onGameDestroy(11); });
+	CHECK(services->lifecycle.InActiveGame());
+	uiFrame();
+	expect({}, second);
+	CHECK_EQ(services->lifecycle.SessionGeneration(), second);
+	onServer([](openloader::internal::LifecycleSink& s) { s.onGameDestroy(12); });
+	mock.next = GameplaySnapshot {};
+	uiFrame();
+	expect({{Kind::GameLeft, 5}}, second);
+
+	// Nothing is raised once the host shuts down.
+	hub.down = true;
+	for (auto* s : hub.sinks) s->onShutdown();
+	onServer([](openloader::internal::LifecycleSink& s) { s.onGameCreate(13); });
+	mock.next = inTown(GameA);
+	uiFrame();
+	expect({}, 0);
+	CHECK(!services->lifecycle.InActiveGame());
+
+	services->SetGameplayHooks(nullptr);
+	queues.cancelOwner(key->generation);
+	CHECK(session.CoreRef().Owners().Drain(*key));
+	CHECK(session.CoreRef().Owners().Finalize(*key));
 	session.Unlink();
 }
 
@@ -2501,6 +2977,14 @@ int main(int argc, char** argv) {
 		{"open_api_unload_fault", OpenApiUnloadFault},
 		{"open_api_capabilities", OpenApiCapabilities},
 		{"host_session_open_lifecycle", HostSessionOpenLifecycle},
+		{"host_session_render_aspect", HostSessionRenderAspect},
+		{"host_session_render_stock", HostSessionRenderStock},
+		{"host_session_render_no_backend", HostSessionRenderNoBackend},
+		{"host_session_context_scopes", HostSessionContextScopes},
+		{"host_session_context_scopes_v1", HostSessionContextScopesV1},
+		{"host_session_context_directory", HostSessionContextDirectory},
+		{"host_session_context_directory_v1", HostSessionContextDirectoryV1},
+		{"host_session_gameplay_poll", HostSessionGameplayPoll},
 		{"scoped_requires_default_order", ScopedRequiresDefaultOrder},
 		{"scoped_open_api_requires", ScopedOpenApiRequires},
 		{"scoped_requires_explicit_load_order", ScopedRequiresExplicitLoadOrder},

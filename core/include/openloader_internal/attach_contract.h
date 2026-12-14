@@ -94,6 +94,9 @@ struct AttachCheck {
     if (services->reserved != 0) {
         return {OL_ERR_INVALID_ARG, "ol_host_services.reserved must be 0"};
     }
+    if (OL_STRUCT_HAS_FIELD(info, ol_host_attach_info, reserved0) && info->reserved0 != 0) {
+        return {OL_ERR_INVALID_ARG, "ol_host_attach_info.reserved0 must be 0"};
+    }
     if (info->moduleBase == nullptr || info->moduleSize == 0) {
         return {OL_ERR_INVALID_ARG, "moduleBase/moduleSize missing"};
     }
@@ -129,6 +132,7 @@ struct AttachCheck {
     OL_SNAPSHOT_FIELD(postToGameThread)
     OL_SNAPSHOT_FIELD(vfsRead)
     OL_SNAPSHOT_FIELD(resolveGameSymbol)
+    OL_SNAPSHOT_FIELD(renderAudio)
 #undef OL_SNAPSHOT_FIELD
     copy.structSize = end;
     return copy;
@@ -197,6 +201,7 @@ inline void writeCallbacks(ol_core_callbacks& out, const ol_core_callbacks& core
     OL_WRITE_FIELD(tcpenvIsAdmitted, core.tcpenvIsAdmitted)
     OL_WRITE_FIELD(tcpenvForgetClient, core.tcpenvForgetClient)
     OL_WRITE_FIELD(tcpenvReset, core.tcpenvReset)
+    OL_WRITE_FIELD(isCustomTownLevel, core.isCustomTownLevel)
 #undef OL_WRITE_FIELD
     out.structSize = end;
 }
@@ -264,6 +269,7 @@ inline void clearCallbacks(ol_core_callbacks* out) noexcept {
     OL_CLEAR_FIELD(tcpenvIsAdmitted)
     OL_CLEAR_FIELD(tcpenvForgetClient)
     OL_CLEAR_FIELD(tcpenvReset)
+    OL_CLEAR_FIELD(isCustomTownLevel)
 #undef OL_CLEAR_FIELD
 }
 

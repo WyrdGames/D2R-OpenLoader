@@ -3,6 +3,7 @@
 #define OL_MAPPER_PE_FIXTURE_H
 
 #include "ol_mapper/pe_defs.h"
+#include "ol_mapper/mapper.h"
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -28,6 +29,7 @@ struct Pe64Builder {
     uint16_t optMagic        = ol::mapper::kPe64Magic;
     uint16_t numRvaAndSizes  = 16;
     bool     autoEntryPoint  = true;
+    bool     dynamicBase     = false;
     std::vector<SectionSpec> sections;
     std::vector<std::pair<int, ol::mapper::DataDirectory>> dataDirs;
 
@@ -50,6 +52,30 @@ Pe64Builder pe64WithDelayImport(const std::string& dllName, const std::string& f
 Pe64Builder pe64MultiSection();
 Pe64Builder pe64LargeImage(uint32_t sizeOfImage);
 Pe64Builder pe64NoImports();
+
+#ifdef _WIN32
+
+// Image bytes written to a temporary file, which the destructor deletes.
+struct TempImage {
+    std::string path;
+
+    TempImage() = default;
+    explicit TempImage(const std::vector<uint8_t>& bytes);
+    TempImage(TempImage&& other) noexcept;
+    TempImage& operator=(TempImage&& other) noexcept;
+    ~TempImage();
+};
+
+struct MappedFixture {
+    TempImage file;
+    ol::mapper::MapResult mr;
+};
+
+MappedFixture mapFixture(const std::vector<uint8_t>& bytes,
+                         const ol::mapper::ParsedImage& img,
+                         const ol::mapper::HandoffProfile* profile);
+
+#endif // _WIN32
 
 } // namespace mt
 
