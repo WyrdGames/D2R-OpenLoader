@@ -7,6 +7,7 @@
 #include <openloader/core/log.h>
 #include <openloader/gamedata/gamedata.h>
 
+#include "game_rule_game.h"
 #include "item_game.h"
 #include "units_inventory_game.h"
 
@@ -26,7 +27,7 @@ constexpr uint32_t HostDispatchedContainers = ContainerBit(ItemContainer::Invent
                                               ContainerBit(ItemContainer::PersonalStash) | ContainerBit(ItemContainer::SharedStash) |
                                               ContainerBit(ItemContainer::Belt) | ContainerBit(ItemContainer::CustomPage);
 
-// ItemInteraction (17), Inventory (5), and Item (15).
+// ItemInteraction (17), Inventory (5), Item (15), and GameRule (11).
 class ItemFamily final : public ServiceFamily, private internal::GameEventSink {
 public:
 	explicit ItemFamily(const ServiceFamilyContext& context) : context_(context), interaction_(HostDispatchedContainers) {}
@@ -86,6 +87,16 @@ public:
 			}
 		} else {
 			NotEnabled("Item (service 15)", itemMissing);
+		}
+		std::string gameRuleMissing;
+		gameRules_ = CreateGameRuleGame(*context_.symbols, gameRuleMissing);
+		if (gameRules_ != nullptr) {
+			context_.gamedata.gameRules = gameRules_.get();
+			if (context_.tables.Enable(services->GameRules())) {
+				enabled_.push_back(D2RL::ServiceId::GameRule);
+			}
+		} else {
+			NotEnabled("Game rules (service 11)", gameRuleMissing);
 		}
 		return !enabled_.empty();
 	}
@@ -355,6 +366,9 @@ private:
 		if (context_.gamedata.inventory == inventory_.get()) {
 			context_.gamedata.inventory = nullptr;
 		}
+		if (context_.gamedata.gameRules == gameRules_.get()) {
+			context_.gamedata.gameRules = nullptr;
+		}
 	}
 
 	ServiceFamilyContext                     context_; // the context's members outlive the family
@@ -362,6 +376,7 @@ private:
 	std::unique_ptr<gamedata::GameUnits>     units_;
 	std::unique_ptr<gamedata::InventoryGame> inventory_;
 	std::unique_ptr<gamedata::ItemGame>      items_;
+	std::unique_ptr<gamedata::GameRuleGame>  gameRules_;
 	std::vector<D2RL::ServiceId>             enabled_;
 	bool                                     subscribed_ = false;
 };
