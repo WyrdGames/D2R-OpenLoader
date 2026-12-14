@@ -1822,6 +1822,7 @@ void OpenApiCapabilities() {
 #endif
 }
 
+// Seam fakes for driving a HostSession's lifecycle sink by hand.
 struct MiniRegistry final : openloader::internal::Registry {
 	std::map<openloader::internal::ComponentId, std::pair<uint32_t, void*>> entries;
 	bool publish(openloader::internal::ComponentId id, uint32_t version, void* iface) noexcept override {
@@ -1868,7 +1869,8 @@ struct MiniQueues final : openloader::internal::ThreadQueues {
 
 	~MiniQueues() override { shutdown(); }
 	bool isGameThread() const noexcept override { return true; }
-	bool isUiThread() const noexcept override { return true; }
+	DWORD uiThread = 0; // 0: every thread counts as the UI thread
+	bool isUiThread() const noexcept override { return uiThread == 0 || GetCurrentThreadId() == uiThread; }
 	openloader::internal::QueueStatus postToGame(const openloader::internal::Task& task) noexcept override {
 		if (task.fn == nullptr) return openloader::internal::QueueStatus::InvalidArgument;
 		game.push_back(task);
@@ -2052,6 +2054,8 @@ void HostSessionOpenLifecycle() {
 		bool                                  openCreateInGame             = false;
 		bool                                  sdkLeaveInGame               = false;
 		bool                                  openDestroyInGame            = false;
+		uint64_t                              joinGeneration               = 0;
+		uint64_t                              leaveGeneration              = 0;
 		uint32_t                              shutdownPhase                = 0;
 		bool                                  shutdownWorkersClosed        = true;
 		bool                                  shutdownDataTablesDispatched = false;
@@ -2075,11 +2079,13 @@ void HostSessionOpenLifecycle() {
 			const bool inGame = probe->services != nullptr && probe->services->lifecycle.InActiveGame();
 			if (ev->kind == D2RL::Lifecycle::GameplayEventKind::GameJoined) {
 				probe->order.push_back("sdk:join");
-				probe->sdkJoinInGame = inGame;
-				probe->sdkJoinQueue  = probe->services->thread.Queue(probe->sdkContext, &OnGameTask, probe, true);
+				probe->sdkJoinInGame  = inGame;
+				probe->joinGeneration = ev->sessionGeneration;
+				probe->sdkJoinQueue   = probe->services->thread.Queue(probe->sdkContext, &OnGameTask, probe, true);
 			} else if (ev->kind == D2RL::Lifecycle::GameplayEventKind::GameLeft) {
 				probe->order.push_back("sdk:leave");
-				probe->sdkLeaveInGame = inGame;
+				probe->sdkLeaveInGame  = inGame;
+				probe->leaveGeneration = ev->sessionGeneration;
 				probe->sdkLeaveQueue  = probe->services->thread.Queue(probe->sdkContext, &OnGameTask, probe, true);
 			}
 		}
@@ -2166,26 +2172,48 @@ void HostSessionOpenLifecycle() {
 	CHECK(HasRecord("openframe:open.frame.ok:43"));
 
 	CHECK(!runtimeServices->lifecycle.InActiveGame());
+	for (auto* s : hub.sinks) s->onUiFrame(1);
+	CHECK(probe.order.empty());
+
+	// The game thread opens the session; GameJoined waits for the next UI frame.
 	for (auto* s : hub.sinks) s->onGameCreate(7);
 	CHECK_EQ(probe.createdSession, uint32_t {7});
-	CHECK(probe.sdkJoinInGame);
 	CHECK(probe.openCreateInGame);
 	CHECK(runtimeServices->lifecycle.InActiveGame());
-	CHECK(probe.sdkJoinQueue == D2RL::Threads::Result::Success);
 	CHECK(probe.openCreateQueue == D2RL::Threads::Result::Success);
-	CHECK((probe.order == std::vector<std::string> {"sdk:join", "open:create"}));
+	CHECK((probe.order == std::vector<std::string> {"open:create"}));
+
+	const uint64_t generation = runtimeServices->lifecycle.SessionGeneration();
+	for (auto* s : hub.sinks) s->onUiFrame(2);
+	CHECK(probe.sdkJoinInGame);
+	CHECK(probe.sdkJoinQueue == D2RL::Threads::Result::Success);
+	CHECK_EQ(probe.joinGeneration, generation);
+	CHECK((probe.order == std::vector<std::string> {"open:create", "sdk:join"}));
+	for (auto* s : hub.sinks) s->onUiFrame(3);
+	CHECK((probe.order == std::vector<std::string> {"open:create", "sdk:join"}));
 
 	for (auto* s : hub.sinks) s->onGameDestroy(7);
 	CHECK_EQ(probe.destroyedSession, uint32_t {7});
-	CHECK(probe.sdkLeaveInGame);
 	CHECK(probe.openDestroyInGame);
-	CHECK(!runtimeServices->lifecycle.InActiveGame());
-	CHECK(probe.sdkLeaveQueue == D2RL::Threads::Result::Success);
 	CHECK(probe.openDestroyQueue == D2RL::Threads::Result::Success);
-	CHECK((probe.order == std::vector<std::string> {"sdk:join", "open:create", "sdk:leave", "open:destroy"}));
-	// Game tasks queued in session create/destroy carry session 7 and drop once EndSession(7) clears it.
-	CHECK_EQ(queues.drain(openloader::internal::ThreadRole::Game), size_t {4});
+	CHECK((probe.order == std::vector<std::string> {"open:create", "sdk:join", "open:destroy"}));
+	// The poll's game stays open until its GameLeft has run.
+	CHECK(runtimeServices->lifecycle.InActiveGame());
+	// Game tasks queued from create, join and destroy carry session 7 and drop once EndSession(7) clears it.
+	CHECK_EQ(queues.drain(openloader::internal::ThreadRole::Game), size_t {3});
 	CHECK_EQ(probe.gameTasksRan, 0);
+
+	for (auto* s : hub.sinks) s->onUiFrame(4);
+	CHECK(probe.sdkLeaveInGame);
+	CHECK_EQ(probe.leaveGeneration, generation);
+	CHECK(!runtimeServices->lifecycle.InActiveGame());
+	CHECK((probe.order == std::vector<std::string> {"open:create", "sdk:join", "open:destroy", "sdk:leave"}));
+	// GameLeft runs after EndSession(7), so its game task carries no session and still runs.
+	CHECK(probe.sdkLeaveQueue == D2RL::Threads::Result::Success);
+	CHECK_EQ(queues.drain(openloader::internal::ThreadRole::Game), size_t {1});
+	CHECK_EQ(probe.gameTasksRan, 1);
+	for (auto* s : hub.sinks) s->onUiFrame(5);
+	CHECK_EQ(probe.order.size(), size_t {4});
 
 	hub.down = true;
 	for (auto* s : hub.sinks) s->onShutdown();
@@ -2205,6 +2233,225 @@ void HostSessionOpenLifecycle() {
 	queues.cancelOwner(sdkKey->generation);
 	CHECK(session.CoreRef().Owners().Drain(*sdkKey));
 	CHECK(session.CoreRef().Owners().Finalize(*sdkKey));
+	session.Unlink();
+}
+
+// The UI frame polls GameplayHooks; every gameplay event reaches its listener on the UI thread, in order.
+void HostSessionGameplayPoll() {
+	using Kind = D2RL::Lifecycle::GameplayEventKind;
+	using openloader::runtime::GameplaySnapshot;
+
+	struct MockGameplay final : openloader::runtime::GameplayHooks {
+		GameplaySnapshot next {};
+		DWORD            readThread = 0;
+		GameplaySnapshot ReadGameplay() noexcept override {
+			readThread = GetCurrentThreadId();
+			return next;
+		}
+	};
+	struct Seen {
+		Kind     kind;
+		uint32_t player;
+		int32_t  previous;
+		int32_t  current;
+		uint32_t difficulty;
+		uint32_t quest;
+		uint64_t generation;
+		DWORD    thread;
+	};
+	struct Want {
+		Kind     kind;
+		uint32_t player   = D2RL::Lifecycle::InvalidUnitId;
+		int32_t  previous = 0;
+		int32_t  current  = 0;
+		uint32_t difficulty = 0;
+		uint32_t quest      = 0;
+	};
+	struct Listener {
+		std::vector<Seen> seen;
+		static void __cdecl OnGameplay(const D2RL::PluginContext*, const D2RL::Lifecycle::GameplayEvent* ev, void* ud) noexcept {
+			static_cast<Listener*>(ud)->seen.push_back({ev->kind, ev->playerId, ev->previousValue, ev->currentValue,
+			                                            ev->difficulty, ev->questRecordId, ev->sessionGeneration,
+			                                            GetCurrentThreadId()});
+		}
+	};
+
+	Game game("host_session_gameplay_poll");
+	MiniRegistry registry;
+	MiniHost     hostServices;
+	MiniHub      hub;
+	MiniQueues   queues;
+	const DWORD  uiThread = GetCurrentThreadId();
+	queues.uiThread       = uiThread;
+	registry.publish(openloader::internal::ComponentId::LifecycleHub, 1, &hub);
+	registry.publish(openloader::internal::ComponentId::ThreadQueues, 1, &queues);
+	HostSession session(registry, hostServices.snap, hostServices);
+	CHECK(session.Link());
+	openloader::runtime::RuntimeServices* services = openloader::runtime::ActiveRuntimeServices();
+	CHECK(services != nullptr);
+	// Without game symbols no family reads the client, so the host session drives the poll.
+	CHECK(!services->HasGameplayHooks());
+
+	D2RL::PluginContext context {};
+	context.contextSize = D2RL::PluginContextSize;
+	context.abiVersion  = 4;
+	context.pluginId    = "host.gameplay.probe";
+	const auto key = session.CoreRef().Owners().Register(&context);
+	CHECK(key.has_value());
+	Listener listener;
+	const auto* table = static_cast<const D2RL::LifecycleService*>(services->lifecycle.Table());
+	for (uint32_t kind = 1; kind <= 8; ++kind) {
+		const D2RL::Lifecycle::GameplayEventListener entry {D2RL::Lifecycle::GameplayEventListenerSize, 0,
+		                                                    static_cast<Kind>(kind), 0, &Listener::OnGameplay, &listener};
+		D2RL::Lifecycle::ListenerHandle handle = 0;
+		CHECK(table->registerGameplayEventListener(&context, &entry, &handle) == D2RL::Lifecycle::Result::Success);
+	}
+	CHECK(session.CoreRef().Owners().Publish(*key));
+
+	MockGameplay mock;
+	services->SetGameplayHooks(&mock);
+	CHECK(services->HasGameplayHooks());
+
+	uint64_t frame = 0;
+	const auto uiFrame = [&] {
+		for (auto* s : hub.sinks) s->onUiFrame(++frame);
+	};
+	const auto onServer = [&](auto&& call) {
+		DWORD       serverThread = 0;
+		std::thread server([&] {
+			serverThread = GetCurrentThreadId();
+			for (auto* s : hub.sinks) call(*s);
+		});
+		server.join();
+		CHECK(serverThread != uiThread);
+	};
+	const auto expect = [&](std::initializer_list<Want> wants, uint64_t generation) {
+		CHECK_EQ(listener.seen.size(), wants.size());
+		size_t i = 0;
+		for (const Want& want : wants) {
+			if (i >= listener.seen.size()) {
+				break;
+			}
+			const Seen& got = listener.seen[i++];
+			CHECK(got.kind == want.kind);
+			CHECK_EQ(got.player, want.player);
+			CHECK_EQ(got.previous, want.previous);
+			CHECK_EQ(got.current, want.current);
+			CHECK_EQ(got.difficulty, want.difficulty);
+			CHECK_EQ(got.quest, want.quest);
+			CHECK_EQ(got.generation, generation);
+			CHECK_EQ(got.thread, uiThread);
+		}
+		listener.seen.clear();
+	};
+	const auto inTown = [](uintptr_t game) {
+		GameplaySnapshot s {};
+		s.game           = game;
+		s.hasPlayer      = true;
+		s.playerId       = 5;
+		s.act            = 0;
+		s.level          = 1;
+		s.characterLevel = 10;
+		s.mode           = 1;
+		s.hasQuests      = {true, true, true};
+		return s;
+	};
+	constexpr uintptr_t GameA = 0x1000;
+
+	// Out of game: an empty client and a faulted read raise nothing.
+	uiFrame();
+	CHECK_EQ(mock.readThread, uiThread);
+	mock.next = GameplaySnapshot {.valid = false};
+	uiFrame();
+	expect({}, 0);
+	CHECK(!services->lifecycle.InActiveGame());
+
+	// The server thread creates the game; the client game appears before its player.
+	onServer([](openloader::internal::LifecycleSink& s) { s.onGameCreate(11); });
+	CHECK(services->lifecycle.InActiveGame());
+	expect({}, 0);
+	const uint64_t first = services->lifecycle.SessionGeneration();
+	mock.next      = GameplaySnapshot {};
+	mock.next.game = GameA;
+	uiFrame();
+	expect({{Kind::GameJoined}}, first);
+
+	mock.next = inTown(GameA);
+	uiFrame();
+	expect({{Kind::LocalPlayerReady, 5}, {Kind::ActChanged, 5, -1, 0}, {Kind::LevelChanged, 5, -1, 1}}, first);
+	uiFrame();
+	expect({}, first);
+
+	mock.next.level = 2;
+	uiFrame();
+	expect({{Kind::LevelChanged, 5, 1, 2}}, first);
+	mock.next.act   = 1;
+	mock.next.level = 40;
+	uiFrame();
+	expect({{Kind::ActChanged, 5, 0, 1}, {Kind::LevelChanged, 5, 2, 40}}, first);
+	mock.next.characterLevel = 11;
+	uiFrame();
+	expect({{Kind::PlayerLevelChanged, 5, 10, 11}}, first);
+	mock.next.quests[1][3] |= openloader::runtime::QuestPrimaryGoalDone;
+	uiFrame();
+	expect({{Kind::QuestCompleted, 5, 0, 0, 1, 3}}, first);
+	mock.next.mode = 0;
+	uiFrame();
+	expect({}, first);
+	mock.next.mode = 1;
+	uiFrame();
+	expect({{Kind::PlayerResurrected, 5}}, first);
+	GameplaySnapshot held = mock.next;
+	mock.next             = GameplaySnapshot {.valid = false};
+	uiFrame();
+	expect({}, first);
+	mock.next = held;
+
+	// Save & Exit: the server ends the game while the client still names it.
+	onServer([](openloader::internal::LifecycleSink& s) { s.onGameDestroy(11); });
+	CHECK(services->lifecycle.InActiveGame());
+	uiFrame();
+	expect({{Kind::GameLeft, 5}}, first);
+	CHECK(!services->lifecycle.InActiveGame());
+	uiFrame();
+	mock.next = GameplaySnapshot {};
+	uiFrame();
+	expect({}, 0);
+
+	// Re-enter on the same game pointer: a new generation, and completions already held are the baseline.
+	onServer([](openloader::internal::LifecycleSink& s) { s.onGameCreate(12); });
+	const uint64_t second = services->lifecycle.SessionGeneration();
+	CHECK(second != first);
+	mock.next = held;
+	mock.next.act   = 0;
+	mock.next.level = 1;
+	uiFrame();
+	expect({{Kind::GameJoined}, {Kind::LocalPlayerReady, 5}, {Kind::ActChanged, 5, -1, 0}, {Kind::LevelChanged, 5, -1, 1}},
+	       second);
+	// A late destroy for the older session neither ends nor leaves the newer one.
+	onServer([](openloader::internal::LifecycleSink& s) { s.onGameDestroy(11); });
+	CHECK(services->lifecycle.InActiveGame());
+	uiFrame();
+	expect({}, second);
+	CHECK_EQ(services->lifecycle.SessionGeneration(), second);
+	onServer([](openloader::internal::LifecycleSink& s) { s.onGameDestroy(12); });
+	mock.next = GameplaySnapshot {};
+	uiFrame();
+	expect({{Kind::GameLeft, 5}}, second);
+
+	// Nothing is raised once the host shuts down.
+	hub.down = true;
+	for (auto* s : hub.sinks) s->onShutdown();
+	onServer([](openloader::internal::LifecycleSink& s) { s.onGameCreate(13); });
+	mock.next = inTown(GameA);
+	uiFrame();
+	expect({}, 0);
+	CHECK(!services->lifecycle.InActiveGame());
+
+	services->SetGameplayHooks(nullptr);
+	queues.cancelOwner(key->generation);
+	CHECK(session.CoreRef().Owners().Drain(*key));
+	CHECK(session.CoreRef().Owners().Finalize(*key));
 	session.Unlink();
 }
 
@@ -2598,6 +2845,7 @@ int main(int argc, char** argv) {
 		{"host_session_context_scopes_v1", HostSessionContextScopesV1},
 		{"host_session_context_directory", HostSessionContextDirectory},
 		{"host_session_context_directory_v1", HostSessionContextDirectoryV1},
+		{"host_session_gameplay_poll", HostSessionGameplayPoll},
 		{"scoped_requires_default_order", ScopedRequiresDefaultOrder},
 		{"scoped_open_api_requires", ScopedOpenApiRequires},
 		{"scoped_requires_explicit_load_order", ScopedRequiresExplicitLoadOrder},

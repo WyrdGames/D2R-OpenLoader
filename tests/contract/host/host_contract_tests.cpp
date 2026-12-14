@@ -649,16 +649,31 @@ void Svc1Lifecycle() {
 	s.Put(HOST_FIXTURE_DLL_good, L"good.dll");
 	s.Attach();
 	CHECK(HasRecord("listen:fx.good:0"));
+	uint64_t   frame   = 0;
+	const auto uiFrame = [&] { s.hub.uiFrame(++frame); };
+	const auto generationOf = [](const std::string& record) { return std::stoull(record.substr(record.rfind(':') + 1)); };
+	// Kind 1 = GameJoined, 2 = GameLeft: both wait for the UI frame after the host's create or destroy.
 	s.hub.gameCreate(7);
+	CHECK(RecordsWith("event:fx.good:").empty());
+	uiFrame();
+	CHECK((RecordsWith("event:fx.good:") == std::vector<std::string> {"event:fx.good:1:2"}));
 	s.hub.gameDestroy(7);
-	// Kind 1 = GameJoined, 2 = GameLeft; a new session generation per game.
-	CHECK_EQ(RecordsWith("event:fx.good:").size(), size_t {2});
-	CHECK(HasRecord("event:fx.good:1:2") && HasRecord("event:fx.good:2:2"));
+	CHECK_EQ(RecordsWith("event:fx.good:").size(), size_t {1});
+	uiFrame();
+	uiFrame();
+	CHECK((RecordsWith("event:fx.good:") == std::vector<std::string> {"event:fx.good:1:2", "event:fx.good:2:2"}));
+	// A new session generation per game.
 	s.hub.gameCreate(8);
-	CHECK(HasRecord("event:fx.good:1:3"));
+	uiFrame();
+	const auto events = RecordsWith("event:fx.good:");
+	CHECK_EQ(events.size(), size_t {3});
+	CHECK(events.size() == 3 && events[2].rfind("event:fx.good:1:", 0) == 0 && generationOf(events[2]) > 2);
 	s.hub.shutdown();
+	uiFrame();
 	s.hub.gameCreate(9);
+	uiFrame();
 	s.hub.gameDestroy(9);
+	uiFrame();
 	CHECK_EQ(RecordsWith("event:fx.good:").size(), size_t {3}); // nothing after onShutdown
 }
 

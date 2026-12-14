@@ -340,7 +340,8 @@ bool HostSession::Link() {
 		ServiceFamilyContext context {*core_, tables_, gamedata_, host_.hasGameSymbols() ? &symbols_ : nullptr, &events_, log_,
 		                              host_, *queues_, *hub_, &settings_};
 		for (auto create : {&CreateDataFamily, &CreateItemFamily, &CreateSettingsUiFamily, &CreateMultiplayerUiFamily,
-		                    &CreateUiFamily, &CreateOverlayFamily, &CreateNetworkFamily, &CreateLocalizationFamily}) {
+		                    &CreateUiFamily, &CreateOverlayFamily, &CreateNetworkFamily, &CreateLocalizationFamily,
+		                    &CreateGameplayFamily}) {
 			if (std::unique_ptr<ServiceFamily> family = create(context)) {
 				AddFamily(std::move(family));
 			}
@@ -404,6 +405,16 @@ void HostSession::OpenLifecycleSink::onFrame(uint64_t frameIndex) noexcept {
 }
 
 void HostSession::OpenLifecycleSink::onUiFrame(uint64_t frameIndex) noexcept {
+	// GameJoined, GameLeft and the other gameplay events dispatch here, on the UI thread only.
+	if (runtime::RuntimeServices* services = SessionRuntimeServices(session_.core_.get())) {
+		runtime::GameplaySnapshot snapshot {};
+		if (services->HasGameplayHooks()) {
+			snapshot = services->ReadGameplay();
+		} else {
+			snapshot.game = static_cast<uintptr_t>(session_.activeHostSession_.load(std::memory_order_acquire));
+		}
+		services->lifecycle.PollGameplay(snapshot);
+	}
 	try {
 		if (session_.core_ != nullptr) {
 			session_.core_->RunOpenOverlayFrame(frameIndex);
@@ -413,10 +424,10 @@ void HostSession::OpenLifecycleSink::onUiFrame(uint64_t frameIndex) noexcept {
 }
 
 void HostSession::OpenLifecycleSink::onGameCreate(uint32_t sessionId) noexcept {
+	session_.activeHostSession_.store(sessionId, std::memory_order_release);
 	if (runtime::RuntimeServices* services = SessionRuntimeServices(session_.core_.get())) {
 		services->lifecycle.BeginGameSession();
 		services->thread.BeginSession(sessionId);
-		services->lifecycle.DispatchGameJoined();
 	}
 	try {
 		if (session_.core_ != nullptr) {
@@ -427,8 +438,11 @@ void HostSession::OpenLifecycleSink::onGameCreate(uint32_t sessionId) noexcept {
 }
 
 void HostSession::OpenLifecycleSink::onGameDestroy(uint32_t sessionId) noexcept {
-	if (runtime::RuntimeServices* services = SessionRuntimeServices(session_.core_.get())) {
-		services->lifecycle.DispatchGameLeft();
+	uint32_t   expected = sessionId;
+	const bool matched  = session_.activeHostSession_.compare_exchange_strong(expected, 0, std::memory_order_acq_rel);
+	// A stale destroy arriving after a newer create must neither clear nor end that newer session.
+	if (!matched && expected != 0) {
+		return;
 	}
 	try {
 		if (session_.core_ != nullptr) {
@@ -443,6 +457,7 @@ void HostSession::OpenLifecycleSink::onGameDestroy(uint32_t sessionId) noexcept 
 }
 
 void HostSession::OpenLifecycleSink::onShutdown() noexcept {
+	session_.activeHostSession_.store(0, std::memory_order_release);
 	try {
 		if (session_.core_ != nullptr) {
 			session_.core_->OpenApi().SetPhase(OL_PHASE_SHUTDOWN);
@@ -533,6 +548,7 @@ void HostSession::unloadAll() noexcept {
 		// RefreshStringsAfterRemoval must not call back into game file readers.
 		if (runtime::RuntimeServices* services = runtime::ActiveRuntimeServices()) {
 			services->SetGameHooks(nullptr);
+			services->SetGameplayHooks(nullptr);
 		}
 		if (core_ != nullptr) {
 			// Run every plugin's unload export (joining managed threads such as

@@ -1,5 +1,11 @@
 #include <openloader/runtime/detail/common.h>
 
+#ifdef _WIN32
+#define NOMINMAX
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#endif
+
 #include <algorithm>
 
 namespace openloader::runtime {
@@ -23,8 +29,9 @@ struct LifecycleServiceProvider::Registration {
 
 namespace {
 
-// The registration whose callback this thread is running .
-thread_local const LifecycleServiceProvider::Registration* t_current = nullptr;
+// The registration whose callback this thread is running, and dispatch nesting depth (covering fault reporting).
+thread_local const LifecycleServiceProvider::Registration* t_current       = nullptr;
+thread_local uint32_t                                      t_dispatchDepth = 0;
 
 LifecycleServiceProvider* Provider() noexcept {
 	RuntimeServices* services = Services();
@@ -114,6 +121,46 @@ const D2RL::LifecycleService g_table {
 	.registerMonsterDeathListener       = RegisterMonsterDeath,
 	.unregisterMonsterDeathListener     = UnregisterListener<LifecycleServiceProvider::Kind::MonsterDeath>,
 };
+
+const char* GameplayEventName(L::GameplayEventKind kind) noexcept {
+	switch (kind) {
+	case L::GameplayEventKind::GameJoined: return "GameJoined";
+	case L::GameplayEventKind::GameLeft: return "GameLeft";
+	case L::GameplayEventKind::LocalPlayerReady: return "LocalPlayerReady";
+	case L::GameplayEventKind::ActChanged: return "ActChanged";
+	case L::GameplayEventKind::LevelChanged: return "LevelChanged";
+	case L::GameplayEventKind::PlayerResurrected: return "PlayerResurrected";
+	case L::GameplayEventKind::PlayerLevelChanged: return "PlayerLevelChanged";
+	case L::GameplayEventKind::QuestCompleted: return "QuestCompleted";
+	default: return "Unknown";
+	}
+}
+
+unsigned long CurrentThreadId() noexcept {
+#ifdef _WIN32
+	return GetCurrentThreadId();
+#else
+	return 0;
+#endif
+}
+
+void LogGameplayEvent(const L::GameplayEvent& event) noexcept {
+	try {
+		std::string line = Format("OL-LIFECYCLE event=%s tid=%lu gen=%llu player=%u prev=%d curr=%d",
+		                          GameplayEventName(event.kind), CurrentThreadId(),
+		                          static_cast<unsigned long long>(event.sessionGeneration), event.playerId,
+		                          event.previousValue, event.currentValue);
+		if (event.kind == L::GameplayEventKind::QuestCompleted) {
+			line += Format(" diff=%u quest=%u", event.difficulty, event.questRecordId);
+		}
+		Log(core::LogLevel::Info, line);
+	} catch (...) {
+	}
+}
+
+bool IsDeadMode(uint32_t mode) noexcept {
+	return mode == 0 || mode == 0x11;
+}
 
 const char* KindWhat(LifecycleServiceProvider::Kind kind) noexcept {
 	switch (kind) {
@@ -227,7 +274,7 @@ size_t LifecycleServiceProvider::RegistrationCount(const core::OwnerKey& owner) 
 
 template <typename Invoke>
 void LifecycleServiceProvider::Dispatch(Kind kind, uint32_t gameplayKind, const char* what, Invoke&& invoke) noexcept {
-	if (shutdown_.load()) {
+	if (stopping_.load(std::memory_order_acquire) || shutdown_.load(std::memory_order_acquire)) {
 		return;
 	}
 	try {
@@ -249,11 +296,24 @@ void LifecycleServiceProvider::Dispatch(Kind kind, uint32_t gameplayKind, const 
 			}
 			{
 				std::lock_guard lock(mutex_);
-				if (registration->state != RegistrationState::Active) {
+				if (stopping_.load(std::memory_order_acquire) || shutdown_.load(std::memory_order_acquire)
+				    || registration->state != RegistrationState::Active) {
 					continue;
 				}
 				++registration->inFlight.count;
+				++activeDispatches_;
 			}
+			++t_dispatchDepth;
+			struct DispatchGuard {
+				LifecycleServiceProvider* self;
+				~DispatchGuard() noexcept {
+					--t_dispatchDepth;
+					std::lock_guard lock(self->mutex_);
+					if (--self->activeDispatches_ == 0) {
+						self->shutdownIdle_.notify_all();
+					}
+				}
+			} dispatchGuard {this};
 			const Registration* previous = t_current;
 			t_current                    = registration.get();
 			const D2RL::PluginContext* context = registration->owner.context;
@@ -308,12 +368,27 @@ void LifecycleServiceProvider::DispatchGameplayEvent(const L::GameplayEvent& eve
 	         });
 }
 
+uint64_t LifecycleServiceProvider::NextSessionGeneration() noexcept {
+	uint64_t current = session_.load(std::memory_order_acquire);
+	uint64_t next    = 0;
+	do {
+		next = current + 1 != 0 ? current + 1 : 1;
+	} while (!session_.compare_exchange_weak(current, next, std::memory_order_acq_rel, std::memory_order_acquire));
+	return next;
+}
+
 void LifecycleServiceProvider::BeginGameSession() noexcept {
-	if (shutdown_.load()) {
+	std::lock_guard lock(sessionMutex_);
+	if (stopping_.load(std::memory_order_acquire) || shutdown_.load(std::memory_order_acquire)) {
 		return;
 	}
-	session_.fetch_add(1);
-	inGame_.store(true);
+	// A late create for the game the poll already joined keeps that game's generation.
+	if (!(pollInGameLocked_ && hostDestroyEpoch_ == pollSeenDestroyEpoch_)) {
+		NextSessionGeneration();
+	}
+	hostInGameLocked_ = true;
+	hostInGame_.store(true, std::memory_order_release);
+	++hostCreateEpoch_;
 }
 
 void LifecycleServiceProvider::DispatchGameJoined() noexcept {
@@ -333,7 +408,27 @@ void LifecycleServiceProvider::DispatchGameLeft() noexcept {
 }
 
 void LifecycleServiceProvider::EndGameSession() noexcept {
-	inGame_.store(false);
+	std::lock_guard lock(sessionMutex_);
+	hostInGameLocked_ = false;
+	hostInGame_.store(false, std::memory_order_release);
+	++hostDestroyEpoch_;
+}
+
+void LifecycleServiceProvider::Shutdown() noexcept {
+	{
+		std::unique_lock lock(mutex_);
+		stopping_.store(true, std::memory_order_release);
+		// A listener (or its fault handler) that shuts the service down cannot wait for its own dispatch.
+		if (t_dispatchDepth == 0) {
+			shutdownIdle_.wait(lock, [&] { return activeDispatches_ == 0; });
+		}
+		shutdown_.store(true, std::memory_order_release);
+	}
+	std::lock_guard lock(sessionMutex_);
+	hostInGameLocked_ = false;
+	pollInGameLocked_ = false;
+	hostInGame_.store(false, std::memory_order_release);
+	pollInGame_.store(false, std::memory_order_release);
 }
 
 void LifecycleServiceProvider::OnGameCreate(uint32_t hostSessionId) noexcept {
@@ -359,96 +454,201 @@ void LifecycleServiceProvider::DispatchMonsterDeath(const L::MonsterDeathEvent& 
 }
 
 uint64_t LifecycleServiceProvider::SessionGeneration() const noexcept {
-	return session_.load();
+	return session_.load(std::memory_order_acquire);
 }
 
 void LifecycleServiceProvider::PollGameplay(const GameplaySnapshot& snapshot) noexcept {
-	std::vector<L::GameplayEvent> pending;
-	auto emit = [&](L::GameplayEventKind kind, uint32_t playerId, int32_t previous, int32_t current, uint32_t difficulty = 0,
-	                uint32_t quest = 0) {
-		L::GameplayEvent event {};
-		event.structSize        = L::GameplayEventSize;
-		event.flags             = 0;
-		event.kind              = kind;
-		event.playerId          = playerId;
-		event.sessionGeneration = session_.load();
-		event.previousValue     = previous;
-		event.currentValue      = current;
-		event.difficulty        = difficulty;
-		event.questRecordId     = quest;
-		pending.push_back(event);
-	};
-	auto resetPlayer = [&] {
-		const uintptr_t game = tracked_.game;
-		tracked_             = Tracked {};
-		tracked_.game        = game;
-	};
-
-	if (snapshot.game != tracked_.game) {
-		if (tracked_.game != 0) {
-			emit(L::GameplayEventKind::GameLeft, tracked_.hasPlayer ? tracked_.playerId : L::InvalidUnitId, 0, 0);
-		}
-		uint64_t next = session_.load() + 1;
-		if (next == 0) {
-			next = 1;
-		}
-		session_.store(next);
-		tracked_      = Tracked {};
-		tracked_.game = snapshot.game;
-		if (snapshot.game != 0) {
-			emit(L::GameplayEventKind::GameJoined, L::InvalidUnitId, 0, 0);
-		}
+	if (stopping_.load(std::memory_order_acquire) || shutdown_.load(std::memory_order_acquire) || !snapshot.valid
+	    || polling_) {
+		return;
 	}
+	polling_ = true;
+	struct PollingReset {
+		bool& flag;
+		~PollingReset() { flag = false; }
+	} pollingReset {polling_};
 
-	if (snapshot.game == 0 || !snapshot.hasPlayer) {
-		resetPlayer();
-	} else if (!tracked_.hasPlayer || tracked_.playerId != snapshot.playerId) {
-		tracked_.hasPlayer = true;
-		tracked_.playerId  = snapshot.playerId;
-		tracked_.quests    = snapshot.quests; // completions so far are the baseline
-		tracked_.act       = snapshot.act;
-		tracked_.level     = snapshot.level;
-		tracked_.charLevel = snapshot.characterLevel;
-		tracked_.mode      = snapshot.mode;
-		emit(L::GameplayEventKind::LocalPlayerReady, snapshot.playerId, 0, 0);
-		emit(L::GameplayEventKind::ActChanged, snapshot.playerId, -1, snapshot.act);
-		if (snapshot.level >= 0) {
-			emit(L::GameplayEventKind::LevelChanged, snapshot.playerId, -1, snapshot.level);
-		}
-	} else {
-		const uint32_t player = snapshot.playerId;
-		if (snapshot.act != tracked_.act) {
-			emit(L::GameplayEventKind::ActChanged, player, tracked_.act, snapshot.act);
-		}
-		if (snapshot.level >= 0 && snapshot.level != tracked_.level) {
-			emit(L::GameplayEventKind::LevelChanged, player, tracked_.level, snapshot.level);
-		}
-		if (snapshot.characterLevel >= 0 && tracked_.charLevel >= 0 && snapshot.characterLevel != tracked_.charLevel) {
-			emit(L::GameplayEventKind::PlayerLevelChanged, player, tracked_.charLevel, snapshot.characterLevel);
-		}
-		for (uint32_t difficulty = 0; difficulty < 3; ++difficulty) {
-			for (uint32_t quest = 0; quest < 48; ++quest) {
-				const bool was = (tracked_.quests[difficulty][quest] & QuestPrimaryGoalDone) != 0;
-				const bool is  = (snapshot.quests[difficulty][quest] & QuestPrimaryGoalDone) != 0;
-				if (!was && is) {
-					emit(L::GameplayEventKind::QuestCompleted, player, 0, 0, difficulty, quest);
+	bool clearPollInGame = false;
+	try {
+		std::vector<L::GameplayEvent> pending;
+		auto emit = [&](L::GameplayEventKind kind, uint32_t playerId, int32_t previous, int32_t current,
+		                uint32_t difficulty = 0, uint32_t quest = 0) {
+			L::GameplayEvent event {};
+			event.structSize        = L::GameplayEventSize;
+			event.flags             = 0;
+			event.kind              = kind;
+			event.playerId          = playerId;
+			event.sessionGeneration = tracked_.sessionGeneration;
+			event.previousValue     = previous;
+			event.currentValue      = current;
+			event.difficulty        = difficulty;
+			event.questRecordId     = quest;
+			pending.push_back(event);
+		};
+
+		{
+			std::lock_guard lock(sessionMutex_);
+			if (stopping_.load(std::memory_order_acquire) || shutdown_.load(std::memory_order_acquire)) {
+				return;
+			}
+			const uint64_t createEpoch  = hostCreateEpoch_;
+			const uint64_t destroyEpoch = hostDestroyEpoch_;
+			const bool     hostActive   = hostInGameLocked_;
+
+			if (tracked_.retiredGame != 0
+			    && (snapshot.game != tracked_.retiredGame || (createEpoch != tracked_.seenCreateEpoch && hostActive))) {
+				tracked_.retiredGame = 0;
+			}
+			const uintptr_t effectiveGame =
+			    tracked_.retiredGame != 0 && snapshot.game == tracked_.retiredGame ? 0 : snapshot.game;
+
+			const bool wasInGame     = tracked_.game != 0;
+			const bool hostCreated   = createEpoch != tracked_.seenCreateEpoch;
+			const bool hostDestroyed = destroyEpoch != tracked_.seenDestroyEpoch;
+			const bool forcedLeave   = wasInGame && hostDestroyed;
+
+			uintptr_t nextGame   = effectiveGame;
+			uintptr_t newRetired = tracked_.retiredGame;
+			// The host ended a game, with no newer one open, before the client pointer cleared:
+			// retire the stale pointer whether the poll had joined it or missed the create/end pair.
+			if (hostDestroyed && !hostActive && effectiveGame != 0
+			    && (wasInGame ? effectiveGame == tracked_.game : hostCreated)) {
+				nextGame   = 0;
+				newRetired = effectiveGame;
+			}
+			const bool sessionChanged = nextGame != tracked_.game || forcedLeave;
+
+			if (sessionChanged) {
+				const uint64_t leftGeneration  = tracked_.sessionGeneration;
+				const uint64_t prevCreateEpoch = tracked_.seenCreateEpoch;
+				if (wasInGame) {
+					emit(L::GameplayEventKind::GameLeft, tracked_.hasPlayer ? tracked_.playerId : L::InvalidUnitId, 0, 0);
 				}
+				uint64_t generation = 0;
+				if (nextGame != 0 && hostCreated && hostActive) {
+					generation = session_.load(std::memory_order_acquire);
+					if (generation == leftGeneration) {
+						generation = NextSessionGeneration();
+					}
+				} else {
+					generation = NextSessionGeneration();
+				}
+				tracked_                  = Tracked {};
+				tracked_.seenCreateEpoch  = nextGame != 0 ? createEpoch : prevCreateEpoch;
+				tracked_.seenDestroyEpoch = destroyEpoch;
+				tracked_.retiredGame      = newRetired;
+				tracked_.game             = nextGame;
+				pollSeenDestroyEpoch_     = destroyEpoch;
+				if (nextGame != 0) {
+					tracked_.sessionGeneration = generation;
+					pollInGameLocked_          = true;
+					pollInGame_.store(true, std::memory_order_release);
+					emit(L::GameplayEventKind::GameJoined, L::InvalidUnitId, 0, 0);
+				} else {
+					clearPollInGame = wasInGame;
+				}
+			} else if (wasInGame && hostCreated) {
+				// A server create arrived after the client poll already joined this same game.
+				tracked_.seenCreateEpoch = createEpoch;
+			} else if (!wasInGame && !hostCreated) {
+				// A pending create stays unseen so the game it opens reuses BeginGameSession's generation.
+				tracked_.seenDestroyEpoch = destroyEpoch;
+				pollSeenDestroyEpoch_     = destroyEpoch;
+			} else if (!wasInGame && !hostActive) {
+				// A create and destroy that both landed outside any polled game are consumed together.
+				tracked_.seenCreateEpoch  = createEpoch;
+				tracked_.seenDestroyEpoch = destroyEpoch;
+				tracked_.retiredGame      = newRetired;
+				pollSeenDestroyEpoch_     = destroyEpoch;
 			}
 		}
-		const bool wasDead = tracked_.mode == 0 || tracked_.mode == 0x11;
-		const bool isDead  = snapshot.mode == 0 || snapshot.mode == 0x11;
-		if (wasDead && !isDead) {
-			emit(L::GameplayEventKind::PlayerResurrected, player, 0, 0);
-		}
-		tracked_.act       = snapshot.act;
-		tracked_.level     = snapshot.level;
-		tracked_.charLevel = snapshot.characterLevel;
-		tracked_.mode      = snapshot.mode;
-		tracked_.quests    = snapshot.quests;
-	}
 
-	for (const auto& event : pending) {
-		DispatchGameplayEvent(event);
+		if (tracked_.game != 0) {
+			if (!snapshot.hasPlayer) {
+				Tracked fresh;
+				fresh.game              = tracked_.game;
+				fresh.sessionGeneration = tracked_.sessionGeneration;
+				fresh.seenCreateEpoch   = tracked_.seenCreateEpoch;
+				fresh.seenDestroyEpoch  = tracked_.seenDestroyEpoch;
+				fresh.retiredGame       = tracked_.retiredGame;
+				tracked_                = fresh;
+			} else if (!tracked_.hasPlayer || tracked_.playerId != snapshot.playerId) {
+				const uint32_t player = snapshot.playerId;
+				tracked_.hasPlayer    = true;
+				tracked_.playerId     = player;
+				tracked_.act          = snapshot.act;
+				tracked_.level        = snapshot.level;
+				tracked_.charLevel    = snapshot.characterLevel;
+				tracked_.mode         = snapshot.mode;
+				// Completions present when the player appears are the baseline, not events.
+				for (size_t d = 0; d < 3; ++d) {
+					tracked_.questsBaselined[d] = snapshot.hasQuests[d];
+					if (snapshot.hasQuests[d]) {
+						tracked_.quests[d] = snapshot.quests[d];
+					}
+				}
+				emit(L::GameplayEventKind::LocalPlayerReady, player, 0, 0);
+				if (snapshot.act >= 0) {
+					emit(L::GameplayEventKind::ActChanged, player, -1, snapshot.act);
+				}
+				if (snapshot.level >= 0) {
+					emit(L::GameplayEventKind::LevelChanged, player, -1, snapshot.level);
+				}
+			} else {
+				const uint32_t player = snapshot.playerId;
+				if (snapshot.act >= 0 && snapshot.act != tracked_.act) {
+					emit(L::GameplayEventKind::ActChanged, player, tracked_.act, snapshot.act);
+					tracked_.act = snapshot.act;
+				}
+				if (snapshot.level >= 0 && snapshot.level != tracked_.level) {
+					emit(L::GameplayEventKind::LevelChanged, player, tracked_.level, snapshot.level);
+					tracked_.level = snapshot.level;
+				}
+				if (snapshot.characterLevel >= 0) {
+					if (tracked_.charLevel >= 0 && snapshot.characterLevel != tracked_.charLevel) {
+						emit(L::GameplayEventKind::PlayerLevelChanged, player, tracked_.charLevel, snapshot.characterLevel);
+					}
+					tracked_.charLevel = snapshot.characterLevel;
+				}
+				// A difficulty whose buffer is missing this frame keeps its baseline; a newly present one is baselined silently.
+				for (uint32_t difficulty = 0; difficulty < 3; ++difficulty) {
+					if (!snapshot.hasQuests[difficulty]) {
+						continue;
+					}
+					if (tracked_.questsBaselined[difficulty]) {
+						for (uint32_t quest = 0; quest < 48; ++quest) {
+							const bool was = (tracked_.quests[difficulty][quest] & QuestPrimaryGoalDone) != 0;
+							const bool is  = (snapshot.quests[difficulty][quest] & QuestPrimaryGoalDone) != 0;
+							if (!was && is) {
+								emit(L::GameplayEventKind::QuestCompleted, player, 0, 0, difficulty, quest);
+							}
+						}
+					}
+					tracked_.quests[difficulty]          = snapshot.quests[difficulty];
+					tracked_.questsBaselined[difficulty] = true;
+				}
+				if (IsDeadMode(tracked_.mode) && !IsDeadMode(snapshot.mode)) {
+					emit(L::GameplayEventKind::PlayerResurrected, player, 0, 0);
+				}
+				tracked_.mode = snapshot.mode;
+			}
+		}
+
+		for (const auto& event : pending) {
+			if (stopping_.load(std::memory_order_acquire) || shutdown_.load(std::memory_order_acquire)) {
+				break;
+			}
+			LogGameplayEvent(event);
+			DispatchGameplayEvent(event);
+		}
+	} catch (...) {
+		Log(core::LogLevel::Error, "Gameplay poll failed with an unexpected exception.");
+	}
+	// Cleared only after GameLeft ran, so its listeners still count as in game.
+	if (clearPollInGame) {
+		std::lock_guard lock(sessionMutex_);
+		pollInGameLocked_ = false;
+		pollInGame_.store(false, std::memory_order_release);
 	}
 }
 

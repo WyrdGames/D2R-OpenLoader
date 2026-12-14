@@ -138,6 +138,7 @@ public:
 	bool shutdownRequested() const noexcept override { return down; }
 
 	void frame(uint64_t i) { for (auto* s : sinks) s->onFrame(i); }
+	void uiFrame(uint64_t i) { for (auto* s : sinks) s->onUiFrame(i); }
 	void gameCreate(uint32_t id) { for (auto* s : sinks) s->onGameCreate(id); }
 	void gameDestroy(uint32_t id) { for (auto* s : sinks) s->onGameDestroy(id); }
 	void shutdown() {
