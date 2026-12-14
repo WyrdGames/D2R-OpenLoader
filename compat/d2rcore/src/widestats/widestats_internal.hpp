@@ -221,7 +221,7 @@ struct WsBindings {
     uint32_t* (*fn_AdvanceUnitSeed)(void*);
     uint32_t* (*fn_AdvanceItemSeed)(void*);
     void     (*fn_CombatTrace)(void*, void*, void*, const char*);
-    int32_t  (*fn_EvalSkillCalc)(uint8_t, void*, int32_t, int32_t);
+    int32_t  (*fn_EvalSkillCalc)(uint8_t bank, void* player, int32_t calc, uint32_t skillId, int32_t level);
     int32_t  (*fn_CostWaiverCheck)(void*, int32_t);
     void     (*fn_UiTextOut)(const char*);
     int32_t  (*fn_UiTextFilter)(void*, const char*);

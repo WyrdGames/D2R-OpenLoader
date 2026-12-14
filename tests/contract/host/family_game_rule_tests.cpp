@@ -515,14 +515,84 @@ GAMEDATA_TEST(FullResolverEnablesGameRuleTable) {
 	const auto* service = rig.host.Get<D2RL::GameRuleService>(*rig.owner);
 	CHECK(service != nullptr);
 	CHECK_EQ(static_cast<uint32_t>(D2RL::GameRuleService::Id), 11u);
-	CHECK_EQ(service->serviceSize, static_cast<uint32_t>(sizeof(D2RL::GameRuleService)));
-	CHECK_EQ(service->serviceSize, 0x28u);
+	CHECK_EQ(service->serviceSize, static_cast<uint32_t>(sizeof(gamedata::GameRuleServiceV050)));
+	CHECK_EQ(service->serviceSize, 0x40u);
 	CHECK_EQ(service->serviceVersion, 1u);
+	// A 0.3.0 plugin still sees its 0x28-byte prefix.
+	CHECK(service->serviceSize >= 0x28u);
 	CHECK(D2RL::HasGameRuleServiceField(service, D2RL::GameRuleServiceRequiredSize));
 	CHECK(service->getMaxSockets != nullptr);
 	CHECK(service->getTotalMaxStack != nullptr);
 	CHECK(service->getRuntimeMaxSkillLevel != nullptr);
 	CHECK(service->canAllocateSkill != nullptr);
+	const auto* full = reinterpret_cast<const gamedata::GameRuleServiceV050*>(service);
+	CHECK(D2RL::HasGameRuleServiceField(service, gamedata::GameRuleServiceV050Size));
+	CHECK(full->getMaxSockets == service->getMaxSockets);
+	CHECK(full->getTotalMaxStack == service->getTotalMaxStack);
+	CHECK(full->getRuntimeMaxSkillLevel == service->getRuntimeMaxSkillLevel);
+	CHECK(full->canAllocateSkill == service->canAllocateSkill);
+	CHECK(full->registerTownLevel != nullptr);
+	CHECK(full->registerTownRule != nullptr);
+	CHECK(full->unregisterTownRule != nullptr);
+}
+
+GAMEDATA_TEST(TownLevelRegistrationFollowsOwnerLifecycle) {
+	Rig rig;
+	rig.Start();
+	auto& a = rig.host.AddOwner("test.gamerule.town.a", false);
+	auto& b = rig.host.AddOwner("test.gamerule.town.b", false);
+	const auto* table = rig.host.Get<D2RL::GameRuleService>(a);
+	CHECK(table != nullptr);
+	const auto*                 service  = reinterpret_cast<const gamedata::GameRuleServiceV050*>(table);
+	gamedata::GameRuleProvider& provider = rig.host.Services().GameRules();
+
+	CHECK(service->registerTownLevel(&a.context, 0) == Result::InvalidArgument);
+	CHECK(service->registerTownLevel(&a.context, 65536) == Result::InvalidArgument);
+	CHECK(service->registerTownLevel(nullptr, 150) == Result::InvalidArgument);
+	CHECK(service->registerTownLevel(&a.context, 75) == Result::Success);
+	CHECK(!provider.IsCustomTownLevel(75));
+	CHECK(provider.IsTownLevel(75));
+
+	CHECK(service->registerTownLevel(&a.context, 150) == Result::Success);
+	CHECK(service->registerTownLevel(&a.context, 150) == Result::Success);
+	CHECK(service->registerTownLevel(&b.context, 150) == Result::Success);
+	CHECK(provider.IsTownLevel(150));
+	CHECK(rig.host.Publish(a));
+	CHECK(rig.host.Publish(b));
+	CHECK(service->registerTownLevel(&a.context, 151) == Result::Unavailable);
+	CHECK(!provider.IsTownLevel(151));
+	CHECK(service->registerTownLevel(&rig.owner->context, 152) == Result::Unavailable);
+
+	rig.host.Unload(a);
+	CHECK(provider.IsCustomTownLevel(150));
+	rig.host.Unload(b);
+	CHECK(!provider.IsCustomTownLevel(150));
+	CHECK(!provider.IsTownLevel(150));
+}
+
+GAMEDATA_TEST(TownRuleSlotsFailClosed) {
+	Rig rig;
+	rig.Start();
+	const auto* service = reinterpret_cast<const gamedata::GameRuleServiceV050*>(rig.host.Get<D2RL::GameRuleService>(*rig.owner));
+	CHECK(service != nullptr);
+	const D2RL::PluginContext* ctx      = &rig.owner->context;
+	gamedata::TownRule         rule     = {sizeof(gamedata::TownRule), 0, 0, 0, nullptr, nullptr};
+	gamedata::TownRuleHandle   handle   = 9;
+	CHECK(service->registerTownRule(ctx, &rule, &handle) == Result::InvalidArgument);
+	CHECK_EQ(handle, 0u);
+	rule.callback = [](const D2RL::PluginContext*, gamedata::TownRuleEvent*, void*) noexcept {};
+	handle        = 9;
+	CHECK(service->registerTownRule(ctx, &rule, &handle) == Result::Unsupported);
+	CHECK_EQ(handle, 0u);
+	rule.flags = 2;
+	CHECK(service->registerTownRule(ctx, &rule, &handle) == Result::Unsupported);
+	rule.flags    = 0;
+	rule.reserved = 3;
+	CHECK(service->registerTownRule(ctx, &rule, &handle) == Result::InvalidArgument);
+	CHECK(service->registerTownRule(ctx, &rule, nullptr) == Result::InvalidArgument);
+	CHECK(service->unregisterTownRule(ctx, 0) == Result::InvalidArgument);
+	CHECK(service->unregisterTownRule(nullptr, 1) == Result::InvalidArgument);
+	CHECK(service->unregisterTownRule(ctx, 1) == Result::NotFound);
 }
 
 GAMEDATA_TEST(TeardownDisablesGameRule) {
@@ -790,6 +860,13 @@ GAMEDATA_TEST(CanAllocateSkillRejectsBadCalls) {
 	f.rig.host.runtime.scheduledGame = nullptr;
 	CHECK(f.service->canAllocateSkill(f.ctx(), f.player, kSkill, &allowed) == Result::Busy);
 	f.rig.host.runtime.scheduledGame = &f.world.gameObj;
+
+	// No edition on the player: refused before any gate runs.
+	f.world.player.dataSet = 0;
+	allowed                = true;
+	CHECK(f.service->canAllocateSkill(f.ctx(), f.player, kSkill, &allowed) == Result::Unavailable);
+	CHECK(!allowed);
+	f.world.player.dataSet = 1;
 
 	f.world.player.id = 8;
 	CHECK(f.service->canAllocateSkill(f.ctx(), f.player, kSkill, &allowed) == Result::StaleHandle);

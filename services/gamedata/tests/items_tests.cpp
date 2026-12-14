@@ -121,6 +121,9 @@ public:
 	bool               affixNoStat    = false;
 	bool               affixSkewReal  = false;
 	Items::AffixAugmentFailure affixFailure = Items::AffixAugmentFailure::None;
+	uint64_t           capabilities = Items::ItemServiceCapabilityBit(Items::ItemServiceCapability::SharedStashWrite)
+	                                | Items::ItemServiceCapabilityBit(Items::ItemServiceCapability::AffixAugment);
+	uint64_t Capabilities() const noexcept override { return capabilities; }
 	CustomPageView     customPage;
 	uint32_t           policyVerdict  = 1;
 	std::array<uint8_t, 0x200> bitmap {};
@@ -748,13 +751,56 @@ GAMEDATA_TEST(UnboundIsUnavailable) {
 
 GAMEDATA_TEST(QueryReturnsTable) {
 	Fixture f;
-	CHECK_EQ(f.svc->serviceSize, 0x58u);
+	CHECK_EQ(f.svc->serviceSize, 0x70u);
 	CHECK_EQ(f.svc->serviceVersion, 1u);
 	CHECK_EQ(f.svc->capabilities, 3ull);
 	CHECK(D2RL::HasItemServiceCapability(f.svc, Items::ItemServiceCapability::SharedStashWrite));
 	CHECK(D2RL::HasItemServiceCapability(f.svc, Items::ItemServiceCapability::AffixAugment));
 	CHECK(f.svc->getItemInfo && f.svc->createItem && f.svc->editItem && f.svc->destroyItem && f.svc->executeTransaction
 	      && f.svc->editNativeItem && f.svc->executeExistingItemTransaction && f.svc->splitStack && f.svc->augmentItemAffix);
+}
+
+GAMEDATA_TEST(EveryCapabilityVariantIsFullSizeAndKeepsLegacyPrefix) {
+	Fixture f;
+	for (const uint64_t caps : {0ull, 1ull, 2ull, 3ull}) {
+		f.game.capabilities = caps;
+		const auto* legacy = f.host.Get<D2RL::ItemService>(f.owner);
+		CHECK(legacy != nullptr);
+		CHECK_EQ(legacy->serviceSize, 0x70u);
+		CHECK_EQ(legacy->serviceVersion, D2RL::ItemService::AbiVersion);
+		CHECK_EQ(legacy->capabilities, caps);
+		CHECK(D2RL::HasItemServiceField(legacy, D2RL::ItemServiceSize));
+		CHECK_EQ(D2RL::HasItemServiceCapability(legacy, Items::ItemServiceCapability::SharedStashWrite), (caps & 1) != 0);
+		CHECK_EQ(D2RL::HasItemServiceCapability(legacy, Items::ItemServiceCapability::AffixAugment), (caps & 2) != 0);
+		CHECK(legacy->getItemInfo && legacy->createItem && legacy->editItem && legacy->destroyItem && legacy->executeTransaction
+		      && legacy->editNativeItem && legacy->executeExistingItemTransaction && legacy->splitStack && legacy->augmentItemAffix);
+		const auto* table = reinterpret_cast<const ItemServiceV050*>(legacy);
+		CHECK(table->getItemDetails != nullptr);
+		CHECK(table->getItemTooltip != nullptr);
+		CHECK(table->getItemPreviewTooltip != nullptr);
+	}
+}
+
+GAMEDATA_TEST(DetailAndTooltipSlotsFailClosed) {
+	Fixture     f;
+	const auto* table   = reinterpret_cast<const ItemServiceV050*>(f.svc);
+	auto*       details = reinterpret_cast<ItemDetails*>(uintptr_t {1});
+	auto*       stats   = reinterpret_cast<ItemStatValue*>(uintptr_t {1});
+	const auto* spec    = reinterpret_cast<const ItemPreviewSpec*>(uintptr_t {1});
+	auto*       poison  = reinterpret_cast<char*>(uintptr_t {1});
+	auto*       size    = reinterpret_cast<uint32_t*>(uintptr_t {1});
+	const auto  expectAll = [&](const D2RL::PluginContext* ctx, Result expected) {
+		CHECK(table->getItemDetails(ctx, 1, details, stats, 8) == expected);
+		CHECK(table->getItemDetails(ctx, 0, nullptr, nullptr, 0) == expected);
+		CHECK(table->getItemTooltip(ctx, 1, poison, 64, size) == expected);
+		CHECK(table->getItemTooltip(ctx, 0, nullptr, 0, nullptr) == expected);
+		CHECK(table->getItemPreviewTooltip(ctx, spec, poison, 64, size) == expected);
+		CHECK(table->getItemPreviewTooltip(ctx, nullptr, nullptr, 0, nullptr) == expected);
+	};
+	expectAll(f.Ctx(), Result::Unsupported);
+	expectAll(nullptr, Result::InvalidArgument);
+	f.host.Services().Unbind();
+	expectAll(f.Ctx(), Result::Unsupported);
 }
 
 GAMEDATA_TEST(UnbindAfterQueryIsUnavailable) {
@@ -1671,6 +1717,38 @@ FakeItem& Magic(Fixture& f) {
 	return ring;
 }
 
+}
+
+GAMEDATA_TEST(AffixWithoutCapabilityIsUnsupportedBeforeTheRequestIsRead) {
+	for (const uint64_t caps : {0ull, 1ull}) {
+		Fixture   f;
+		FakeItem& ring      = Magic(f);
+		auto      rq        = Augment(f.player, f.Handle(ring));
+		f.game.capabilities = caps;
+		const auto* svc    = f.host.Get<D2RL::ItemService>(f.owner);
+		const auto  expect = [&](const D2RL::PluginContext* ctx, const Items::AffixAugmentRequest* request) {
+			Items::AffixAugmentResult out {};
+			out.structSize     = Items::AffixAugmentResultSize;
+			out.appliedAffixId = 77;
+			CHECK(svc->augmentItemAffix(ctx, request, &out) == Result::Unsupported);
+			CHECK_EQ(out.appliedAffixId, 77u);
+		};
+		expect(f.Ctx(), &rq);
+		expect(f.Ctx(), nullptr);
+		expect(f.Ctx(), reinterpret_cast<const Items::AffixAugmentRequest*>(uintptr_t {1}));
+		expect(nullptr, &rq);
+		CHECK(svc->augmentItemAffix(f.Ctx(), &rq, nullptr) == Result::Unsupported);
+		CHECK(svc->augmentItemAffix(f.Ctx(), &rq, reinterpret_cast<Items::AffixAugmentResult*>(uintptr_t {1})) == Result::Unsupported);
+		f.host.runtime.gameThread = false;
+		expect(f.Ctx(), &rq);
+		CHECK_EQ(f.game.affixApplies, 0);
+		CHECK(ring.suffixes[0] == 2 && ring.prefixes[0] == 0);
+		// After unbind, the cached slot still fails closed without touching poisoned caller buffers.
+		f.host.Services().Unbind();
+		CHECK(svc->augmentItemAffix(f.Ctx(), reinterpret_cast<const Items::AffixAugmentRequest*>(uintptr_t {1}),
+		                            reinterpret_cast<Items::AffixAugmentResult*>(uintptr_t {1})) == Result::Unavailable);
+		CHECK(svc->augmentItemAffix(f.Ctx(), nullptr, nullptr) == Result::Unavailable);
+	}
 }
 
 GAMEDATA_TEST(AffixValidation) {

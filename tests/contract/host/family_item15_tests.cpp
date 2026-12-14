@@ -581,13 +581,26 @@ GAMEDATA_TEST(FullResolverEnablesItem15) {
 	CHECK(rig.Query(D2RL::ServiceId::Item) == D2RL::ServiceQueryResult::Success);
 	const auto* service = rig.host.Get<D2RL::ItemService>(*rig.owner);
 	CHECK(service != nullptr);
-	CHECK_EQ(service->serviceSize, D2RL::ItemServiceCapabilitiesFieldEnd);
+	CHECK_EQ(service->serviceSize, static_cast<uint32_t>(sizeof(gamedata::ItemServiceV050)));
+	CHECK_EQ(service->serviceSize, 0x70u);
 	CHECK_EQ(service->serviceVersion, D2RL::ItemService::AbiVersion);
 	CHECK_EQ(service->capabilities, ItemServiceCapabilityBit(ItemServiceCapability::SharedStashWrite));
 	CHECK(D2RL::HasItemServiceCapability(service, ItemServiceCapability::SharedStashWrite));
 	CHECK(!D2RL::HasItemServiceCapability(service, ItemServiceCapability::AffixAugment));
-	CHECK(!D2RL::HasItemServiceField(service, D2RL::ItemServiceAffixAugmentFieldEnd));
-	CHECK(service->augmentItemAffix == nullptr);
+	CHECK(D2RL::HasItemServiceField(service, D2RL::ItemServiceAffixAugmentFieldEnd));
+	CHECK(service->augmentItemAffix != nullptr);
+
+	D2RL::Items::AffixAugmentRequest request {};
+	request.structSize = D2RL::Items::AffixAugmentRequestSize;
+	D2RL::Items::AffixAugmentResult result {};
+	result.structSize = D2RL::Items::AffixAugmentResultSize;
+	CHECK(service->augmentItemAffix(&rig.owner->context, &request, &result) == D2RL::Items::Result::Unsupported);
+
+	const auto* table = reinterpret_cast<const gamedata::ItemServiceV050*>(service);
+	CHECK(table->getItemDetails != nullptr && table->getItemTooltip != nullptr && table->getItemPreviewTooltip != nullptr);
+	CHECK(table->getItemDetails(&rig.owner->context, 1, nullptr, nullptr, 0) == D2RL::Items::Result::Unsupported);
+	CHECK(table->getItemTooltip(&rig.owner->context, 1, nullptr, 0, nullptr) == D2RL::Items::Result::Unsupported);
+	CHECK(table->getItemPreviewTooltip(&rig.owner->context, nullptr, nullptr, 0, nullptr) == D2RL::Items::Result::Unsupported);
 }
 
 GAMEDATA_TEST(AnyMissingSymbolLeavesItem15Unavailable) {

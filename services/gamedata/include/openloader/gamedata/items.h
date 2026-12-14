@@ -6,15 +6,67 @@
 #include <D2RLPlugin/item.h>
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
 namespace openloader::gamedata {
 
 class GameDataServices;
+
+// Opaque: the vendored SDK headers this library builds against do not define these.
+struct ItemDetails;
+struct ItemStatValue;
+struct ItemPreviewSpec;
+
+using GetItemDetailsFn = D2RL::Items::Result(__cdecl*)(const D2RL::PluginContext* context, D2RL::ItemHandle item,
+                                                       ItemDetails* details, ItemStatValue* stats, uint32_t capacity) noexcept;
+using GetItemTooltipFn = D2RL::Items::Result(__cdecl*)(const D2RL::PluginContext* context, D2RL::ItemHandle item,
+                                                       char* output, uint32_t outputSize, uint32_t* requiredSize) noexcept;
+using GetItemPreviewTooltipFn = D2RL::Items::Result(__cdecl*)(const D2RL::PluginContext* context, const ItemPreviewSpec* spec,
+                                                              char* output, uint32_t outputSize, uint32_t* requiredSize) noexcept;
+
+// The ABI 1 Item service table, extended past the D2RL::ItemService prefix (SDK 0.4.0/0.5.0 layout).
+struct ItemServiceV050 {
+	uint32_t                                      serviceSize;
+	uint32_t                                      serviceVersion;
+	D2RL::Items::GetItemInfoFn                    getItemInfo;
+	D2RL::Items::CreateItemFn                     createItem;
+	D2RL::Items::EditItemFn                       editItem;
+	D2RL::Items::DestroyItemFn                    destroyItem;
+	D2RL::Items::ExecuteTransactionFn             executeTransaction;
+	D2RL::Items::EditNativeItemFn                 editNativeItem;
+	D2RL::Items::ExecuteExistingItemTransactionFn executeExistingItemTransaction;
+	D2RL::Items::SplitStackFn                     splitStack;
+	uint64_t                                      capabilities;
+	D2RL::Items::AugmentItemAffixFn               augmentItemAffix;
+	GetItemDetailsFn                              getItemDetails;
+	GetItemTooltipFn                              getItemTooltip;
+	GetItemPreviewTooltipFn                       getItemPreviewTooltip;
+};
+
+static_assert(std::is_standard_layout_v<ItemServiceV050> && std::is_trivially_copyable_v<ItemServiceV050>);
+static_assert(sizeof(ItemServiceV050) == 0x70);
+static_assert(offsetof(ItemServiceV050, serviceSize) == offsetof(D2RL::ItemService, serviceSize));
+static_assert(offsetof(ItemServiceV050, serviceVersion) == offsetof(D2RL::ItemService, serviceVersion));
+static_assert(offsetof(ItemServiceV050, getItemInfo) == 0x08 && offsetof(D2RL::ItemService, getItemInfo) == 0x08);
+static_assert(offsetof(ItemServiceV050, createItem) == 0x10 && offsetof(D2RL::ItemService, createItem) == 0x10);
+static_assert(offsetof(ItemServiceV050, editItem) == 0x18 && offsetof(D2RL::ItemService, editItem) == 0x18);
+static_assert(offsetof(ItemServiceV050, destroyItem) == 0x20 && offsetof(D2RL::ItemService, destroyItem) == 0x20);
+static_assert(offsetof(ItemServiceV050, executeTransaction) == 0x28 && offsetof(D2RL::ItemService, executeTransaction) == 0x28);
+static_assert(offsetof(ItemServiceV050, editNativeItem) == 0x30 && offsetof(D2RL::ItemService, editNativeItem) == 0x30);
+static_assert(offsetof(ItemServiceV050, executeExistingItemTransaction) == 0x38
+              && offsetof(D2RL::ItemService, executeExistingItemTransaction) == 0x38);
+static_assert(offsetof(ItemServiceV050, splitStack) == 0x40 && offsetof(D2RL::ItemService, splitStack) == 0x40);
+static_assert(offsetof(ItemServiceV050, capabilities) == 0x48 && offsetof(D2RL::ItemService, capabilities) == 0x48);
+static_assert(offsetof(ItemServiceV050, augmentItemAffix) == 0x50 && offsetof(D2RL::ItemService, augmentItemAffix) == 0x50);
+static_assert(offsetof(ItemServiceV050, getItemDetails) == 0x58);
+static_assert(offsetof(ItemServiceV050, getItemTooltip) == 0x60);
+static_assert(offsetof(ItemServiceV050, getItemPreviewTooltip) == 0x68);
 
 // The four native pointers every Item mutation works on (the item
 // session: game, client, player unit, player inventory).

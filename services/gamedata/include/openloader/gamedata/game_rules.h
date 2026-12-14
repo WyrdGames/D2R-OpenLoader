@@ -4,8 +4,14 @@
 
 #include <D2RLPlugin/game_rules.h>
 
+#include <array>
+#include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <mutex>
+#include <type_traits>
+#include <vector>
 
 namespace openloader::gamedata {
 
@@ -27,7 +33,7 @@ struct SocketItemFacts {
 	uint32_t inputLevel = 0; //Matched by cube input flag 0x40
 };
 
-// One Items row (stride 0x1c0) as read.
+// One Items row as read.
 struct ItemRowFacts {
 	uint32_t code       = 0;
 	uint32_t normCode   = 0;
@@ -39,13 +45,13 @@ struct ItemRowFacts {
 	uint8_t  gemSockets = 0;
 };
 
-// One ItemTypes row (stride 0xe8).
+// One ItemTypes row.
 struct ItemTypeSocketFacts {
 	uint8_t maxSockets[3]     = {};
 	uint8_t levelThreshold[2] = {};
 };
 
-// One CubeMain row (stride 0x16c) as read.
+// One CubeMain row as read.
 struct CubeSocketInput {
 	uint16_t flags   = 0;
 	uint32_t id      = 0;
@@ -71,11 +77,80 @@ struct CubeRecipeFacts {
 	CubeSocketOutput outputs[3];
 };
 
-// The Skills row fields the rules read (stride 0x2ec).
+// The Skills row fields the rules read.
 struct SkillRuleFacts {
 	uint16_t maxLevel        = 0;  //0 means 20
 	int32_t  pointCostCalc   = -1; //-1 means a cost of 1
 };
+
+// SDK 0.5.0 GameRuleService (ABI 1, 0x40 bytes): the 0.3.0 table plus the town slots.
+using TownRuleHandle = uint64_t;
+
+struct TownRuleEvent {
+	uint32_t           structSize;
+	uint32_t           flags;
+	void*              game;
+	D2RL::PlayerHandle player;
+	uint32_t           sourceLevelId;
+	uint32_t           act;
+	uint32_t           defaultTown;
+	uint32_t           town;
+};
+static_assert(std::is_standard_layout_v<TownRuleEvent> && std::is_trivially_copyable_v<TownRuleEvent>);
+static_assert(sizeof(TownRuleEvent) == 40);
+static_assert(offsetof(TownRuleEvent, game) == 8);
+static_assert(offsetof(TownRuleEvent, player) == 16);
+static_assert(offsetof(TownRuleEvent, town) == 36);
+
+using TownRuleCallback = void(__cdecl*)(const D2RL::PluginContext* context, TownRuleEvent* event, void* userData) noexcept;
+
+struct TownRule {
+	uint32_t         structSize;
+	uint32_t         flags;
+	int32_t          priority;
+	uint32_t         reserved;
+	TownRuleCallback callback;
+	void*            userData;
+};
+static_assert(std::is_standard_layout_v<TownRule> && std::is_trivially_copyable_v<TownRule>);
+static_assert(sizeof(TownRule) == 32);
+static_assert(offsetof(TownRule, callback) == 16);
+
+using RegisterTownLevelFn  = D2RL::GameRules::Result(__cdecl*)(const D2RL::PluginContext* context, uint32_t levelId) noexcept;
+using RegisterTownRuleFn   = D2RL::GameRules::Result(__cdecl*)(const D2RL::PluginContext* context, const TownRule* rule,
+                                                               TownRuleHandle* handle) noexcept;
+using UnregisterTownRuleFn = D2RL::GameRules::Result(__cdecl*)(const D2RL::PluginContext* context,
+                                                               TownRuleHandle handle) noexcept;
+
+struct GameRuleServiceV050 {
+	uint32_t                                   serviceSize;
+	uint32_t                                   serviceVersion;
+	D2RL::GameRules::GetMaxSocketsFn           getMaxSockets;
+	D2RL::GameRules::GetTotalMaxStackFn        getTotalMaxStack;
+	D2RL::GameRules::GetRuntimeMaxSkillLevelFn getRuntimeMaxSkillLevel;
+	D2RL::GameRules::CanAllocateSkillFn        canAllocateSkill;
+	RegisterTownLevelFn                        registerTownLevel;
+	RegisterTownRuleFn                         registerTownRule;
+	UnregisterTownRuleFn                       unregisterTownRule;
+};
+inline constexpr uint32_t GameRuleServiceV050Size = 0x40;
+static_assert(std::is_standard_layout_v<GameRuleServiceV050> && std::is_trivially_copyable_v<GameRuleServiceV050>);
+static_assert(sizeof(GameRuleServiceV050) == GameRuleServiceV050Size);
+static_assert(offsetof(GameRuleServiceV050, getMaxSockets) == 0x08);
+static_assert(offsetof(GameRuleServiceV050, getTotalMaxStack) == 0x10);
+static_assert(offsetof(GameRuleServiceV050, getRuntimeMaxSkillLevel) == 0x18);
+static_assert(offsetof(GameRuleServiceV050, canAllocateSkill) == 0x20);
+static_assert(offsetof(GameRuleServiceV050, registerTownLevel) == 0x28);
+static_assert(offsetof(GameRuleServiceV050, registerTownRule) == 0x30);
+static_assert(offsetof(GameRuleServiceV050, unregisterTownRule) == 0x38);
+static_assert(sizeof(D2RL::GameRuleService) == offsetof(GameRuleServiceV050, registerTownLevel));
+static_assert(offsetof(GameRuleServiceV050, serviceSize) == offsetof(D2RL::GameRuleService, serviceSize));
+static_assert(offsetof(GameRuleServiceV050, serviceVersion) == offsetof(D2RL::GameRuleService, serviceVersion));
+static_assert(offsetof(GameRuleServiceV050, getMaxSockets) == offsetof(D2RL::GameRuleService, getMaxSockets));
+static_assert(offsetof(GameRuleServiceV050, getTotalMaxStack) == offsetof(D2RL::GameRuleService, getTotalMaxStack));
+static_assert(offsetof(GameRuleServiceV050, getRuntimeMaxSkillLevel) ==
+              offsetof(D2RL::GameRuleService, getRuntimeMaxSkillLevel));
+static_assert(offsetof(GameRuleServiceV050, canAllocateSkill) == offsetof(D2RL::GameRuleService, canAllocateSkill));
 
 // Game access for the GameRule service. Every unit pointer comes from GameUnits.
 class GameRuleGame {
@@ -138,13 +213,36 @@ public:
 	                                                uint32_t* maximum) noexcept;
 	D2RL::GameRules::Result CanAllocateSkill(const D2RL::PluginContext* context, D2RL::PlayerHandle player,
 	                                         uint32_t skillId, bool* allowed) noexcept;
+	// Only while the calling owner is Loading; stock towns succeed without being recorded.
+	D2RL::GameRules::Result RegisterTownLevel(const D2RL::PluginContext* context, uint32_t levelId) noexcept;
+	D2RL::GameRules::Result RegisterTownRule(const D2RL::PluginContext* context, const TownRule* rule,
+	                                         TownRuleHandle* handle) noexcept;
+	D2RL::GameRules::Result UnregisterTownRule(const D2RL::PluginContext* context, TownRuleHandle handle) noexcept;
+
+	// Lock-free; safe on any thread.
+	[[nodiscard]] bool IsCustomTownLevel(uint32_t levelId) const noexcept;
+	[[nodiscard]] bool IsTownLevel(uint32_t levelId) const noexcept;
+
+	void QuiesceOwner(const core::OwnerKey& owner) noexcept override;
+	void FinalizeOwner(const core::OwnerKey& owner) noexcept override;
 
 private:
+	struct TownRegistration {
+		core::OwnerKey owner;
+		uint32_t       levelId = 0;
+	};
+
 	// Thread and owner checks, then the item handle.
 	D2RL::GameRules::Result ResolveItemForRead(const D2RL::PluginContext* context, D2RL::ItemHandle handle,
 	                                           void*& item) noexcept;
+	void RemoveOwnerTowns(const core::OwnerKey& owner) noexcept;
 
 	GameDataServices& services_;
+
+	std::mutex                             townMutex_;
+	std::vector<TownRegistration>          townRegistrations_;
+	std::atomic<uint32_t>                  customTownCount_ {0};
+	std::array<std::atomic<uint64_t>, 1024> townBits_ {};
 };
 
 }

@@ -4,6 +4,11 @@
 #include <openloader/gamedata/gamedata.h>
 
 #include <algorithm>
+#include <cstddef>
+
+#ifdef _MSC_VER
+#include <excpt.h>
+#endif
 
 namespace openloader::gamedata {
 
@@ -83,6 +88,45 @@ bool ReadThreadOk(const GameRuntime& runtime) noexcept {
 //): a null context with a valid output pointer returns 8.
 Result NullArgumentResult(const void* output) noexcept {
 	return output != nullptr ? Result::CallbackFault : Result::InvalidArgument;
+}
+
+// Skills maxlvl, where 0 means 20.
+uint32_t EffectiveMaxLevel(const SkillRuleFacts& rules) noexcept {
+	return rules.maxLevel != 0 ? rules.maxLevel : 20u;
+}
+
+constexpr uint32_t kMaxTownLevelId = 65535;
+
+bool IsStockTownLevel(uint32_t levelId) noexcept {
+	return levelId == 1 || levelId == 40 || levelId == 75 || levelId == 103 || levelId == 109;
+}
+
+bool SafeWriteTownRuleHandle(TownRuleHandle* handle, TownRuleHandle value) noexcept {
+#ifdef _MSC_VER
+	__try {
+		*handle = value;
+		return true;
+	} __except (EXCEPTION_EXECUTE_HANDLER) {
+		return false;
+	}
+#else
+	*handle = value;
+	return true;
+#endif
+}
+
+bool SafeReadTownRule(const TownRule* rule, TownRule& out) noexcept {
+#ifdef _MSC_VER
+	__try {
+		out = *rule;
+		return true;
+	} __except (EXCEPTION_EXECUTE_HANDLER) {
+		return false;
+	}
+#else
+	out = *rule;
+	return true;
+#endif
 }
 
 // The most sockets a cube recipe that returns the input item
@@ -371,7 +415,7 @@ Result GameRuleProvider::GetRuntimeMaxSkillLevel(const D2RL::PluginContext* cont
 	case GameRead::Unsupported:
 		return Result::Unavailable;
 	}
-	*maximum = rules.maxLevel != 0 ? rules.maxLevel : 20u;
+	*maximum = EffectiveMaxLevel(rules);
 	return Result::Success;
 }
 
@@ -416,6 +460,9 @@ Result GameRuleProvider::CanAllocateSkill(const D2RL::PluginContext* context, D2
 
 	GameRuleGame&  rulesGame = *game.gameRules;
 	const uint8_t  bank      = rulesGame.UnitBank(player);
+	if (bank == 0) {
+		return Result::Unavailable;
+	}
 	SkillRuleFacts rules;
 	switch (rulesGame.ReadSkillRules(bank, skillId, rules)) {
 	case GameRead::Ok:
@@ -444,7 +491,7 @@ Result GameRuleProvider::CanAllocateSkill(const D2RL::PluginContext* context, D2
 	if (skill != nullptr && rulesGame.SkillLevel(player, skill, false, baseLevel) != GameRead::Ok) {
 		return Result::Unavailable;
 	}
-	const uint32_t maxLevel = rules.maxLevel != 0 ? rules.maxLevel : 20u;
+	const uint32_t maxLevel = EffectiveMaxLevel(rules);
 
 	// Point cost: the skpoints calc at the current level, 1 without one.
 	int32_t cost = 1;
@@ -464,6 +511,104 @@ Result GameRuleProvider::CanAllocateSkill(const D2RL::PluginContext* context, D2
 	}
 	*allowed = cost >= 0 && cost <= points && gatesPass && baseLevel < static_cast<int32_t>(maxLevel);
 	return Result::Success;
+}
+
+Result GameRuleProvider::RegisterTownLevel(const D2RL::PluginContext* context, uint32_t levelId) noexcept {
+	if (context == nullptr || levelId == 0 || levelId > kMaxTownLevelId) {
+		return Result::InvalidArgument;
+	}
+	try {
+		core::OwnerUse use = services_.Core().Owners().Acquire(context, core::AcquirePolicy::Active);
+		if (!use || use.Snapshot().state != core::OwnerState::Loading) {
+			return Result::Unavailable;
+		}
+		if (IsStockTownLevel(levelId)) {
+			return Result::Success;
+		}
+		const core::OwnerKey& owner = use.Snapshot().key;
+		std::lock_guard       lock(townMutex_);
+		bool                  levelKnown = false;
+		for (const TownRegistration& entry : townRegistrations_) {
+			if (entry.levelId != levelId) {
+				continue;
+			}
+			if (entry.owner == owner) {
+				return Result::Success;
+			}
+			levelKnown = true;
+		}
+		townRegistrations_.push_back(TownRegistration {owner, levelId});
+		if (!levelKnown) {
+			townBits_[levelId >> 6].fetch_or(uint64_t {1} << (levelId & 63), std::memory_order_release);
+			customTownCount_.fetch_add(1, std::memory_order_release);
+		}
+		return Result::Success;
+	} catch (...) {
+		return Result::Unavailable;
+	}
+}
+
+Result GameRuleProvider::RegisterTownRule(const D2RL::PluginContext* context, const TownRule* rule,
+                                          TownRuleHandle* handle) noexcept {
+	if (handle != nullptr && !SafeWriteTownRuleHandle(handle, 0)) {
+		return Result::CallbackFault;
+	}
+	if (context == nullptr || rule == nullptr || handle == nullptr) {
+		return Result::InvalidArgument;
+	}
+	TownRule copy {};
+	if (!SafeReadTownRule(rule, copy)) {
+		return Result::CallbackFault;
+	}
+	if (copy.structSize < sizeof(TownRule) || copy.reserved != 0 || copy.callback == nullptr) {
+		return Result::InvalidArgument;
+	}
+	// Town-destination rules are not dispatched yet, so every well-formed rule fails closed.
+	return Result::Unsupported;
+}
+
+Result GameRuleProvider::UnregisterTownRule(const D2RL::PluginContext* context, TownRuleHandle handle) noexcept {
+	if (context == nullptr || handle == 0) {
+		return Result::InvalidArgument;
+	}
+	return Result::NotFound;
+}
+
+bool GameRuleProvider::IsCustomTownLevel(uint32_t levelId) const noexcept {
+	if (levelId == 0 || levelId > kMaxTownLevelId || customTownCount_.load(std::memory_order_acquire) == 0) {
+		return false;
+	}
+	return (townBits_[levelId >> 6].load(std::memory_order_acquire) & (uint64_t {1} << (levelId & 63))) != 0;
+}
+
+bool GameRuleProvider::IsTownLevel(uint32_t levelId) const noexcept {
+	return IsStockTownLevel(levelId) || IsCustomTownLevel(levelId);
+}
+
+void GameRuleProvider::QuiesceOwner(const core::OwnerKey& owner) noexcept {
+	RemoveOwnerTowns(owner);
+}
+
+void GameRuleProvider::FinalizeOwner(const core::OwnerKey& owner) noexcept {
+	RemoveOwnerTowns(owner);
+}
+
+void GameRuleProvider::RemoveOwnerTowns(const core::OwnerKey& owner) noexcept {
+	std::lock_guard lock(townMutex_);
+	for (size_t i = 0; i < townRegistrations_.size();) {
+		if (!(townRegistrations_[i].owner == owner)) {
+			++i;
+			continue;
+		}
+		const uint32_t levelId = townRegistrations_[i].levelId;
+		townRegistrations_.erase(townRegistrations_.begin() + static_cast<std::ptrdiff_t>(i));
+		const bool stillHeld = std::any_of(townRegistrations_.begin(), townRegistrations_.end(),
+		                                   [&](const TownRegistration& entry) { return entry.levelId == levelId; });
+		if (!stillHeld) {
+			townBits_[levelId >> 6].fetch_and(~(uint64_t {1} << (levelId & 63)), std::memory_order_release);
+			customTownCount_.fetch_sub(1, std::memory_order_release);
+		}
+	}
 }
 
 namespace {
@@ -497,14 +642,33 @@ Result __cdecl CanAllocateSkillThunk(const D2RL::PluginContext* context, D2RL::P
 	return provider != nullptr ? provider->CanAllocateSkill(context, player, skillId, allowed) : Result::Unavailable;
 }
 
-// Static service table: size 0x28, version 1, slots at
-// 0x08 getMaxSockets, 0x10 getTotalMaxStack, 0x18 getRuntimeMaxSkillLevel,
-// 0x20 canAllocateSkill.
-constexpr D2RL::GameRuleService kTable {
-	D2RL::GameRuleServiceSize,        D2RL::GameRuleService::AbiVersion, &GetMaxSocketsThunk, &GetTotalMaxStackThunk,
-	&GetRuntimeMaxSkillLevelThunk, &CanAllocateSkillThunk,
+Result __cdecl RegisterTownLevelThunk(const D2RL::PluginContext* context, uint32_t levelId) noexcept {
+	GameRuleProvider* provider = ActiveProvider();
+	return provider != nullptr ? provider->RegisterTownLevel(context, levelId) : Result::Unavailable;
+}
+
+Result __cdecl RegisterTownRuleThunk(const D2RL::PluginContext* context, const TownRule* rule,
+                                     TownRuleHandle* handle) noexcept {
+	GameRuleProvider* provider = ActiveProvider();
+	if (provider == nullptr) {
+		if (handle != nullptr && !SafeWriteTownRuleHandle(handle, 0)) {
+			return Result::CallbackFault;
+		}
+		return Result::Unavailable;
+	}
+	return provider->RegisterTownRule(context, rule, handle);
+}
+
+Result __cdecl UnregisterTownRuleThunk(const D2RL::PluginContext* context, TownRuleHandle handle) noexcept {
+	GameRuleProvider* provider = ActiveProvider();
+	return provider != nullptr ? provider->UnregisterTownRule(context, handle) : Result::Unavailable;
+}
+
+constexpr GameRuleServiceV050 kTable {
+	GameRuleServiceV050Size,       D2RL::GameRuleService::AbiVersion, &GetMaxSocketsThunk,     &GetTotalMaxStackThunk,
+	&GetRuntimeMaxSkillLevelThunk, &CanAllocateSkillThunk,            &RegisterTownLevelThunk, &RegisterTownRuleThunk,
+	&UnregisterTownRuleThunk,
 };
-static_assert(D2RL::GameRuleServiceSize == 0x28);
 
 }
 

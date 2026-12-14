@@ -28,6 +28,10 @@ class HookService;
 class PatchApi;
 }
 
+namespace openloader::gamedata {
+class GameRuleProvider;
+}
+
 namespace openloader::core {
 
 void RegisterHostVirtualResource(std::string virtualPath, std::string content);
@@ -131,6 +135,7 @@ public:
 	[[nodiscard]] size_t loadedCount() const noexcept override;
 	int32_t readPluginResource(const char* virtualPath, void* buffer, size_t bufferCapacity,
 	                           size_t* outBytesRead) noexcept override;
+	[[nodiscard]] bool isCustomTownLevel(uint32_t levelId) const noexcept override;
 	void    registerHostVirtualResource(std::string virtualPath, std::string content);
 	void    unregisterHostVirtualResource(std::string_view virtualPath);
 
@@ -183,6 +188,7 @@ private:
 	std::unique_ptr<Core>             core_;
 	ServiceTables                     tables_;
 	gamedata::GameData                gamedata_;
+	std::atomic<const gamedata::GameRuleProvider*> gameRules_ {nullptr};
 	const GameSymbols                 symbols_ {host_};
 	CoreEventHub                      events_;
 	std::vector<std::unique_ptr<ServiceFamily>> families_;

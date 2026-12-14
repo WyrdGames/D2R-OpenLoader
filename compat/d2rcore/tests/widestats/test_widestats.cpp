@@ -669,7 +669,7 @@ int32_t stub_CollectStatSnapshot(uint8_t, uint64_t, int32_t, int32_t, void* tmp)
 uint32_t* stub_AdvanceUnitSeed(void*) { return g_seed_pair; }
 uint32_t* stub_AdvanceItemSeed(void*) { return g_seed_pair; }
 void stub_CombatTrace(void*, void*, void*, const char*) {}
-int32_t stub_EvalSkillCalc(uint8_t, void*, int32_t, int32_t) { return 0; }
+int32_t stub_EvalSkillCalc(uint8_t, void*, int32_t, uint32_t, int32_t) { return 0; }
 int32_t stub_CostWaiverCheck(void*, int32_t) { return 0; }
 void* stub_SkillDescRow(uint8_t, int32_t) { return &g_skill_desc; }
 int32_t stub_UnitPlayerClass(void*) { return g_unit_player_class; }

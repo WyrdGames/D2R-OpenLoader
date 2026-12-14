@@ -4,6 +4,7 @@
 #include "companion_resources.h"
 
 #include <openloader/api/ol_dispatch.h>
+#include <openloader/gamedata/game_rules.h>
 #include <openloader/gamedata/gamedata.h>
 #include <openloader/runtime/runtime_services.h>
 
@@ -348,6 +349,7 @@ bool HostSession::Link() {
 		}
 		AddFamily(std::make_unique<RuntimeEventsFamily>(events_));
 		gameServices->Bind(gamedata_);
+		gameRules_.store(&gameServices->GameRules(), std::memory_order_release);
 	} catch (...) {
 		Unlink();
 		return false;
@@ -365,6 +367,7 @@ bool HostSession::Link() {
 }
 
 void HostSession::Unlink() noexcept {
+	gameRules_.store(nullptr, std::memory_order_release);
 	if (hub_ != nullptr) {
 		for (auto it = sinks_.rbegin(); it != sinks_.rend(); ++it) {
 			hub_->removeSink(**it);
@@ -611,6 +614,11 @@ int32_t HostSession::readPluginResource(const char* virtualPath, void* buffer, s
 	} catch (...) {
 		return OL_ERR_INTERNAL;
 	}
+}
+
+bool HostSession::isCustomTownLevel(uint32_t levelId) const noexcept {
+	const gamedata::GameRuleProvider* rules = gameRules_.load(std::memory_order_acquire);
+	return rules != nullptr && rules->IsCustomTownLevel(levelId);
 }
 
 bool HostSession::find(const void* pluginContext, internal::OwnerRef& out) const noexcept {

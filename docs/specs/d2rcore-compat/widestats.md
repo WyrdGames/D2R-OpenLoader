@@ -249,7 +249,7 @@ Does nothing unless the parent is extended.
 | `game.fn.AdvanceUnitSeed(unit)` | advance the unit's random seed; returns the new state |
 | `game.fn.AdvanceItemSeed(item)` | advance the item's seed; return its new 32-bit state |
 | `game.fn.CombatTrace(game, attacker, defender, label)` | diagnostic combat trace |
-| `game.fn.EvalSkillCalc(dataCtx, unit, calcId, arg)` | evaluate a skill calculation expression |
+| `game.fn.EvalSkillCalc(dataCtx, unit, calcId, skillId, level)` | evaluate a skill calculation expression |
 | `game.fn.CostWaiverCheck(unit, flag)` | cost waiver predicate |
 | `game.fn.UiText.*`, `game.fn.UiTextFilter(name)` | text output |
 | `game.fn.Log(category, module, text)` | game log |
@@ -924,7 +924,7 @@ Inputs: the forwarded argument set {unit, skillId, attacker, defender, mode, sta
 3. `chance = eff(attacker, statKey)` with fMin. If `chance ≤ 0` → 0.
 4. Advance the attacker's seed with `game.fn.AdvanceUnitSeed(attacker)`. `roll = (u32)seed mod 100`.
 5. Emit `game.fn.CombatTrace(g, attacker, defender, "ApplyMirroredBladesCrushingBlow")`.
-6. If `roll < chance`: evaluate two terms with `game.fn.EvalSkillCalc(dataCtx, attacker, calcId, arg)` using `game.field.SkillRow.calcA[mode == game.const.MirroredBladesAltMode ? 1 : 0]` and `game.field.SkillRow.calcB`, pass them in the damage block to §7.3, and return its result. Else return 0.
+6. If `roll < chance`: evaluate two terms with `game.fn.EvalSkillCalc(dataCtx, attacker, calcId, skillId, arg)` (the forwarded `arg` is the level) using `game.field.SkillRow.calcA[mode == game.const.MirroredBladesAltMode ? 1 : 0]` and `game.field.SkillRow.calcB`, pass them in the damage block to §7.3, and return its result. Else return 0.
 
 ### 6.2 Timed stat effect
 

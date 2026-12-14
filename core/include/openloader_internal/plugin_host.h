@@ -83,6 +83,8 @@ public:
         }
         return OL_ERR_UNAVAILABLE;
     }
+    // Lock-free; any thread while attached.
+    [[nodiscard]] virtual bool isCustomTownLevel(uint32_t /*levelId*/) const noexcept { return false; }
 };
 
 struct OwnerRef {
