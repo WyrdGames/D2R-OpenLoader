@@ -9,7 +9,6 @@
 #include <cstring>
 #include <cwchar>
 #include <filesystem>
-#include <fstream>
 #include <functional>
 #include <mutex>
 #include <string>
@@ -466,7 +465,7 @@ private:
     std::string driverConfig_;
     const olpar_driver_api* api_{nullptr};
 
-    std::vector<uint8_t> fileData_;
+    ol::mapper::ImageFile imageFile_;
     ol::mapper::ParsedImage img_{};
     ol::mapper::MappedImage mapped_{};
     std::string imageSha_;
@@ -668,14 +667,14 @@ void Worker::writePageHashes(olpar_phase phase, const Snapshot& snap) {
 }
 
 void Worker::prepareImageFile() {
-    std::ifstream f(fs::path(opt_.image), std::ios::binary);
-    if (!f) fail(OLPAR_EXIT_USAGE, "cannot open --image");
-    fileData_.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
-    imageSha_ = ol::mapper::sha256Hex(fileData_);
+    auto opened = ol::mapper::openImageFile(utf8(opt_.image));
+    if (!opened.ok) fail(OLPAR_EXIT_USAGE, "cannot open --image: " + opened.diagnostic);
+    imageFile_ = std::move(opened.file);
+    imageSha_ = ol::mapper::sha256Hex(imageFile_.bytes);
     std::string want = utf8(opt_.imageSha);
     for (char& ch : want) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
     if (want != imageSha_) fail(OLPAR_EXIT_IMAGE_SHA, "image sha256 " + imageSha_ + " does not match --image-sha256");
-    auto vr = ol::mapper::validatePe64(fileData_.data(), fileData_.size(), img_);
+    auto vr = ol::mapper::validatePe64(imageFile_.bytes.data(), imageFile_.bytes.size(), img_);
     if (!vr.ok) fail(OLPAR_EXIT_USAGE, "image is not a valid PE64: " + vr.diagnostic);
     ctx_.tlsDirRva = img_.opt.NumberOfRvaAndSizes > ol::mapper::kDirEntryTls
                          ? img_.opt.DataDirectories[ol::mapper::kDirEntryTls].VirtualAddress
@@ -750,7 +749,7 @@ void Worker::mapPhase() {
     const std::string importName = utf8(opt_.importName);
     const ol::mapper::ImportRedirect redirects[] = {{importName.c_str(), corePath}, {nullptr, nullptr}};
     ol::mapper::HandoffProfile profile{"parity", "", redirects, nullptr, nullptr, nullptr};
-    auto mr = ol::mapper::mapPe64(fileData_, img_, &profile);
+    auto mr = ol::mapper::mapImageFile(imageFile_, img_, &profile);
     watchdog_.disarm();
     double ms = msSince(t0);
     {

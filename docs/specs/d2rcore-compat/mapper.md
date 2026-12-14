@@ -182,47 +182,56 @@ The launcher logs `OL-GAME-DATA status=ok|refused version data_build config_buil
 
 After validation passes, the mapper maps the image into the current process's virtual address space.
 
-### 6.1 Virtual memory reservation
+The image is mapped as a real image section: the view is `MEM_IMAGE`, backed by the file on disk, and has a loader data-table entry. The mapper never copies file bytes into private memory, and there is no `MEM_PRIVATE` fallback.
 
-1. Call `VirtualAlloc(preferredBase, SizeOfImage, MEM_RESERVE, PAGE_NOACCESS)` where `preferredBase` is the optional header's `ImageBase`.
-2. If the preferred base is unavailable (returns NULL), call `VirtualAlloc(NULL, SizeOfImage, MEM_RESERVE, PAGE_NOACCESS)` to let the OS choose a base.
-3. If both fail, abort with exit code 20.
-4. Record `actualBase` = the returned address.
+### 6.1 Opening the image file (`openImageFile`)
 
-### 6.2 Header mapping
+1. `openImageFile(utf8Path)` converts the UTF-8 path to UTF-16 and opens the file for reading with share mode `FILE_SHARE_READ` only. While the handle is open, nobody can open the file for writing or delete it.
+2. The whole file is read through that handle. These bytes are what sections 4 and 5 validate and hash, and what section 6.3 compares the view against.
+3. A failed open or read is exit code 1, with a diagnostic that carries the system error (for example `ERROR_SHARING_VIOLATION` when a writer already holds the file).
+4. The result is a move-only `ImageFile`. A successful `mapImageFile` takes over the handle, which stays open until the image is freed; the bytes stay with the caller.
 
-1. Call `VirtualAlloc(actualBase, SizeOfHeaders, MEM_COMMIT, PAGE_READWRITE)` to commit the header region.
-2. Copy the first `SizeOfHeaders` bytes of the file to `actualBase`.
-3. Set the header region protection to `PAGE_READONLY` via `VirtualProtect`.
+### 6.2 Loading the image section (`mapImageFile`)
 
-### 6.3 Section mapping
+1. Call `LoadLibraryExW(path, NULL, DONT_RESOLVE_DLL_REFERENCES)`. The system loader creates the `SEC_IMAGE` view, lays out headers, sections and zero-filled tails, and adds an `LDR_DATA_TABLE_ENTRY`. It does not resolve imports, call the entry point or run the image's TLS callbacks, so sections 6.5, 6.6 and 6.8 remain the mapper's work.
+2. If the call fails, abort with exit code 20 and the system error (or exit code 22 when `ERROR_INVALID_ADDRESS` occurs on an image with no relocation directory).
+3. `VirtualQuery(actualBase)` MUST report `Type == MEM_IMAGE` and `AllocationBase == actualBase`. Otherwise abort with exit code 27.
+4. The loader chooses `actualBase`. It is normally the preferred `ImageBase` but need not be (section 6.4).
 
-For each section, in order:
+### 6.3 View verification and section protections
 
-1. Compute the section's virtual address: `sectionVA = actualBase + section.VirtualAddress`.
-2. Compute the commit size: `commitSize = align_up(max(section.VirtualSize, section.SizeOfRawData), page_size)`, but not exceeding `SizeOfImage - section.VirtualAddress`.
-3. Call `VirtualAlloc(sectionVA, commitSize, MEM_COMMIT, PAGE_READWRITE)` to commit the section's pages.
-4. If `section.SizeOfRawData > 0`, copy `min(section.SizeOfRawData, section.VirtualSize)` bytes from file offset `section.PointerToRawData` to `sectionVA`.
-5. If `section.VirtualSize > section.SizeOfRawData`, the remaining bytes are already zero (from `VirtualAlloc`).
-6. Apply the final page protection based on `section.Characteristics`:
-   - `IMAGE_SCN_MEM_EXECUTE | IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_WRITE` → `PAGE_EXECUTE_READWRITE`
+**Verification.** Before writing to the view, the mapper proves that it holds the hashed file.
+
+1. Let `kernelDelta` be the `ImageBase` in the view's header minus the `ImageBase` in the file. It is non-zero when the kernel has already relocated the image's pages (address space layout randomisation) and rewritten the header field.
+2. Build the expected image from the file bytes: the headers, then `min(SizeOfRawData, VirtualSize)` bytes of each section at its RVA, the rest zero.
+3. If `kernelDelta` is non-zero, apply the base relocations to the expected image with `kernelDelta` and set its header `ImageBase` to the view's value.
+4. Compare the headers, each section's file-backed range and each zero-filled tail byte for byte.
+5. The one exemption is the 8-byte `/GS` stack guard slot referenced by the Load Config directory: the loader initializes its value on load.
+6. Any other difference aborts with exit code 27 and a diagnostic naming the first differing RVA.
+
+**Protections.** The view's pages are copy-on-write. The mapper changes them only with `VirtualProtect`, and they stay `MEM_IMAGE` after a write.
+
+1. For the fixups of sections 6.4–6.8, set each section (and the header page, if it is rewritten) to `PAGE_WRITECOPY`.
+2. Afterwards, apply each section's final protection from its `Characteristics`:
+   - `IMAGE_SCN_MEM_EXECUTE | IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_WRITE` → `PAGE_EXECUTE_WRITECOPY`
    - `IMAGE_SCN_MEM_EXECUTE | IMAGE_SCN_MEM_READ` → `PAGE_EXECUTE_READ`
    - `IMAGE_SCN_MEM_EXECUTE | IMAGE_SCN_MEM_WRITE` → `PAGE_EXECUTE_WRITECOPY`
    - `IMAGE_SCN_MEM_EXECUTE` → `PAGE_EXECUTE`
-   - `IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_WRITE` → `PAGE_READWRITE`
+   - `IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_WRITE` → `PAGE_WRITECOPY`
    - `IMAGE_SCN_MEM_READ` → `PAGE_READONLY`
    - `IMAGE_SCN_MEM_WRITE` → `PAGE_WRITECOPY`
    - No memory flags → `PAGE_NOACCESS`
-   - `IMAGE_SCN_MEM_NOT_CACHED` additionally ORs in `PAGE_NOCACHE`.
-7. If `VirtualProtect` fails, abort with exit code 21.
+   - `IMAGE_SCN_MEM_NOT_CACHED` is ignored: no `PAGE_NOCACHE`, matching the native loader.
+3. Restore the header page to `PAGE_READONLY` and call `FlushInstructionCache`.
+4. If `VirtualProtect` fails, abort with exit code 21.
 
 ### 6.4 Base relocation processing
 
-If `actualBase != preferredBase` (the image was not loaded at its preferred base):
+Let `appliedDelta` be `actualBase` minus the `ImageBase` in the view's header (as a signed 64-bit value). The loader need not relocate an executable image that it loads away from its preferred base. If `appliedDelta` is non-zero, the mapper relocates it:
 
 1. Locate the base relocation directory: data directory entry index 5 (`IMAGE_DIRECTORY_ENTRY_BASERELOC`).
-2. If the directory RVA is zero or the directory size is zero, and `actualBase != preferredBase`, abort with exit code 22 ("image requires relocation but has no relocation directory").
-3. Compute `delta = actualBase - preferredBase` (as a signed 64-bit value).
+2. If the directory RVA is zero or the directory size is zero, abort with exit code 22 ("image requires relocation but has no relocation directory").
+3. Use `delta = appliedDelta`, and after the last fixup set the header `ImageBase` to `actualBase`.
 4. Walk the relocation blocks. Each block starts with:
    - `VirtualAddress` (uint32): the page RVA.
    - `SizeOfBlock` (uint32): total size of this block including the header (minimum 8).
@@ -286,7 +295,7 @@ If `actualBase != preferredBase` (the image was not loaded at its preferred base
 3. The directory contains an array of `RUNTIME_FUNCTION` structures (12 bytes each: `BeginAddress`, `EndAddress`, `UnwindInfoAddress`, all as uint32 RVAs).
 4. Compute the number of entries: `directory.Size / sizeof(RUNTIME_FUNCTION)`.
 5. Call `RtlAddFunctionTable(functionTable, entryCount, actualBase)` where `functionTable` points to the `RUNTIME_FUNCTION` array in the mapped image.
-6. If `RtlAddFunctionTable` returns FALSE, log a warning (non-fatal; SEH may not work correctly in the mapped image but this is not necessarily a launch failure).
+6. If `RtlAddFunctionTable` returns FALSE, abort with exit code 21. An image without its unwind data is not launched.
 7. At teardown, call `RtlDeleteFunctionTable` to unregister.
 
 ### 6.8 TLS directory handling
@@ -308,6 +317,7 @@ If `actualBase != preferredBase` (the image was not loaded at its preferred base
    - Copy the new template into the mapping thread's block, `TEB->ThreadLocalStoragePointer[hostIndex]`. Then, for every other thread of the process: open it for suspend/resume and limited query, suspend it, confirm it is still running (`STILL_ACTIVE`), read its TEB and copy the template into its block under SEH, then resume it and close the handle. A thread without a block yet receives it from the rewritten template. A fault while copying refuses the image with exit code 26.
    - Write the host's TLS index into the `AddressOfIndex` slot.
    All of this happens before any image code runs.
+   The mapper's own path to `ol_tls_host.dll` comes from `GetModuleHandleExW(FROM_ADDRESS | UNCHANGED_REFCOUNT)` on one of its own functions, then `GetModuleFileNameW` of that module, never from `GetModuleFileNameW(NULL)`, so it does not depend on process image identity (section 6.9).
 6. **Protection:** apply the final section protections (section 6.3) and call `FlushInstructionCache` before any image code runs, so TLS callbacks execute from their executable pages.
 7. **TLS callback invocation:**
    - Take the loader lock (`LdrLockLoaderLock`, resolved from ntdll at run time) and hold it while binding and running the process-attach callbacks. Bind the image to the host with its base and its null-terminated callback array. The host then forwards `DLL_THREAD_ATTACH` (2) and `DLL_THREAD_DETACH` (3) for every thread to each image callback, in array order, each call guarded by SEH (`__C_specific_handler` from ntdll, since the host has no CRT). Thread notifications also run under the loader lock, so none reaches the image before its process attach has finished.
@@ -315,6 +325,36 @@ If `actualBase != preferredBase` (the image was not loaded at its preferred base
    - Call each callback with `DllHandle = actualBase`, `Reason = DLL_PROCESS_ATTACH` (1), `Reserved = NULL`, in array order.
    - A callback that raises an exception during `DLL_PROCESS_ATTACH` is caught (via SEH `__try`/`__except`) and logged as a warning; the mapper continues to the next callback. A failing TLS callback does NOT abort the launch.
 8. At teardown, under the loader lock, unbind the image from the host and then call each TLS callback with `Reason = DLL_PROCESS_DETACH` (0) in reverse order, so no thread notification follows process detach. The host's TLS index is not freed and no TLS storage is released: the loader owns every thread's block.
+
+### 6.9 Process image identity
+
+Code in the process expects `GetModuleHandleW(NULL)` to return the base of the program that is running. The launcher makes it return the mapped image's base (`exeBase`).
+
+**API** (`ol_mapper/process_identity.h`):
+
+- `alignProcessIdentity(mapped)`: requires a `MEM_IMAGE` view with a loader module record and is idempotent. Under `LdrLockLoaderLock` it replaces `PEB->ImageBaseAddress` with `exeBase` and remembers the previous value. It then checks that `GetModuleHandleW(NULL) == exeBase`; if not, it puts the previous value back and fails with exit code 28.
+- `restoreProcessIdentity(mapped)`: compare-and-swaps the previous value back. If the field no longer holds `exeBase`, it logs an error and leaves it.
+- `snapshotProcessIdentity(exeBase)`: reports what documented APIs return, for log lines.
+
+No loader data-table entry is written. The entry that `LoadLibraryExW` created (section 6.2) is what lets module APIs that start from `PEB->ImageBaseAddress` find the image. `ProcessParameters` (image path and command line) is unchanged, so the DLL search path is unaffected.
+
+**Ordering.** The launcher aligns right after mapping and before loading the core, so plugins see the aligned identity during attach. On failure it frees the image and exits with code 28. `freeMappedImage` restores before unmapping (section 8.3). The parity worker maps images but does not align identity.
+
+**Behaviour while aligned:**
+
+| Call or event | Windows | Wine / Proton |
+|---|---|---|
+| `GetModuleHandleW(NULL)` | `exeBase` | `exeBase` |
+| `GetModuleHandleExW(..., NULL)` | `exeBase` | `exeBase` |
+| `GetModuleFileNameW(NULL)` | non-empty valid path; expected to be the launcher's | non-empty valid path: the mapped image's file |
+| `GetModuleFileNameW(exeBase)` | the image's file | the image's file |
+| Creating and exiting threads | safe | safe |
+
+`GetModuleFileNameW(NULL)` is therefore platform-defined. Threads may be created before or during alignment and may exit during it or after restore.
+
+**Launcher invariant.** A thread that exits while the identity is aligned may skip the launcher executable's `thread_local` destructors (observed under Wine and Proton). Every `thread_local` in the launcher executable, including code linked statically into it, MUST therefore have a trivial destructor. DLLs are not affected.
+
+**Plugin-author contract.** Use `ctx->exeBase` for the game base. Do not rely on `GetModuleFileNameW(NULL)` pointing to a specific directory across platforms.
 
 ---
 
@@ -413,11 +453,16 @@ After the entry point returns (or the process is otherwise terminating):
 
 1. Call `callbacks.onShutdown()` if it is non-NULL (and has not already been called).
 2. Call `ol_host_detach()`. This restores all hooks and page protections inside the mapped image.
-3. Unbind the image from the static TLS host and invoke TLS callbacks with `DLL_PROCESS_DETACH` in reverse order (section 6.8), while their unwind data is still registered.
-4. Call `RtlDeleteFunctionTable` for the exception directory (section 6.7).
-5. Call `VirtualFree(actualBase, 0, MEM_RELEASE)` to release the mapped image.
-6. Call `FreeLibrary` on the core DLL.
-7. Exit with the entry point's return value, or the appropriate error code.
+3. Call `freeMappedImage`, which runs in this order:
+   1. Unbind the image from the static TLS host and invoke TLS callbacks with `DLL_PROCESS_DETACH` in reverse order (section 6.8), while their unwind data is still registered and the identity is still aligned.
+   2. `restoreProcessIdentity` (section 6.9), so the PEB never points at an unloaded image.
+   3. `RtlDeleteFunctionTable` for the exception directory (section 6.7).
+   4. `FreeLibrary` on the mapped image.
+   5. `CloseHandle` on the image file (section 6.1).
+4. Call `FreeLibrary` on the core DLL.
+5. Exit with the entry point's return value, or the appropriate error code.
+
+When the image ends the process itself through `ExitProcess`, nothing is freed: the view and the aligned identity remain until the process ends.
 
 ---
 
@@ -538,13 +583,15 @@ The mapper installs a vectored exception handler as a last resort. If an unhandl
 | 14 | Game data unusable: `--game-dir` has no usable `.build.info` or CASC `Data/` |
 | 15 | `.build.info` and `Data/` describe different builds |
 | 16 | Data build refused by the data policy, or the policy failed to parse |
-| 20 | Virtual memory reservation failed |
-| 21 | Section mapping or page protection failed |
+| 20 | The image could not be loaded as an image section (section 6.2) |
+| 21 | Page protection or exception-table registration failed |
 | 22 | Base relocation error (missing directory or malformed) |
 | 23 | Import DLL load failed |
 | 24 | Unresolved import |
 | 25 | PE validation failed (any check in section 4) |
 | 26 | Static TLS host refused the image's TLS (section 6.8) |
+| 27 | The view is not `MEM_IMAGE` or differs from the hashed file (sections 6.2, 6.3) |
+| 28 | Process image identity alignment failed (section 6.9) |
 | 30 | Failed to load OpenLoaderCore.dll |
 | 31 | Missing export in OpenLoaderCore.dll |
 | 32 | ol_host_attach failed |
@@ -767,6 +814,30 @@ All tests use `ol_fakegame.exe` or synthetic PE64 test fixtures. No real game im
 **Steps:** Resolve the TLS layout and check it against a static TLS capacity and alignment.
 **Expected:** Alignment 32 and the callback array RVA are reported; the check fails on alignment above the limit and on a capacity one byte short, and passes otherwise. Code 15 fails resolution.
 
+### Image view vectors
+
+Each maps a synthetic fixture written to a temporary file.
+
+| ID | Case | Expected |
+|---|---|---|
+| `iv01_sec_image_type` | Minimal fixture | `Type == MEM_IMAGE`, `AllocationBase == base`, base is the preferred base, entry returns 0 |
+| `iv02_section_protections` | Multi-section fixture | `.text` is `PAGE_EXECUTE_READ`, `.rdata` and the headers `PAGE_READONLY`, `.data` `PAGE_WRITECOPY` or `PAGE_READWRITE` |
+| `iv03_relocated_dynamic_base` | Dynamic-base fixture with a DIR64 fixup, preferred base blocked | Maps elsewhere; the slot moves by `base - ImageBase`; the header `ImageBase` equals the base |
+| `iv04_verify_rejects_mismatch` | The in-memory file bytes are altered before mapping | Exit code 27 |
+| `iv05_writer_excluded` | Open for writing while the `ImageFile` is held | `ERROR_SHARING_VIOLATION` |
+| `iv06_patch_stays_image` | Patch a `.rdata` slot and a `.text` byte after `VirtualProtect` | The pages stay `MEM_IMAGE` |
+| `iv07_free_unmaps` | Free the image | The range is `MEM_FREE` and the file can be deleted |
+| `iv08_seh_through_view` | Fixture code with unwind data faults inside `__try` | The exception is caught |
+
+### Process identity vectors
+
+| ID | Case | Expected |
+|---|---|---|
+| `id01_align_restore` | Align, then free | `GetModuleHandleW(NULL)` is the image base while aligned and the original value afterwards |
+| `id02_requires_image` | Align a `MappedImage` that points at private memory, then at an image-section view with no loader record | Exit code 28; the PEB is unchanged |
+| `id03_launcher_paths_stable` | Self-path lookups by address while aligned | The static TLS host path and the module of the caller's own code are unchanged |
+| `id04_characterize_gmfn_null` | `GetModuleFileNameW(NULL)` and `GetModuleHandleExW(0, NULL)` while aligned | Results are printed; no crash, and any returned path is non-empty and valid |
+
 ---
 
 ## 14. Security Considerations
@@ -793,7 +864,7 @@ The mapper and launcher make zero network connections during normal operation. A
 
 ### 14.6 W^X awareness
 
-Section protection mapping (section 6.3) respects the principle that pages should not be both writable and executable simultaneously during normal operation. During mapping, sections are committed as `PAGE_READWRITE`, data is copied, and then the final (potentially executable) protection is applied. Import table resolution temporarily sets IAT pages to writable and restores the original protection afterwards. Base relocation processing similarly uses temporary write access.
+Section protection mapping (section 6.3) respects the principle that pages should not be both writable and executable simultaneously during normal operation; only a section whose own characteristics ask for both gets both. During fixups (relocations, imports, TLS index) sections are temporarily `PAGE_WRITECOPY`, and the final (potentially executable) protection is applied afterwards.
 
 ---
 
@@ -873,7 +944,7 @@ tests/mapper/
 
 ### 15.2 Dependencies
 
-- **Windows SDK:** `VirtualAlloc`, `VirtualFree`, `VirtualProtect`, `LoadLibraryA`, `LoadLibraryW`, `GetProcAddress`, `FreeLibrary`, `RtlAddFunctionTable`, `RtlDeleteFunctionTable`, `TlsAlloc`, `TlsSetValue`, `TlsFree`.
+- **Windows SDK:** `CreateFileW`, `VirtualQuery`, `VirtualProtect`, `LoadLibraryExW`, `LoadLibraryA`, `LoadLibraryW`, `GetProcAddress`, `FreeLibrary`, `RtlAddFunctionTable`, `RtlDeleteFunctionTable`, `TlsAlloc`, `TlsSetValue`, `TlsFree`.
 - **OpenLoader SDK:** `<openloader/host/attach.h>` (MIT, frozen v1).
 - **SHA-256:** A minimal, vendored SHA-256 implementation (e.g. from a public-domain or MIT-licensed source), or the Windows `BCryptHashData` API.
 - **TOML parser:** `toml++` (already a project dependency) for manifest parsing.
@@ -908,7 +979,7 @@ The following are NEVER part of this specification and MUST NOT be implemented:
 - Any network communication.
 - Any game-specific addresses, RVAs or struct offsets.
 - Any Blizzard struct layouts or field offsets.
-- Any module-identity redirect or module-lookup hooking.
+- Any module-lookup hooking, or module-identity redirection beyond the single image-base field of section 6.9.
 - PE32 (32-bit) support. Only PE64 (x64) is supported.
 - ELF, Mach-O or any non-PE format.
 - Kernel-mode mapping or driver loading.
@@ -944,16 +1015,15 @@ The host image is a file the user supplies. The mapper never downloads, generate
 | `IMAGE_SCN_MEM_EXECUTE` | `0x20000000` | Section 6.3 |
 | `IMAGE_SCN_MEM_READ` | `0x40000000` | Section 6.3 |
 | `IMAGE_SCN_MEM_WRITE` | `0x80000000` | Section 6.3 |
-| `IMAGE_SCN_MEM_NOT_CACHED` | `0x04000000` | Section 6.3 |
-| `PAGE_NOACCESS` | `0x01` | Section 6.1, 6.3 |
-| `PAGE_READONLY` | `0x02` | Section 6.2, 6.3 |
-| `PAGE_READWRITE` | `0x04` | Section 6.2, 6.3 |
+| `IMAGE_SCN_MEM_NOT_CACHED` | `0x04000000` | Section 6.3 (ignored) |
+| `DONT_RESOLVE_DLL_REFERENCES` | `0x01` | Section 6.2 |
+| `MEM_IMAGE` | `0x1000000` | Sections 6.2, 6.9 |
+| `PAGE_NOACCESS` | `0x01` | Section 6.3 |
+| `PAGE_READONLY` | `0x02` | Section 6.3 |
 | `PAGE_WRITECOPY` | `0x08` | Section 6.3 |
 | `PAGE_EXECUTE` | `0x10` | Section 6.3 |
 | `PAGE_EXECUTE_READ` | `0x20` | Section 6.3 |
-| `PAGE_EXECUTE_READWRITE` | `0x40` | Section 6.3 |
 | `PAGE_EXECUTE_WRITECOPY` | `0x80` | Section 6.3 |
-| `PAGE_NOCACHE` | `0x200` | Section 6.3 |
 | `DLL_PROCESS_ATTACH` | 1 | Section 6.8 |
 | `DLL_PROCESS_DETACH` | 0 | Section 6.8 |
 
@@ -967,7 +1037,7 @@ This table shows how the mapper's internal state maps to the `ol_host_attach_inf
 |---|---|
 | `structSize` | `sizeof(ol_host_attach_info)` (compile-time) |
 | `interfaceVersion` | `min(OL_HOST_ATTACH_INTERFACE_VERSION, ol_host_get_interface_version())` |
-| `moduleBase` | `actualBase` from section 6.1 |
+| `moduleBase` | `actualBase` from section 6.2 |
 | `moduleSize` | `SizeOfImage` from PE optional header |
 | `imageKey` | Handoff profile's `imageKey` |
 | `manifestPath` | `--manifest` argument or default |
