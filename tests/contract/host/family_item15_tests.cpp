@@ -594,19 +594,30 @@ GAMEDATA_TEST(AnyMissingSymbolLeavesItem15Unavailable) {
 	const std::vector<std::string> names = RequestedNames();
 	CHECK(!names.empty());
 	int itemOnlyCount = 0;
+	int ruleOnlyCount = 0;
+	{
+		Rig baseline;
+		baseline.Start();
+		CHECK(baseline.Query(D2RL::ServiceId::GameRule) == D2RL::ServiceQueryResult::Success);
+	}
 	for (const std::string& name : names) {
 		Rig rig;
 		rig.game.omit = name;
 		rig.Start();
 		const bool itemOff      = rig.Query(D2RL::ServiceId::Item) == D2RL::ServiceQueryResult::Unavailable;
 		const bool inventoryOff = rig.Query(D2RL::ServiceId::Inventory) == D2RL::ServiceQueryResult::Unavailable;
-		CHECK(itemOff || inventoryOff);
+		const bool ruleOff      = rig.Query(D2RL::ServiceId::GameRule) == D2RL::ServiceQueryResult::Unavailable;
+		CHECK(itemOff || inventoryOff || ruleOff);
+		if (ruleOff && !itemOff && !inventoryOff) {
+			++ruleOnlyCount;
+		}
 		CHECK(rig.host.log.Contains(name));
 		if (itemOff && rig.Query(D2RL::ServiceId::ItemInteraction) == D2RL::ServiceQueryResult::Success) {
 			++itemOnlyCount;
 		}
 	}
 	CHECK(itemOnlyCount > 0);
+	CHECK(ruleOnlyCount > 0);
 }
 
 GAMEDATA_TEST(NoRuntimeEnablesNothing) {

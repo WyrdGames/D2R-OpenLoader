@@ -388,6 +388,12 @@ GAMEDATA_TEST(AnyMissingSymbolDisablesAffectedServices) {
 	int unitOnlyDisables  = 0;
 	int inventoryDisables = 0;
 	int itemDisables      = 0;
+	int ruleOnlyDisables  = 0;
+	{
+		Rig baseline;
+		baseline.Start();
+		CHECK(baseline.Query(D2RL::ServiceId::GameRule) == D2RL::ServiceQueryResult::Success);
+	}
 	for (const std::string& name : names) {
 		Rig rig;
 		rig.game.omit = name;
@@ -395,11 +401,16 @@ GAMEDATA_TEST(AnyMissingSymbolDisablesAffectedServices) {
 		const bool interactionOff = rig.Query(D2RL::ServiceId::ItemInteraction) == D2RL::ServiceQueryResult::Unavailable;
 		const bool inventoryOff   = rig.Query(D2RL::ServiceId::Inventory) == D2RL::ServiceQueryResult::Unavailable;
 		const bool itemOff        = rig.Query(D2RL::ServiceId::Item) == D2RL::ServiceQueryResult::Unavailable;
-		CHECK(interactionOff || inventoryOff || itemOff);
+		const bool ruleOff        = rig.Query(D2RL::ServiceId::GameRule) == D2RL::ServiceQueryResult::Unavailable;
+		CHECK(interactionOff || inventoryOff || itemOff || ruleOff);
+		if (ruleOff && !interactionOff && !inventoryOff && !itemOff) {
+			++ruleOnlyDisables;
+		}
 		CHECK(rig.host.log.Contains(name));
 		if (interactionOff) {
 			CHECK(inventoryOff);
 			CHECK(itemOff);
+			CHECK(ruleOff);
 			CHECK(rig.family == nullptr);
 			++unitOnlyDisables;
 		} else {
@@ -415,6 +426,7 @@ GAMEDATA_TEST(AnyMissingSymbolDisablesAffectedServices) {
 	CHECK(unitOnlyDisables > 0);
 	CHECK(inventoryDisables > 0);
 	CHECK(itemDisables > 0);
+	CHECK(ruleOnlyDisables > 0);
 }
 
 GAMEDATA_TEST(FullResolverEnablesInventory) {
