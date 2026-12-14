@@ -164,8 +164,9 @@ size_t WorkerRegistry::StopMatching(const std::function<bool(const Worker&)>& ma
 				worker->thread.detach();
 			} else {
 				// The worker already unwound out of plugin code into host fault reporting;
-				// join it so it never touches a destroyed session.
-				worker->thread.join();
+				// keep StopOwner bounded by timeout while StopAll still joins it before teardown.
+				std::lock_guard lock(mutex_);
+				retiring_.push_back(worker);
 			}
 		}
 	}
