@@ -220,20 +220,21 @@ struct NavLinks {
 	return out;
 }
 
-[[nodiscard]] std::string BuildCarouselRow(std::string_view baseName, std::string_view label, std::string_view msgKey,
-                                           std::string_view upTarget, std::string_view downLeftTarget,
-                                           std::string_view downRightTarget = {}) {
-	const std::string      base(baseName);
-	const std::string      leftName   = base + "Left";
-	const std::string      rightName  = base + "Right";
-	const std::string      leftMsg    = std::string("PanelManager:OpenPanel:OLSettings:Step_") + std::string(msgKey) + "_Dec";
-	const std::string      rightMsg   = std::string("PanelManager:OpenPanel:OLSettings:Step_") + std::string(msgKey) + "_Inc";
-	const std::string_view rightDown  = downRightTarget.empty() ? downLeftTarget : downRightTarget;
-	const NavLinks         leftNav    = {upTarget, downLeftTarget, {}, rightName};
-	const NavLinks         rightNav   = {upTarget, rightDown, leftName, {}};
+// leftNav.right and rightNav.left are filled in with the row's other arrow.
+[[nodiscard]] std::string BuildCarouselRowNav(std::string_view baseName, std::string_view label,
+                                              std::string_view msgKey, NavLinks leftNav, NavLinks rightNav,
+                                              std::string_view rowName = {}) {
+	const std::string base(baseName);
+	const std::string row       = rowName.empty() ? ("Row " + base) : std::string(rowName);
+	const std::string leftName  = base + "Left";
+	const std::string rightName = base + "Right";
+	const std::string leftMsg   = std::string("PanelManager:OpenPanel:OLSettings:Step_") + std::string(msgKey) + "_Dec";
+	const std::string rightMsg  = std::string("PanelManager:OpenPanel:OLSettings:Step_") + std::string(msgKey) + "_Inc";
+	leftNav.right               = rightName;
+	rightNav.left               = leftName;
 
 	std::string out;
-	out += "{\"type\":\"TableRowWidget\",\"name\":" + JsonQuote("Row " + base) + ",\"children\":[";
+	out += "{\"type\":\"TableRowWidget\",\"name\":" + JsonQuote(row) + ",\"children\":[";
 	out += "{\"type\":\"TextBoxWidget\",\"name\":" + JsonQuote(base + "Label") + ",";
 	out += "\"fields\":{\"text\":" + JsonQuote(label) + ",\"style\":\"$StyleSettingsText\"}},";
 	out += "{\"type\":\"Widget\",\"name\":" + JsonQuote(base + "Container") + ",";
@@ -253,6 +254,14 @@ struct NavLinks {
 	out += "\"onClickMessage\":" + JsonQuote(rightMsg) + BuildNavField(rightNav) + "}}";
 	out += "]}]}";
 	return out;
+}
+
+[[nodiscard]] std::string BuildCarouselRow(std::string_view baseName, std::string_view label, std::string_view msgKey,
+                                           std::string_view upTarget, std::string_view downLeftTarget,
+                                           std::string_view downRightTarget = {}) {
+	const std::string_view rightDown = downRightTarget.empty() ? downLeftTarget : downRightTarget;
+	return BuildCarouselRowNav(baseName, label, msgKey, {upTarget, downLeftTarget, {}, {}},
+	                           {upTarget, rightDown, {}, {}});
 }
 
 [[nodiscard]] std::string BuildTextInfoRow(std::string_view valueName, std::string_view label) {
@@ -486,23 +495,88 @@ constexpr int kSmallButtonHeight     = 93;
 	return BuildTabContentContainer("GameplayTabContent", rows);
 }
 
-[[nodiscard]] std::string BuildExtensionsTab() {
+// One vertical focus stop: the row's left-column widget and, for two-widget rows, its right one.
+struct NavStop {
+	std::string left;
+	std::string right;
+};
+
+struct NavColumn {
+	NavLinks left;
+	NavLinks right;
+};
+
+// Up/down follow the stop list; a right widget goes to the neighbour's right widget when it has one.
+[[nodiscard]] NavColumn StopNav(const std::vector<NavStop>& stops, size_t at) {
+	const NavStop* prev = at > 0 ? &stops[at - 1] : nullptr;
+	const NavStop* next = at + 1 < stops.size() ? &stops[at + 1] : nullptr;
+	const NavStop& self = stops[at];
+	const auto     side = [](const NavStop* s, bool right) -> std::string_view {
+		if (s == nullptr) {
+			return {};
+		}
+		return right && !s->right.empty() ? std::string_view(s->right) : std::string_view(s->left);
+	};
+	NavColumn out;
+	out.left  = {side(prev, false), side(next, false), {}, self.right};
+	out.right = {side(prev, true), side(next, true), self.left, {}};
+	return out;
+}
+
+[[nodiscard]] std::string PluginSlotName(std::string_view prefix, size_t slot, std::string_view suffix = {}) {
+	return std::string(prefix) + std::to_string(slot) + std::string(suffix);
+}
+
+[[nodiscard]] std::string BuildExtensionsTab(bool controllerMode) {
+	// The sync never hides or deactivates a linked widget, except unused setting slots, which sit last in the chain.
+	std::vector<NavStop> stops;
+	stops.reserve(5 + kMaxExtensionPluginSettingSlots + 1);
+	stops.push_back({"ExtOpenModPluginsBtn", "ExtOpenGlobalPluginsBtn"});
+	stops.push_back({"ExtOpenModPatchesBtn", "ExtOpenGlobalPatchesBtn"});
+	stops.push_back({"ExtPlgPageLeft", "ExtPlgPageRight"});
+	stops.push_back({"ExtPlgSectionLeft", "ExtPlgSectionRight"});
+	stops.push_back({"ExtPlgShowAdvanced", {}});
+	constexpr size_t kFirstSlotStop = 5;
+	for (size_t i = 0; i < kMaxExtensionPluginSettingSlots; ++i) {
+		stops.push_back({PluginSlotName("ExtPlgSlot", i, "Left"), PluginSlotName("ExtPlgSlot", i, "Right")});
+	}
+	if (!controllerMode) {
+		stops.push_back({"OlDefaultButton", {}});
+	}
+
 	std::vector<std::string> rows;
-	rows.push_back(BuildSectionHeaderRow("PLUGINS"));
-	rows.push_back(BuildDualButtonRow("ExtOpenModPluginsBtn", "MOD PLUGINS", "OpenModPlugins",
-	                                  {{}, "ExtOpenModPatchesBtn", {}, "ExtOpenGlobalPluginsBtn"},
+	rows.push_back(BuildSectionHeaderRow("EXTENSIONS"));
+	const NavColumn plugins = StopNav(stops, 0);
+	rows.push_back(BuildDualButtonRow("ExtOpenModPluginsBtn", "MOD PLUGINS", "OpenModPlugins", plugins.left,
 	                                  "ExtOpenGlobalPluginsBtn", "GLOBAL PLUGINS", "OpenGlobalPlugins",
-	                                  {{}, "ExtOpenGlobalPatchesBtn", "ExtOpenModPluginsBtn", {}}));
+	                                  plugins.right));
+	const NavColumn patches = StopNav(stops, 1);
+	rows.push_back(BuildDualButtonRow("ExtOpenModPatchesBtn", "MOD PATCHES", "OpenModPatches", patches.left,
+	                                  "ExtOpenGlobalPatchesBtn", "GLOBAL PATCHES", "OpenGlobalPatches",
+	                                  patches.right));
+
+	rows.push_back(BuildSectionHeaderRow("PLUGIN SETTINGS"));
+	const NavColumn page = StopNav(stops, 2);
+	rows.push_back(BuildCarouselRowNav("ExtPlgPage", "Settings Page", "PluginPage", page.left, page.right));
+	const NavColumn section = StopNav(stops, 3);
+	rows.push_back(BuildCarouselRowNav("ExtPlgSection", "Settings Group", "PluginSection", section.left, section.right));
+	rows.push_back(
+		BuildCheckboxRow("ExtPlgShowAdvanced", "Show Advanced Settings", "PluginShowAdvanced", StopNav(stops, 4).left));
+	rows.push_back(BuildFullWidthTextRow("ExtPlgHelpRow", "ExtPlgHelp", "", kCompactTextRowHeight));
+	rows.push_back(BuildFullWidthTextRow("ExtPlgRestartNoteRow", "ExtPlgRestartNote", "* Requires restarting D2R."));
+	for (size_t i = 0; i < kMaxExtensionPluginSettingSlots; ++i) {
+		const NavColumn slot = StopNav(stops, kFirstSlotStop + i);
+		rows.push_back(BuildCarouselRowNav(PluginSlotName("ExtPlgSlot", i), "", "PluginSetting_" + std::to_string(i),
+		                                   slot.left, slot.right, PluginSlotName("ExtPlgSlotRow", i)));
+	}
+
+	rows.push_back(BuildSectionHeaderRow("PLUGINS"));
 	rows.push_back(BuildFullWidthTextRow("ExtPluginsEmptyRow", "ExtPluginsEmpty", "No plugins loaded."));
 	for (size_t i = 0; i < kMaxExtensionPluginSlots; ++i) {
 		rows.push_back(BuildExtensionSlotRow("ExtPluginRow", "ExtPluginName", "ExtPluginMeta", i));
 	}
 
 	rows.push_back(BuildSectionHeaderRow("MEMORY PATCHES"));
-	rows.push_back(BuildDualButtonRow("ExtOpenModPatchesBtn", "MOD PATCHES", "OpenModPatches",
-	                                  {"ExtOpenModPluginsBtn", {}, {}, "ExtOpenGlobalPatchesBtn"},
-	                                  "ExtOpenGlobalPatchesBtn", "GLOBAL PATCHES", "OpenGlobalPatches",
-	                                  {"ExtOpenGlobalPluginsBtn", {}, "ExtOpenModPatchesBtn", {}}));
 	rows.push_back(BuildFullWidthTextRow("ExtPatchesEmptyRow", "ExtPatchesEmpty", "No patches found."));
 	for (size_t i = 0; i < kMaxExtensionPatchSlots; ++i) {
 		rows.push_back(BuildExtensionSlotRow("ExtPatchRow", "ExtPatchName", "ExtPatchScope", i));
@@ -631,7 +705,7 @@ std::string BuildOpenLoaderSettingsPanelJson(bool controllerMode) {
 	anchorChildren.push_back(BuildTabsBar(controllerMode));
 	anchorChildren.push_back(BuildGeneralTab(controllerMode));
 	anchorChildren.push_back(BuildGameplayTab(controllerMode));
-	anchorChildren.push_back(BuildExtensionsTab());
+	anchorChildren.push_back(BuildExtensionsTab(controllerMode));
 	anchorChildren.push_back(BuildBackupTab(controllerMode));
 	anchorChildren.push_back(BuildAboutTab());
 	anchorChildren.push_back(BuildStatusBanner(controllerMode));

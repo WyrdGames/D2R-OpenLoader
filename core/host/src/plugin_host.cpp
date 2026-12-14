@@ -363,8 +363,9 @@ bool HostSession::Link() {
 			Unlink();
 			return false;
 		}
+		pluginSettingsStore_ = std::make_unique<settings_ui::PluginSettingsStore>();
 		ServiceFamilyContext context {*core_, tables_, gamedata_, host_.hasGameSymbols() ? &symbols_ : nullptr, &events_, log_,
-		                              host_, *queues_, *hub_, &settings_};
+		                              host_, *queues_, *hub_, &settings_, pluginSettingsStore_.get()};
 		for (auto create : {&CreateDataFamily, &CreateItemFamily, &CreateSettingsUiFamily, &CreateMultiplayerUiFamily,
 		                    &CreateUiFamily, &CreateOverlayFamily, &CreateNetworkFamily, &CreateLocalizationFamily,
 		                    &CreateGameplayFamily}) {
@@ -380,6 +381,7 @@ bool HostSession::Link() {
 		return false;
 	}
 	BindRenderAudio(*core_, settings_, host_, log_);
+	BindUiExt();
 	// Single coordinated sink brackets SDK and Open API callbacks inside runtime session and shutdown windows.
 	ownedSinks_.push_back(std::make_unique<OpenLifecycleSink>(*this));
 	for (const auto& sink : ownedSinks_) {
@@ -412,7 +414,76 @@ void HostSession::Unlink() noexcept {
 	if (core_ != nullptr) {
 		core_->UnbindRenderAudio();
 	}
+	// No UI frame comes any more: with the post cleared, the unbind below cannot stall on a dropped task.
+	CloseUiTasks();
+	if (pluginSettingsBackend_ != nullptr) {
+		(void)core_->BindOpenUiExt(nullptr, nullptr, {});
+		pluginSettingsBackend_.reset();
+	}
 	ReleaseFamilies();
+	pluginSettingsStore_.reset();
+}
+
+void HostSession::BindUiExt() noexcept {
+	const ol_ui_ext_backend* hostUiExt = host_.uiExt();
+	if (hostUiExt == nullptr) {
+		return;
+	}
+	try {
+		pluginSettingsBackend_ =
+		    std::make_unique<settings_ui::PluginSettingsUiExtBackend>(*pluginSettingsStore_, hostUiExt, host_.hostUserData());
+		{
+			std::lock_guard lock(uiTasksMutex_);
+			uiTasksOpen_ = true;
+		}
+		// The first UI frame supplies the thread's id.
+		const UiThread thread {{}, [this](std::function<void()> task) { PostUiTask(std::move(task)); }};
+		const ol_result result =
+		    core_->BindOpenUiExt(pluginSettingsBackend_->Table(), pluginSettingsBackend_->UserData(), thread);
+		if (OL_FAILED(result)) {
+			log_.Write(LogLevel::Warn, "The host's UI-ext backend was refused (" + std::to_string(result) + ").");
+		}
+	} catch (...) {
+		log_.Write(LogLevel::Warn, "The host's UI-ext backend could not be bound.");
+	}
+}
+
+void HostSession::PostUiTask(std::function<void()> task) {
+	std::lock_guard lock(uiTasksMutex_);
+	if (uiTasksOpen_) {
+		uiTasks_.push_back(std::move(task));
+	}
+}
+
+void HostSession::DrainUiTasks() noexcept {
+	try {
+		std::deque<std::function<void()>> tasks;
+		{
+			std::lock_guard lock(uiTasksMutex_);
+			tasks.swap(uiTasks_);
+		}
+		for (const auto& task : tasks) {
+			try {
+				task();
+			} catch (...) {
+				log_.Write(LogLevel::Error, "A queued UI-thread task failed.");
+			}
+		}
+	} catch (...) {
+	}
+}
+
+void HostSession::CloseUiTasks() noexcept {
+	try {
+		std::deque<std::function<void()>> dropped; // destroyed outside the lock
+		std::lock_guard                   lock(uiTasksMutex_);
+		uiTasksOpen_ = false;
+		dropped.swap(uiTasks_);
+	} catch (...) {
+	}
+	if (core_ != nullptr) {
+		core_->ClearUiThreadPost();
+	}
 }
 
 void HostSession::ReleaseFamilies() noexcept {
@@ -438,6 +509,11 @@ void HostSession::OpenLifecycleSink::onFrame(uint64_t frameIndex) noexcept {
 }
 
 void HostSession::OpenLifecycleSink::onUiFrame(uint64_t frameIndex) noexcept {
+	// First, so whatever this frame calls sees the thread and the work queued for it.
+	if (session_.core_ != nullptr) {
+		session_.core_->SetUiThreadId(std::this_thread::get_id());
+	}
+	session_.DrainUiTasks();
 	// GameJoined, GameLeft and the other gameplay events dispatch here, on the UI thread only.
 	if (runtime::RuntimeServices* services = SessionRuntimeServices(session_.core_.get())) {
 		runtime::GameplaySnapshot snapshot {};
@@ -450,7 +526,6 @@ void HostSession::OpenLifecycleSink::onUiFrame(uint64_t frameIndex) noexcept {
 	}
 	try {
 		if (session_.core_ != nullptr) {
-			session_.core_->SetRenderAudioUiThread(std::this_thread::get_id());
 			session_.core_->RunOpenOverlayFrame(frameIndex);
 		}
 	} catch (...) {

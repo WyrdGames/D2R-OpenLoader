@@ -24,6 +24,8 @@ struct GameSymbols;
 
 namespace settings_ui {
 
+struct PluginSettingsDraftState;
+
 struct UiVec2 {
 	float x = 0.0f;
 	float y = 0.0f;
@@ -914,9 +916,16 @@ void SyncGameplayTabWidgets(const NativeUiWidgetBindings& b, void* tabContainer,
 [[nodiscard]] bool HandleGameplayToggle(SettingsDraftState& state, std::string_view key) noexcept;
 [[nodiscard]] bool HandleGameplayStep(SettingsDraftState& state, std::string_view key, int delta) noexcept;
 
-void SyncExtensionsTabWidgets(const NativeUiWidgetBindings& b, void* tabContainer,
-                              const SettingsUiRuntimeContext& ctx) noexcept;
-[[nodiscard]] bool HandleExtensionsAction(const SettingsUiRuntimeContext& ctx, std::string_view action) noexcept;
+void SyncExtensionsTabWidgets(const NativeUiWidgetBindings& b, void* tabContainer, const SettingsUiRuntimeContext& ctx,
+                              const PluginSettingsDraftState& pluginDrafts) noexcept;
+[[nodiscard]] bool HandleExtensionsToggle(PluginSettingsDraftState& pluginDrafts, std::string_view key) noexcept;
+[[nodiscard]] bool HandleExtensionsStep(PluginSettingsDraftState& pluginDrafts, std::string_view key,
+                                        int delta) noexcept;
+[[nodiscard]] bool HandleExtensionsAction(const SettingsUiRuntimeContext& ctx, PluginSettingsDraftState& pluginDrafts,
+                                          std::string_view action) noexcept;
+// slotAndValue is "<slot>:<TOML value text>" for an on-screen slot of the active page.
+[[nodiscard]] bool HandleExtensionsSetPluginDraft(PluginSettingsDraftState& pluginDrafts,
+                                                  std::string_view slotAndValue) noexcept;
 
 void RefreshBackupBrowserState(BackupBrowserState& browser, const std::filesystem::path& activeSaveDir,
                                const std::function<bool()>& inActiveGameFn);

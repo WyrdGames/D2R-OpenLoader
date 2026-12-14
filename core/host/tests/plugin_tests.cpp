@@ -1262,8 +1262,11 @@ struct FakeMenu {
 } g_openMenu;
 
 void OpenApiHooksWithdrawn() {
+	Game game("open_api_hooks_withdrawn");
+	game.Put(FIXTURE_DLL_open_good, LoadScope::Mod, L"good.dll");
 	UiQueue ui;
 	Host host;
+	CHECK_EQ(host.core->LoadStartupPlugins(game.settings).Count(LoadEventKind::Loaded), size_t {1});
 	ol_ui_ext_backend backend {};
 	backend.structSize = sizeof(backend);
 	backend.bindCore   = [](const ol_ui_ext_core_hooks* hooks, void* context, void*) OL_NOEXCEPT -> int32_t {
