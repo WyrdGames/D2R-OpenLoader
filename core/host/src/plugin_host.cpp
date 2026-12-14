@@ -553,6 +553,9 @@ int32_t HostSession::loadAll() noexcept {
 
 void HostSession::LoadScopes(const LaunchScope& launch) {
 	const StartupSettings startup = ReadStartupSettings(launch, settings_, attach_.moduleBase, ReadBuildMetadata(attach_));
+	for (const std::string& note : startup.notes) {
+		log_.Write(LogLevel::Info, note);
+	}
 	for (const std::string& warning : startup.warnings) {
 		log_.Write(LogLevel::Warn, warning);
 	}

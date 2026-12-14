@@ -37,6 +37,11 @@ jobs:
       - name: Test remaining suite
         run: ctest --preset windows-msvc -LE "WINE|ATTACH" --no-tests=ignore --output-on-failure
 
+      - name: Release tool unit tests (runs the install scripts with cmd.exe)
+        env:
+          OPENLOADER_REQUIRE_BAT_TESTS: "1"
+        run: python -m unittest discover -s tools/release -v
+
   ubuntu-linux-x6:
     runs-on: ubuntu-latest
     steps:
@@ -64,6 +69,7 @@ jobs:
           python3 -m unittest discover -s tools/datacompat -v
           python3 -m unittest discover -s tools/parity -v
           python3 -m unittest discover -s tools/oracle/tests -v
+          python3 -m unittest discover -s tools/release -v
 
       - name: SCRUB check (tree + history + history-content)
         run: python3 tools/scrub/scrub.py --repo . --history --history-content
@@ -147,3 +153,8 @@ jobs:
           DISPLAY: ""
           WINEDEBUG: "-all"
         run: ctest --test-dir build/ubuntu-attach -L ATTACH --output-on-failure
+
+      - name: Release tool unit tests (runs the install scripts with Wine cmd)
+        env:
+          OPENLOADER_REQUIRE_BAT_TESTS: "1"
+        run: python3 -m unittest discover -s tools/release -v

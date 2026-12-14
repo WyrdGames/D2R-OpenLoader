@@ -11,13 +11,19 @@
 #include "ol_mapper/log.h"
 #include "ol_mapper/mapper.h"
 #include "ol_mapper/pe_validate.h"
+#include "ol_mapper/preflight.h"
 #include "ol_mapper/process_identity.h"
+#include "ol_mapper/utf8_path.h"
 
 #include <openloader/host/attach.h>
 
+#include <algorithm>
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <optional>
 #include <string>
+#include <vector>
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -29,8 +35,16 @@
 
 namespace ol::mapper {
 
-static void logSinkCb(int32_t level, const char* subsystem,
-                      const char* message, void* /*userData*/) {
+namespace fs = std::filesystem;
+
+namespace {
+
+constexpr const char* kFatalTitle = "OpenLoader cannot start";
+
+// The --log file; stays open for the whole process because the game runs inside it.
+FILE* g_logFile = nullptr;
+
+void logSinkCb(int32_t level, const char* subsystem, const char* message, void* /*userData*/) {
     const char* lname = "?";
     switch (level) {
     case 0: lname = "TRACE"; break;
@@ -40,23 +54,64 @@ static void logSinkCb(int32_t level, const char* subsystem,
     case 4: lname = "ERROR"; break;
     }
     std::fprintf(stderr, "[%s] [%s] %s\n", lname, subsystem, message);
+    if (g_logFile) {
+        std::fprintf(g_logFile, "[%s] [%s] %s\n", lname, subsystem, message);
+        std::fflush(g_logFile);
+    }
 }
 
-// argv arrives in the ANSI code page; openImageFile takes UTF-8.
-static bool ansiToUtf8(const std::string& ansi, std::string& utf8) {
-    const int wideLen = MultiByteToWideChar(CP_ACP, MB_ERR_INVALID_CHARS, ansi.c_str(), -1, nullptr, 0);
-    if (wideLen <= 0) return false;
-    std::wstring wide(static_cast<size_t>(wideLen), L'\0');
-    if (MultiByteToWideChar(CP_ACP, MB_ERR_INVALID_CHARS, ansi.c_str(), -1, wide.data(), wideLen) != wideLen)
-        return false;
-    const int utf8Len = WideCharToMultiByte(CP_UTF8, 0, wide.c_str(), -1, nullptr, 0, nullptr, nullptr);
-    if (utf8Len <= 0) return false;
-    utf8.assign(static_cast<size_t>(utf8Len), '\0');
-    if (WideCharToMultiByte(CP_UTF8, 0, wide.c_str(), -1, utf8.data(), utf8Len, nullptr, nullptr) != utf8Len)
-        return false;
-    utf8.pop_back();
-    return true;
+bool dialogsDisabledByEnvironment() {
+    wchar_t value[4]{};
+    const DWORD n = GetEnvironmentVariableW(L"OPENLOADER_NO_DIALOGS", value, 4);
+    return n == 1 && value[0] == L'1';
 }
+
+void reportFatalError(bool noDialogs, const std::string& title, const std::string& message) {
+    std::fprintf(stderr, "ERROR: %s\n%s\n", title.c_str(), message.c_str());
+    std::fflush(stderr);
+    if (g_logFile) {
+        std::fprintf(g_logFile, "ERROR: %s\n%s\n", title.c_str(), message.c_str());
+        std::fflush(g_logFile);
+    }
+    if (noDialogs || dialogsDisabledByEnvironment()) return;
+    const std::wstring wideMessage = utf8ToWide(message).value_or(L"OpenLoader cannot start; see the console or --log.");
+    const std::wstring wideTitle = utf8ToWide(title).value_or(L"OpenLoader");
+    MessageBoxW(nullptr, wideMessage.c_str(), wideTitle.c_str(), MB_OK | MB_ICONERROR);
+}
+
+FILE* openLogFile(const std::string& utf8Path) {
+    const fs::path p = pathFromUtf8(utf8Path);
+    std::error_code ec;
+    if (p.has_parent_path()) fs::create_directories(p.parent_path(), ec);
+    FILE* f = _wfopen(p.c_str(), L"w");
+    if (!f) {
+        const std::string why = ec ? " (cannot create its folder: " + ec.message() + ")" : std::string();
+        std::fprintf(stderr, "WARNING: cannot open --log file %s for writing%s; logging to stderr only\n",
+                     utf8Path.c_str(), why.c_str());
+    }
+    return f;
+}
+
+std::optional<std::string> launcherDirectory() {
+    std::wstring buf(MAX_PATH, L'\0');
+    for (;;) {
+        const DWORD n = GetModuleFileNameW(nullptr, buf.data(), static_cast<DWORD>(buf.size()));
+        if (n == 0) return std::nullopt;
+        if (n < buf.size()) {
+            buf.resize(n);
+            break;
+        }
+        if (buf.size() >= 32768) return std::nullopt;
+        buf.resize(buf.size() * 2);
+    }
+    return wideToUtf8(fs::path(buf).parent_path().native());
+}
+
+std::string failureText(const char* headline, const std::string& detail) {
+    return std::string(headline) + "\nReason: " + detail;
+}
+
+} // namespace
 
 struct ShutdownContext {
     ol_core_callbacks* callbacks{nullptr};
@@ -101,89 +156,125 @@ static int onBeforeMappedExit(uint32_t exitCode, void* ctx) {
     return static_cast<int>(exitCode);
 }
 
-int launcherMain(int argc, const char* const* argv) {
+int runLauncher(const std::vector<std::string>& argvUtf8) {
     auto& log = globalLogger();
 
-    CliArgs args = parseCli(argc, argv);
-    if (!args.valid) {
-        std::fprintf(stderr, "error: %s\n", args.errorMsg.c_str());
-        return kExitUsage;
+    std::vector<const char*> argv;
+    argv.reserve(argvUtf8.size());
+    for (const auto& a : argvUtf8) argv.push_back(a.c_str());
+
+    // Known before parsing succeeds, so a usage error honours it too.
+    const bool noDialogs = std::find(argvUtf8.begin(), argvUtf8.end(), "--no-dialogs") != argvUtf8.end();
+    auto fatal = [noDialogs](int code, const std::string& message) {
+        reportFatalError(noDialogs, kFatalTitle, message);
+        return code;
+    };
+    auto fatalPreflight = [&fatal](const PreflightFailure& f) { return fatal(f.exitCode, formatPreflightError(f)); };
+
+    CliArgs args = parseCli(static_cast<int>(argv.size()), argv.data());
+    if (!args.valid)
+        return fatal(kExitUsage, args.errorMsg + "\n\nRun ol_mapper_launch --help to list every option.");
+    if (args.helpRequested) {
+        std::fputs(cliUsage(), stdout);
+        return kExitOk;
     }
 
-    if (args.noDialogs)
-        SetEnvironmentVariableA("OPENLOADER_NO_DIALOGS", "1");
+    if (noDialogs)
+        SetEnvironmentVariableW(L"OPENLOADER_NO_DIALOGS", L"1");
+
+    // Resolved first: alignProcessIdentity makes GetModuleFileNameW(NULL) name the game image.
+    const auto launcherDirResolved = launcherDirectory();
+    if (!launcherDirResolved)
+        return fatal(kExitCoreLoad, failureText("OpenLoader cannot find its own folder.",
+                                                "GetModuleFileNameW failed (error " +
+                                                    std::to_string(GetLastError()) + ")"));
+    const std::string launcherDir = *launcherDirResolved;
+
+    // Relative arguments mean the folder the user launched from, not --game-dir, which is entered later.
+    std::error_code cwdEc;
+    const fs::path originalCwd = fs::current_path(cwdEc);
+    if (cwdEc)
+        return fatal(kExitUsage, failureText("OpenLoader cannot read the current folder.", cwdEc.message()));
+    resolveCliPaths(args, originalCwd);
 
     if (!args.logPath.empty()) {
-        FILE* lf = std::fopen(args.logPath.c_str(), "w");
-        if (lf) log.setOutput(lf);
+        g_logFile = openLogFile(args.logPath);
+        if (g_logFile) log.setOutput(g_logFile);
     }
+    log.log(LogLevel::Info, "launcher folder: %s", launcherDir.c_str());
 
     HandoffProfile* profile = nullptr;
     if (!args.profileName.empty()) {
         profile = findProfile(args.profileName.c_str());
-        if (!profile) {
-            log.log(LogLevel::Error, "profile not found: %s", args.profileName.c_str());
-            return kExitProfile;
-        }
+        if (!profile)
+            return fatal(kExitProfile, "Handoff profile not found: " + args.profileName);
     } else {
-        if (profileCount() > 1) {
-            log.log(LogLevel::Error, "multiple profiles registered; use --profile to select one");
-            return kExitProfile;
-        }
+        if (profileCount() > 1)
+            return fatal(kExitProfile, "Several handoff profiles are built in; pass --profile <name> to pick one.");
         profile = defaultProfile();
     }
+
+    if (!args.configPath.empty()) {
+        if (auto f = validateExplicitConfigPath(args.configPath)) return fatalPreflight(*f);
+        log.log(LogLevel::Info, "config: %s (--config)", args.configPath.c_str());
+    } else if (auto found = discoverConfigPath(launcherDir, args.gameDir)) {
+        args.configPath = *found;
+        log.log(LogLevel::Info, "config: %s (found automatically)", args.configPath.c_str());
+    } else {
+        log.log(LogLevel::Info,
+                "config: no OpenLoader.toml next to the launcher%s; built-in defaults are active "
+                "(the OpenLoader release zip ships OpenLoader.toml.example to start from)",
+                args.gameDir.empty() ? "" : " or in --game-dir");
+    }
+
+    // Without --game-dir the game runs in the folder it was launched from, and finds mods there.
+    const std::string installDir = args.gameDir.empty() ? pathToUtf8(originalCwd) : args.gameDir;
+    if (!args.modName.empty()) {
+        if (auto f = validateModName(args.modName)) return fatalPreflight(*f);
+        if (auto f = validateModDirectory(installDir, args.modName)) return fatalPreflight(*f);
+        log.log(LogLevel::Info, "mod: %s", args.modName.c_str());
+    }
+    if (auto d2rl = detectD2RLoaderConfig(installDir))
+        log.log(LogLevel::Info, "D2RLoader configuration found at %s; OpenLoader reads its settings and never "
+                                "modifies D2RLoader files", d2rl->c_str());
 
     // Game-data preflight: the install's .build.info and Data/ must describe one build, and that build must
     // not be one the owner's data policy refuses for this image. Runs before the image is read.
     GameDataReport gameData;
     if (!args.gameDir.empty()) {
         int rc = runGameDataPreflight(args.gameDir, args.dataPolicyPath, args.strictDataBuild, log, &gameData);
-        if (rc != kExitOk) return rc;
+        if (rc != kExitOk)
+            return fatalPreflight({PreflightError::GameData, rc, args.gameDir, gameData.diagnostic});
     }
 
-    std::string imagePathUtf8;
-    if (!ansiToUtf8(args.imagePath, imagePathUtf8)) {
-        log.log(LogLevel::Error, "cannot convert the image path to UTF-8: %s", args.imagePath.c_str());
-        return kExitUsage;
-    }
     // Held open from here: the bytes validated below are the ones mapImageFile maps.
-    auto fileRes = openImageFile(imagePathUtf8);
-    if (!fileRes.ok) {
-        log.log(LogLevel::Error, "cannot open image: %s: %s", args.imagePath.c_str(), fileRes.diagnostic.c_str());
-        return fileRes.exitCode;
-    }
+    auto fileRes = openImageFile(args.imagePath);
+    if (!fileRes.ok)
+        return fatalPreflight({PreflightError::MissingImage, fileRes.exitCode, args.imagePath, fileRes.diagnostic});
     const std::vector<uint8_t>& fileData = fileRes.file.bytes;
 
     ParsedImage img;
     auto vr = validatePe64(fileData.data(), fileData.size(), img);
-    if (!vr.ok) {
-        log.log(LogLevel::Error, "PE validation failed: %s", vr.diagnostic.c_str());
-        return kExitValidation;
-    }
+    if (!vr.ok)
+        return fatalPreflight({PreflightError::MissingImage, kExitValidation, args.imagePath,
+                               "not a usable 64-bit executable: " + vr.diagnostic});
 
-    std::string manifestPath = args.manifestPath;
-    if (manifestPath.empty()) {
-        namespace fs = std::filesystem;
-        auto imageDir = fs::path(args.imagePath).parent_path();
-        manifestPath = (imageDir / "manifest").string();
-    }
+    const std::string manifestPath =
+        args.manifestPath.empty() ? pathToUtf8(pathFromUtf8(args.imagePath).parent_path() / "manifest")
+                                  : args.manifestPath;
 
     std::string parseErr;
     auto manifest = parseManifest(manifestPath, parseErr);
-    if (!parseErr.empty()) {
-        log.log(LogLevel::Error, "manifest parse error: %s", parseErr.c_str());
-        return kExitManifestParse;
-    }
+    if (!parseErr.empty())
+        return fatalPreflight({PreflightError::Manifest, kExitManifestParse, manifestPath, parseErr});
 
-    std::string profileKey = profile ? profile->imageKey : "";
-    auto igr = validateImageGuard(fileData.data(), fileData.size(), img, manifest, profileKey);
-    if (!igr.ok) {
-        log.log(LogLevel::Error, "%s", igr.diagnostic.c_str());
-        return igr.exitCode;
-    }
+    const std::string imageKey = hostImageKey(manifest, profile);
+    auto igr = validateImageGuard(fileData.data(), fileData.size(), img, manifest, imageKey);
+    if (!igr.ok)
+        return fatalPreflight({PreflightError::ImageMismatch, igr.exitCode, args.imagePath, igr.diagnostic});
 
-    log.log(LogLevel::Info, "image validated: %s (SHA-256: %s)",
-            args.imagePath.c_str(), igr.computedHash.c_str());
+    log.log(LogLevel::Info, "image validated: %s (SHA-256: %s, key: %s%s)", args.imagePath.c_str(),
+            igr.computedHash.c_str(), imageKey.c_str(), profile ? "" : ", from the hash-pinned manifest");
 
     if (args.dryRun) {
         log.log(LogLevel::Info, "dry-run: validation passed");
@@ -192,17 +283,15 @@ int launcherMain(int argc, const char* const* argv) {
 
     // The game resolves .build.info and Data/ against its working directory, so this precedes anything of the image.
     std::string gameRoot;
-    if (!applyLaunchEnvironment(args, gameRoot)) {
-        log.log(LogLevel::Error, "cannot apply the launch environment (game dir: %s)", gameRoot.c_str());
-        return kExitGameData;
-    }
+    if (!applyLaunchEnvironment(args, gameRoot))
+        return fatalPreflight({PreflightError::GameData, kExitGameData, args.gameDir,
+                               "cannot enter the game folder or export OPENLOADER_GAME_DIR / OPENLOADER_ACTIVE_MOD"});
     if (!gameRoot.empty()) log.log(LogLevel::Info, "game dir: %s", gameRoot.c_str());
 
     auto mr = mapImageFile(fileRes.file, img, profile);
     if (!mr.ok) {
-        log.log(LogLevel::Error, "mapping failed: %s", mr.diagnostic.c_str());
         if (mr.image.base) freeMappedImage(mr.image, img);
-        return mr.exitCode;
+        return fatal(mr.exitCode, failureText("OpenLoader could not map the game executable.", mr.diagnostic));
     }
 
     log.log(LogLevel::Info, "image mapped at %p", mr.image.base);
@@ -210,19 +299,16 @@ int launcherMain(int argc, const char* const* argv) {
     // Before loadCore: plugins load during attach and must already see the image as GetModuleHandleW(NULL).
     auto idRes = alignProcessIdentity(mr.image);
     if (!idRes.ok) {
-        log.log(LogLevel::Error, "process identity: %s", idRes.diagnostic.c_str());
         freeMappedImage(mr.image, img);
-        return idRes.exitCode;
+        return fatal(idRes.exitCode, failureText("OpenLoader could not hand the process over to the game.",
+                                                 idRes.diagnostic));
     }
-
-    namespace fs = std::filesystem;
-    std::string launcherDir = fs::path(argv[0]).parent_path().string();
 
     auto cr = loadCore(launcherDir);
     if (!cr.ok) {
-        log.log(LogLevel::Error, "%s", cr.diagnostic.c_str());
         freeMappedImage(mr.image, img);
-        return cr.exitCode;
+        return fatalPreflight({PreflightError::CoreLoad, cr.exitCode,
+                               pathToUtf8(pathFromUtf8(launcherDir) / "OpenLoaderCore.dll"), cr.diagnostic});
     }
 
     uint32_t coreVer = cr.module.getVersion();
@@ -237,7 +323,7 @@ int launcherMain(int argc, const char* const* argv) {
     info.interfaceVersion = ifaceVer;
     info.moduleBase      = mr.image.base;
     info.moduleSize      = mr.image.sizeOfImage;
-    info.imageKey        = profileKey.c_str();
+    info.imageKey        = imageKey.c_str();
     info.manifestPath    = manifestPath.c_str();
     info.configPath      = args.configPath.empty() ? nullptr : args.configPath.c_str();
     info.pluginDir       = args.pluginDir.empty() ? nullptr : args.pluginDir.c_str();
@@ -248,10 +334,9 @@ int launcherMain(int argc, const char* const* argv) {
 
     if (profile && profile->populateAttachInfo) {
         if (profile->populateAttachInfo(&info, profile->context) != 0) {
-            log.log(LogLevel::Error, "profile populateAttachInfo failed");
             unloadCore(cr.module);
             freeMappedImage(mr.image, img);
-            return kExitCoreAttach;
+            return fatal(kExitCoreAttach, "OpenLoader could not start: the handoff profile's populateAttachInfo failed.");
         }
     }
 
@@ -268,10 +353,10 @@ int launcherMain(int argc, const char* const* argv) {
 
     int32_t attachResult = cr.module.attach(&info, &services, &callbacks);
     if (attachResult != OL_OK) {
-        log.log(LogLevel::Error, "ol_host_attach returned %d", attachResult);
         unloadCore(cr.module);
         freeMappedImage(mr.image, img);
-        return kExitCoreAttach;
+        return fatal(kExitCoreAttach, failureText("OpenLoaderCore.dll refused to attach.",
+                                                  "ol_host_attach returned " + std::to_string(attachResult)));
     }
 
     ShutdownContext shutdownCtx{&callbacks, &cr.module, profile, &mr.image, &img, &log};
@@ -296,10 +381,21 @@ int launcherMain(int argc, const char* const* argv) {
 
 } // namespace ol::mapper
 
-int main(int argc, char* argv[]) {
-    return ol::mapper::launcherMain(argc, const_cast<const char* const*>(argv));
+int wmain(int argc, wchar_t** argv) {
+    SetConsoleOutputCP(CP_UTF8);
+    std::vector<std::string> args;
+    args.reserve(static_cast<size_t>(argc));
+    for (int i = 0; i < argc; ++i) {
+        auto utf8 = ol::mapper::wideToUtf8(argv[i]);
+        if (!utf8) {
+            std::fprintf(stderr, "ERROR: argument %d is not valid Unicode\n", i);
+            return ol::mapper::kExitUsage;
+        }
+        args.push_back(std::move(*utf8));
+    }
+    return ol::mapper::runLauncher(args);
 }
 
 #else
-int main() { return 1; }
+int main(int, char**) { return 1; }
 #endif // _WIN32

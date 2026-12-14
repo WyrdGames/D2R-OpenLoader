@@ -15,6 +15,7 @@
 #include <cctype>
 #include <cstdarg>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 
@@ -299,7 +300,13 @@ static void rebuild_font_registry() {
         const char *settings_path =
             get_settings ? get_settings() : nullptr;
         if (settings_path && settings_path[0]) {
+#ifdef _WIN32
+            const std::filesystem::path wide_path(std::u8string(
+                settings_path, settings_path + std::strlen(settings_path)));
+            std::FILE *f = _wfopen(wide_path.c_str(), L"rb");
+#else
             std::FILE *f = std::fopen(settings_path, "rb");
+#endif
             if (f) {
                 std::fseek(f, 0, SEEK_END);
                 long len = std::ftell(f);

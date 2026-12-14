@@ -27,6 +27,7 @@ using EnvLookup = std::function<std::string(const char* name)>;
 
 struct StartupSettings {
 	LoaderSettings           loader;
+	std::vector<std::string> notes; // informational lines for the loader log
 	std::vector<std::string> warnings;
 };
 

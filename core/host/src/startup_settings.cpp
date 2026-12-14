@@ -42,9 +42,10 @@ bool ReadSettingsFile(const std::filesystem::path& file, std::optional<std::stri
 
 void ApplyGlobalLoaderToml(const HostSettings& host, StartupSettings& result) {
 	const std::filesystem::path file = ResolveScope(result.loader, D2RL::LoadScope::Global).configDirectory / L"d2rloader.toml";
+	const std::string           name = Narrow(file.wstring());
 	std::optional<std::string>  text;
 	if (!ReadSettingsFile(file, text)) {
-		result.warnings.push_back("d2rloader.toml: " + Narrow(file.wstring()) + ": could not be read");
+		result.warnings.push_back("d2rloader.toml: " + name + ": could not be read");
 		return;
 	}
 	if (!text) {
@@ -52,14 +53,23 @@ void ApplyGlobalLoaderToml(const HostSettings& host, StartupSettings& result) {
 	}
 	const GlobalLoaderTomlResult global = ParseGlobalLoaderToml(*text);
 	for (const std::string& warning : global.warnings) {
-		result.warnings.push_back("d2rloader.toml: " + warning);
+		result.warnings.push_back("d2rloader.toml: " + name + ": " + warning);
 	}
+	if (!ConfigDocument::Parse(*text).ok()) {
+		return;
+	}
+	std::string inherited;
+	const auto  inherit = [&inherited](const std::string& setting) { inherited += (inherited.empty() ? "" : ", ") + setting; };
 	if (!host.allowModExtensionsExplicit && global.allowModExtensions) {
 		result.loader.allowModExtensions = *global.allowModExtensions;
+		inherit(std::string("allow_mod_extensions = ") + (*global.allowModExtensions ? "true" : "false"));
 	}
 	if (!host.entityPoolMbExplicit && global.entityPoolMb) {
 		result.loader.entityPoolMb = *global.entityPoolMb;
+		inherit("entity_pool_mb = " + std::to_string(*global.entityPoolMb));
 	}
+	result.notes.push_back("d2rloader.toml: " + name + ": existing D2RLoader configuration, read-only and left untouched; inherited " +
+	                       (inherited.empty() ? std::string("nothing") : inherited) + " (keys set in OpenLoader.toml take precedence)");
 }
 
 }
@@ -122,7 +132,14 @@ StartupSettings ReadStartupSettings(const LaunchScope& launch, const HostSetting
 		return result;
 	}
 
-	const std::filesystem::path file = ResolveScope(settings, D2RL::LoadScope::Mod).configDirectory / L"d2rloader.toml";
+	const ScopeLayout mod = ResolveScope(settings, D2RL::LoadScope::Mod);
+	std::error_code   error;
+	if (!launch.gameDirectory.empty() && !std::filesystem::is_directory(mod.root, error)) {
+		result.warnings.push_back("Active mod '" + launch.activeMod + "': mod folder not found: " + Narrow(mod.root.wstring()) +
+		                          "; check the mod name, no mod plugins or patches will load");
+	}
+
+	const std::filesystem::path file = mod.configDirectory / L"d2rloader.toml";
 	const std::string           name = Narrow(file.wstring());
 	std::optional<std::string>  text;
 	if (!ReadSettingsFile(file, text)) {

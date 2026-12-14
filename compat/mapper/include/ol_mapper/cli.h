@@ -19,11 +19,15 @@ struct CliArgs {
     bool        strictDataBuild{false};  // refuse a data build the policy does not list; needs --game-dir
     bool        noDialogs{false};
     bool        dryRun{false};
+    bool        helpRequested{false};  // --help / -h: print cliUsage() and exit 0; no other field is meaningful
     bool        valid{false};
     std::string errorMsg;
 };
 
+// Arguments are UTF-8. --mod also accepts the single-dash -mod spelling D2RLoader users know.
 CliArgs parseCli(int argc, const char* const* argv);
+
+const char* cliUsage();
 
 } // namespace ol::mapper
 

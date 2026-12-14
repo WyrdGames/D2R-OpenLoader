@@ -449,7 +449,7 @@ void ScanMemoryPatchDirectory(const std::filesystem::path& directory, bool enabl
 void ApplyStartupMemoryPatches(const std::filesystem::path& gameDirectory, std::string_view activeMod, bool allowModExtensions,
                                bool allowGlobalExtensions, const GameImage& image, std::vector<MemoryPatchFileResult>& results) {
 	if (!activeMod.empty()) {
-		const auto modDirectory = gameDirectory / "mods" / std::filesystem::path(std::string(activeMod)) / "d2rloader" / "patches";
+		const auto modDirectory = gameDirectory / "mods" / std::filesystem::path(std::u8string(activeMod.begin(), activeMod.end())) / "d2rloader" / "patches";
 		ScanMemoryPatchDirectory(modDirectory, allowModExtensions, "allow_mod_extensions is disabled", image, results);
 	}
 	ScanMemoryPatchDirectory(gameDirectory / "d2rloader" / "patches", allowGlobalExtensions, "allow_global_extensions is disabled", image, results);

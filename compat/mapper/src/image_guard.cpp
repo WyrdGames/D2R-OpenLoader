@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include "ol_mapper/image_guard.h"
 #include "ol_mapper/sha256.h"
+#include "ol_mapper/utf8_path.h"
 
 #include <fstream>
 #include <sstream>
@@ -23,12 +24,21 @@
 
 namespace ol::mapper {
 
+namespace fs = std::filesystem;
+
 #if OL_HAS_TOML
 
-static ManifestData parseTomlFile(const std::string& path, std::string& errOut) {
+static ManifestData parseTomlFile(const fs::path& path, std::string& errOut) {
     ManifestData md;
+    std::ifstream in(path, std::ios::binary);
+    if (!in) {
+        errOut = "cannot open manifest file " + pathToUtf8(path);
+        return md;
+    }
+    std::ostringstream text;
+    text << in.rdbuf();
     try {
-        auto tbl = toml::parse_file(path);
+        auto tbl = toml::parse(text.str(), pathToUtf8(path));
 
         if (auto img = tbl["image"].as_table()) {
             if (auto k = (*img)["key"].value<std::string>())
@@ -53,13 +63,13 @@ static ManifestData parseTomlFile(const std::string& path, std::string& errOut) 
     return md;
 }
 
-static ManifestData mergeTomlDir(const std::string& dirPath, std::string& errOut) {
+static ManifestData mergeTomlDir(const fs::path& dirPath, std::string& errOut) {
     ManifestData merged;
-    namespace fs = std::filesystem;
-    for (const auto& entry : fs::directory_iterator(dirPath)) {
+    std::error_code ec;
+    for (const auto& entry : fs::directory_iterator(dirPath, ec)) {
         if (entry.path().extension() == ".toml") {
             std::string fileErr;
-            auto md = parseTomlFile(entry.path().string(), fileErr);
+            auto md = parseTomlFile(entry.path(), fileErr);
             if (!fileErr.empty()) {
                 errOut = fileErr;
                 return {};
@@ -76,14 +86,20 @@ static ManifestData mergeTomlDir(const std::string& dirPath, std::string& errOut
             }
         }
     }
+    if (ec) errOut = "cannot list manifest folder " + pathToUtf8(dirPath) + ": " + ec.message();
     return merged;
 }
 
 ManifestData parseManifest(const std::string& path, std::string& errOut) {
-    namespace fs = std::filesystem;
-    if (fs::is_directory(path))
-        return mergeTomlDir(path, errOut);
-    return parseTomlFile(path, errOut);
+    const fs::path p = pathFromUtf8(path);
+    std::error_code ec;
+    if (!fs::exists(p, ec)) {
+        errOut = "no manifest file or folder at " + path;
+        return {};
+    }
+    if (fs::is_directory(p, ec))
+        return mergeTomlDir(p, errOut);
+    return parseTomlFile(p, errOut);
 }
 
 #else
@@ -94,6 +110,11 @@ ManifestData parseManifest(const std::string&, std::string& errOut) {
 }
 
 #endif
+
+std::string hostImageKey(const ManifestData& manifest, const HandoffProfile* profile) {
+    if (profile) return profile->imageKey ? profile->imageKey : "";
+    return manifest.sha256.empty() ? std::string() : manifest.imageKey;
+}
 
 ImageGuardResult validateImageGuard(const uint8_t* data, size_t size,
                                     const ParsedImage& img,
@@ -106,6 +127,8 @@ ImageGuardResult validateImageGuard(const uint8_t* data, size_t size,
         r.exitCode = 13;
         r.diagnostic = "image key mismatch: manifest key '" + manifest.imageKey +
                        "' != profile key '" + profileImageKey + "'";
+        if (profileImageKey.empty())
+            r.diagnostic += " (no handoff profile, and the manifest does not pin [image] sha256 to prove the image)";
         return r;
     }
 

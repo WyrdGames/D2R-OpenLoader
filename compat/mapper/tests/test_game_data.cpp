@@ -5,6 +5,7 @@
 #include "ol_mapper/cli.h"
 #include "ol_mapper/game_data.h"
 #include "ol_mapper/mapper.h"
+#include "ol_mapper/utf8_path.h"
 
 #include <atomic>
 #include <cstdio>
@@ -39,7 +40,7 @@ struct FakeInstall {
 
     explicit FakeInstall(const char* tag) {
         static std::atomic<int> n{0};
-        root = fs::temp_directory_path() / ("ol_gd_" + std::string(tag) + "_" + std::to_string(++n));
+        root = fs::temp_directory_path() / pathFromUtf8("ol_gd_" + std::string(tag) + "_" + std::to_string(++n));
         fs::remove_all(root);
         fs::create_directories(root);
     }
@@ -71,7 +72,7 @@ struct FakeInstall {
         config(kKeyA, buildName);
         return *this;
     }
-    std::string dir() const { return root.string(); }
+    std::string dir() const { return pathToUtf8(root); }
 };
 
 DataPolicy policy(const char* text) {
@@ -382,6 +383,38 @@ static void gd14_cli_flags() {
     MT_CHECK(!parseCli(4, missing).valid);
 }
 
+// GD-15: an install path with spaces, parentheses and non-ASCII characters is checked end to end, and every
+// refusal names the exact UTF-8 path it looked at.
+static void gd15_unicode_install_path() {
+    const char* tag = "Diablo II Resurrected (\xE3\x83\x86\xE3\x82\xB9\xE3\x83\x88) caf\xC3\xA9";
+    FakeInstall inst(tag);
+    MT_CHECK(inst.dir().find(tag) != std::string::npos);
+
+    auto noBi = checkGameData(inst.dir(), {});
+    MT_CHECK_EQ(noBi.exitCode, kExitGameData);
+    MT_CHECK_STR_CONTAINS(noBi.diagnostic, pathToUtf8(inst.root / ".build.info").c_str());
+
+    inst.buildInfo(std::string(kHeader) + row("1", kKeyA, "1.1.1100"));
+    auto noData = checkGameData(inst.dir(), {});
+    MT_CHECK_EQ(noData.exitCode, kExitGameData);
+    MT_CHECK_STR_CONTAINS(noData.diagnostic, "no CASC storage");
+    MT_CHECK_STR_CONTAINS(noData.diagnostic, tag);
+
+    inst.storage().config(kKeyA, "1100");
+    auto ok = checkGameData(inst.dir(), {});
+    MT_CHECK(ok.ok);
+    MT_CHECK_EQ(ok.dataBuild, 1100u);
+
+    fs::path polPath = inst.root / "data policy (1).toml";
+    writeText(polPath, kPolicy);
+    std::string err;
+    auto pol = parseDataPolicy(pathToUtf8(polPath), err);
+    MT_CHECK(err.empty());
+    MT_CHECK(pol.loaded);
+    MT_CHECK(!parseDataPolicy(pathToUtf8(inst.root / "missing.toml"), err).loaded);
+    MT_CHECK_STR_CONTAINS(err, tag);
+}
+
 void run_game_data_tests() {
     std::printf("Game Data Tests:\n");
     MT_RUN(gd01_build_info_active_row);
@@ -398,4 +431,5 @@ void run_game_data_tests() {
     MT_RUN(gd12_policy_pairings);
     MT_RUN(gd13_preflight_logs_and_exit_codes);
     MT_RUN(gd14_cli_flags);
+    MT_RUN(gd15_unicode_install_path);
 }
