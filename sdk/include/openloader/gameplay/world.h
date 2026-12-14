@@ -190,6 +190,10 @@ typedef struct ol_world_api {
     ol_result (OL_CALL *getTerrain)(ol_plugin self, ol_game game, uint32_t areaId,
                                     int32_t x, int32_t y,
                                     ol_terrain_info* out) OL_NOEXCEPT_TYPE;
+
+    /* Any thread while attached. Sets *outIsTown to 1 if areaId is a stock or registered town level, 0 otherwise. */
+    ol_result (OL_CALL *isTownLevel)(ol_plugin self, ol_game game, uint32_t areaId,
+                                     uint8_t* outIsTown) OL_NOEXCEPT_TYPE;
 } ol_world_api;
 
 #define OL_WORLD_API_V1_SIZE \
@@ -210,6 +214,7 @@ OL_STATIC_ASSERT(sizeof(ol_area_info) == 32u, "ol_area_info");
 OL_STATIC_ASSERT(sizeof(ol_game_timer) == 16u, "ol_game_timer");
 OL_STATIC_ASSERT(sizeof(ol_terrain_info) == 24u, "ol_terrain_info");
 OL_STATIC_ASSERT(OL_WORLD_API_V1_SIZE == 64u, "ol_world_api");
+OL_STATIC_ASSERT(sizeof(ol_world_api) == 72u, "ol_world_api");
 #endif
 
 #ifdef __cplusplus

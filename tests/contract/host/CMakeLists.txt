@@ -172,7 +172,8 @@ if(OPENLOADER_WINDOWS_TARGETS)
             MaxSocketsReachesFakeGame MaxSocketsRejectsBadCalls TotalMaxStackReachesFakeGame TotalMaxStackRejectsBadCalls
             RuntimeMaxSkillLevelReadsCallerBank RuntimeMaxSkillLevelRejectsBadCalls CanAllocateSkillChecksGatesCapAndPoints
             CanAllocateSkillShortCircuitsGates CanAllocateSkillEvaluatesPointCostCalc CanAllocateSkillRejectsBadCalls
-            MissingGameRuleSymbolDisablesOnlyGameRule)
+            MissingGameRuleSymbolDisablesOnlyGameRule TownLevelRegistrationFollowsOwnerLifecycle
+            TownRuleSlotsFailClosed)
         add_test(NAME contract.host.family_game_rule.${scenario} COMMAND ol_host_family_game_rule_tests ${scenario})
         set_tests_properties(contract.host.family_game_rule.${scenario} PROPERTIES TIMEOUT 60 LABELS "CONTRACT")
     endforeach()

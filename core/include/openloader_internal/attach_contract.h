@@ -200,6 +200,7 @@ inline void writeCallbacks(ol_core_callbacks& out, const ol_core_callbacks& core
     OL_WRITE_FIELD(tcpenvIsAdmitted, core.tcpenvIsAdmitted)
     OL_WRITE_FIELD(tcpenvForgetClient, core.tcpenvForgetClient)
     OL_WRITE_FIELD(tcpenvReset, core.tcpenvReset)
+    OL_WRITE_FIELD(isCustomTownLevel, core.isCustomTownLevel)
 #undef OL_WRITE_FIELD
     out.structSize = end;
 }
@@ -267,6 +268,7 @@ inline void clearCallbacks(ol_core_callbacks* out) noexcept {
     OL_CLEAR_FIELD(tcpenvIsAdmitted)
     OL_CLEAR_FIELD(tcpenvForgetClient)
     OL_CLEAR_FIELD(tcpenvReset)
+    OL_CLEAR_FIELD(isCustomTownLevel)
 #undef OL_CLEAR_FIELD
 }
 

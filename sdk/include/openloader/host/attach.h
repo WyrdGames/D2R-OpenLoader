@@ -500,6 +500,9 @@ typedef uint8_t (OL_CALL *ol_tcpenv_is_admitted_cb)(void* userData, uint32_t cli
 typedef void (OL_CALL *ol_tcpenv_forget_client_cb)(void* userData, uint32_t clientId) OL_NOEXCEPT_TYPE;
 /* Clears every environment record, reassembly buffer and queued packet. */
 typedef void (OL_CALL *ol_tcpenv_reset_cb)(void* userData) OL_NOEXCEPT_TYPE;
+/* Returns 1 when levelId is a plugin-registered custom town level, 0 otherwise.
+ * Lock-free on the hot path; safe to call from any thread while attached. */
+typedef uint8_t (OL_CALL *ol_is_custom_town_level_cb)(uint32_t levelId) OL_NOEXCEPT_TYPE;
 
 /* The host sets structSize to the size of its buffer (>= V1 size) before the
  * call. On OL_OK the core zero-fills and fills the fields it knows that fit,
@@ -559,6 +562,7 @@ typedef struct ol_core_callbacks {
     ol_tcpenv_is_admitted_cb tcpenvIsAdmitted;
     ol_tcpenv_forget_client_cb tcpenvForgetClient;
     ol_tcpenv_reset_cb tcpenvReset;
+    ol_is_custom_town_level_cb isCustomTownLevel;
 } ol_core_callbacks;
 
 /* ---- v1 sizes and the growth rule ---------------------------------------- */

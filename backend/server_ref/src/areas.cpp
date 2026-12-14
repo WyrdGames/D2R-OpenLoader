@@ -538,8 +538,52 @@ ol_result OL_CALL wo_getTerrain(ol_plugin self, ol_game game, uint32_t areaId, i
     return writeOut(out, v);
 }
 
+bool isStockTownLevel(uint32_t areaId) {
+    return areaId == 1 || areaId == 40 || areaId == 75 || areaId == 103 || areaId == 109;
+}
+
+/* Any thread, so it cannot use access(), which requires the game's thread. */
+ol_result OL_CALL wo_isTownLevel(ol_plugin self, ol_game game, uint32_t areaId, uint8_t* outIsTown) noexcept {
+    Server::Impl* impl = implFromPlugin(self.value);
+    if (impl == nullptr) return badSelf(self.value);
+    if (outIsTown == nullptr) return OL_ERR_INVALID_ARG;
+    constexpr uint32_t service = OL_SERVICE_GAMEPLAY + 8;
+    accessNote().service = service;
+    ol_result status = OL_OK;
+    const char* why = nullptr;
+    {
+        std::lock_guard lock(impl->mu);
+        const PluginRec* p = impl->plugin(self.value);
+        if (p == nullptr || p->state == OL_PLUGIN_STATE_UNLOADED) return badSelf(self.value);
+        auto it = impl->games.find(game.value);
+        if (p->state == OL_PLUGIN_STATE_FAULTED) {
+            status = OL_ERR_FAULTED;
+            why = "the plugin was disabled after faults";
+        } else if (!impl->options.gameplay) {
+            status = OL_ERR_UNSUPPORTED;
+            why = "no authoritative game in this host";
+        } else if (!impl->areaEnabled(8)) {
+            status = OL_ERR_UNSUPPORTED;
+            why = "this host does not serve the area";
+        } else if (game.value == 0) {
+            status = OL_ERR_INVALID_ARG;
+            why = "no such game";
+        } else if (it == impl->games.end()) {
+            const bool dead = impl->deadGames.count(game.value) != 0;
+            status = dead ? (ol_result)OL_ERR_STALE_HANDLE : OL_ERR_NOT_FOUND;
+            why = dead ? "the game is gone" : "no such game";
+        } else {
+            auto area = it->second->areas.find(areaId);
+            const bool town = isStockTownLevel(areaId) || (area != it->second->areas.end() && area->second.isTown);
+            *outIsTown = town ? 1u : 0u;
+        }
+    }
+    return status == OL_OK ? OL_OK : setDetail(self, status, service, why);
+}
+
 const ol_world_api kWorld = {sizeof(ol_world_api), OL_WORLD_VERSION, wo_getArea, wo_enumAreas, wo_getDifficulty,
-                             wo_getGameTimer, wo_getPlayerPosition, wo_getAreaMonsterCount, wo_getTerrain};
+                             wo_getGameTimer, wo_getPlayerPosition, wo_getAreaMonsterCount, wo_getTerrain,
+                             wo_isTownLevel};
 
 /* ---- 9: host -------------------------------------------------------------- */
 

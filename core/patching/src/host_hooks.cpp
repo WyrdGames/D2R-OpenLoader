@@ -11,21 +11,41 @@ std::mutex g_hostHooksMutex;
 std::unordered_map<void*, hooks::LinkId> g_hostHooks;
 }  // namespace
 
-int InstallHostInlineHook(void* target, void* detour, void** original) noexcept {
+int CreateHostInlineHook(void* target, void* detour, void** original) noexcept {
 	std::lock_guard lock(g_hostHooksMutex);
 	hooks::LinkId link = 0;
-	auto status = hooks::Create(target, detour, original, &link);
+	const auto status = hooks::Create(target, detour, original, &link);
 	if (status != hooks::Status::Ok) return static_cast<int>(status);
-	status = hooks::Enable(target);
-	if (status != hooks::Status::Ok) {
-		hooks::Remove(target, link);
-		return static_cast<int>(status);
-	}
 	try {
 		g_hostHooks.emplace(target, link);
 	} catch (...) {
 		hooks::Remove(target, link);
+		if (original != nullptr) *original = nullptr;
 		return static_cast<int>(hooks::Status::MemoryAlloc);
+	}
+	return static_cast<int>(hooks::Status::Ok);
+}
+
+int EnableHostInlineHook(void* target) noexcept {
+	std::lock_guard lock(g_hostHooksMutex);
+	if (g_hostHooks.find(target) == g_hostHooks.end()) return static_cast<int>(hooks::Status::NotCreated);
+	return static_cast<int>(hooks::Enable(target));
+}
+
+int DisableHostInlineHook(void* target) noexcept {
+	std::lock_guard lock(g_hostHooksMutex);
+	if (g_hostHooks.find(target) == g_hostHooks.end()) return static_cast<int>(hooks::Status::NotCreated);
+	return static_cast<int>(hooks::Disable(target));
+}
+
+int InstallHostInlineHook(void* target, void* detour, void** original) noexcept {
+	const int createStatus = CreateHostInlineHook(target, detour, original);
+	if (createStatus != static_cast<int>(hooks::Status::Ok)) return createStatus;
+	const int enableStatus = EnableHostInlineHook(target);
+	if (enableStatus != static_cast<int>(hooks::Status::Ok)) {
+		RemoveHostInlineHook(target);
+		if (original != nullptr) *original = nullptr;
+		return enableStatus;
 	}
 	return static_cast<int>(hooks::Status::Ok);
 }

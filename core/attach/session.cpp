@@ -8,6 +8,7 @@
 
 #include <atomic>
 #include <mutex>
+#include <thread>
 #include <utility>
 
 namespace openloader::attach {
@@ -20,6 +21,13 @@ std::atomic<Session*> g_active{nullptr};
 std::atomic<CallbackDispatcher*> g_dispatcher{nullptr};
 std::atomic<internal::GameEventSink*> g_gameEvents{nullptr};
 std::atomic<internal::PluginHost*> g_pluginHost{nullptr};
+std::atomic<uint32_t> g_townQueryActive{0};
+
+void drainTownQueries() noexcept {
+    while (g_townQueryActive.load(std::memory_order_seq_cst) != 0) {
+        std::this_thread::yield();
+    }
+}
 
 [[nodiscard]] internal::GameEventSink* gameEvents() noexcept {
     return g_gameEvents.load(std::memory_order_acquire);
@@ -249,6 +257,14 @@ void OL_CALL tcpenvReset(void* /*userData*/) noexcept {
         events->onTcpEnvReset();
     }
 }
+uint8_t OL_CALL isCustomTownLevel(uint32_t levelId) noexcept {
+    struct Scope {
+        Scope() noexcept { g_townQueryActive.fetch_add(1, std::memory_order_seq_cst); }
+        ~Scope() noexcept { g_townQueryActive.fetch_sub(1, std::memory_order_release); }
+    } scope;
+    internal::PluginHost* host = g_pluginHost.load(std::memory_order_seq_cst);
+    return host != nullptr && host->isCustomTownLevel(levelId) ? 1u : 0u;
+}
 uint32_t OL_CALL onKeybindEnumActions(void* /*userData*/, ol_keybind_action_visitor_fn visitor,
                                       void* visitorUserData) noexcept {
     internal::GameEventSink* events = gameEvents();
@@ -404,7 +420,8 @@ int32_t Session::start(ol_core_callbacks& outCallbacks) noexcept {
 void Session::rollback() noexcept {
     g_dispatcher.store(nullptr, std::memory_order_release);
     g_gameEvents.store(nullptr, std::memory_order_release);
-    g_pluginHost.store(nullptr, std::memory_order_release);
+    g_pluginHost.store(nullptr, std::memory_order_seq_cst);
+    drainTownQueries();
     boot::sessionStats().attached.store(0);
     try {
         if (auto* host = registry.findAs<internal::PluginHost>(); host != nullptr && pluginsLoaded_) {
@@ -434,7 +451,8 @@ void Session::rollback() noexcept {
 int32_t Session::stop() noexcept {
     g_dispatcher.store(nullptr, std::memory_order_release);
     g_gameEvents.store(nullptr, std::memory_order_release);
-    g_pluginHost.store(nullptr, std::memory_order_release);
+    g_pluginHost.store(nullptr, std::memory_order_seq_cst);
+    drainTownQueries();
     int32_t status = OL_OK;
     try {
         if (dispatcher != nullptr) {
@@ -523,6 +541,7 @@ ol_core_callbacks coreCallbacks() noexcept {
     callbacks.tcpenvIsAdmitted = &tcpenvIsAdmitted;
     callbacks.tcpenvForgetClient = &tcpenvForgetClient;
     callbacks.tcpenvReset = &tcpenvReset;
+    callbacks.isCustomTownLevel = &isCustomTownLevel;
     return callbacks;
 }
 

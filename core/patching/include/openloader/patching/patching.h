@@ -141,6 +141,9 @@ const ChainedHookExtension& ChainedHookExtensionTable();
 // installInlineHook (0 Ok, 3 already created, 8 unsupported prologue, ...).
 // ---------------------------------------------------------------------------
 
+int CreateHostInlineHook(void* target, void* detour, void** original) noexcept;
+int EnableHostInlineHook(void* target) noexcept;
+int DisableHostInlineHook(void* target) noexcept;
 int InstallHostInlineHook(void* target, void* detour, void** original) noexcept;
 int RemoveHostInlineHook(void* target) noexcept;
 
