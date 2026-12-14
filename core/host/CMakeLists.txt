@@ -13,6 +13,7 @@ add_library(ol_core STATIC
     src/families/data_table_game.cpp
     src/families/game_rule_game.cpp
     src/families/game_runtime.cpp
+    src/families/gameplay.cpp
     src/families/input_game.cpp
     src/families/items.cpp
     src/families/item_game.cpp
@@ -293,6 +294,7 @@ set(OPENLOADER_PLUGIN_SCENARIOS
     host_session_context_scopes_v1
     host_session_context_directory
     host_session_context_directory_v1
+    host_session_gameplay_poll
     scoped_requires_default_order
     scoped_open_api_requires
     scoped_requires_explicit_load_order

@@ -198,6 +198,7 @@ private:
 	LoadReport                        report_;
 	bool                              loaded_ = false;
 	std::atomic<bool>                 readyFired_ {false};
+	std::atomic<uint32_t>             activeHostSession_ {0}; // the poll's game when no GameplayHooks read the client
 };
 
 }

@@ -9,6 +9,7 @@
 #include <openloader/runtime/runtime_services.h>
 
 #include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <filesystem>
 #include <cstring>
@@ -574,6 +575,695 @@ void GameplayJoin() {
 	env.rt->lifecycle.PollGameplay(snapshot);
 	CHECK((log.lines == std::vector<std::string> {"gp:1:4294967295:2:0:0:0:0", "gp:2:4294967295:2:0:0:0:0",
 	                                              "gp:1:4294967295:3:0:0:0:0"}));
+}
+
+// Records every gameplay event with the in-game flag its listener saw; `hook` runs inside the listener.
+struct GameplayRecorder {
+	Env*                                          env = nullptr;
+	std::vector<std::string>                      lines;
+	std::vector<bool>                             inGame;
+	std::function<void(const L::GameplayEvent&)> hook;
+
+	void Expect(const std::vector<std::string>& expected) {
+		if (lines != expected) {
+			for (const auto& line : lines) {
+				std::printf("  got %s\n", line.c_str());
+			}
+		}
+		CHECK(lines == expected);
+		lines.clear();
+		inGame.clear();
+	}
+};
+
+void __cdecl OnGameplayRecord(const D2RL::PluginContext*, const L::GameplayEvent* event, void* userData) noexcept {
+	auto* recorder = static_cast<GameplayRecorder*>(userData);
+	char  line[128];
+	std::snprintf(line, sizeof(line), "gp:%u:%u:%llu:%d:%d:%u:%u", static_cast<uint32_t>(event->kind), event->playerId,
+	              static_cast<unsigned long long>(event->sessionGeneration), event->previousValue, event->currentValue,
+	              event->difficulty, event->questRecordId);
+	recorder->lines.push_back(line);
+	recorder->inGame.push_back(recorder->env->rt->lifecycle.InActiveGame());
+	if (recorder->hook) {
+		recorder->hook(*event);
+	}
+}
+
+void ListenToAllGameplay(Env& env, Owner& owner, GameplayRecorder& recorder) {
+	recorder.env      = &env;
+	const auto* table = env.Table<D2RL::LifecycleService>(ServiceId::Lifecycle, 1, &owner.context);
+	for (uint32_t kind = 1; kind <= 8; ++kind) {
+		L::GameplayEventListener listener {L::GameplayEventListenerSize, 0, static_cast<L::GameplayEventKind>(kind), 0,
+		                                   OnGameplayRecord, &recorder};
+		L::ListenerHandle handle = 0;
+		CHECK(table->registerGameplayEventListener(&owner.context, &listener, &handle) == L::Result::Success);
+	}
+	owner.Publish();
+}
+
+GameplaySnapshot InGame(uintptr_t game, uint32_t player, int32_t act, int32_t level, int32_t characterLevel = 1) {
+	GameplaySnapshot snapshot;
+	snapshot.game           = game;
+	snapshot.hasPlayer      = true;
+	snapshot.playerId       = player;
+	snapshot.act            = act;
+	snapshot.level          = level;
+	snapshot.characterLevel = characterLevel;
+	snapshot.mode           = 1;
+	return snapshot;
+}
+
+// A host session and the poll agree on one game: one generation bump, one GameJoined, and the in-game window
+// covers both the GameJoined and the GameLeft listeners.
+void GameplayHostSession() {
+	Env              env;
+	Owner            owner(env, "life.host");
+	GameplayRecorder recorder;
+	ListenToAllGameplay(env, owner, recorder);
+	auto& lifecycle = env.rt->lifecycle;
+
+	lifecycle.BeginGameSession();
+	CHECK_EQ(lifecycle.SessionGeneration(), 2ull);
+	CHECK(lifecycle.InActiveGame());
+	lifecycle.PollGameplay(GameplaySnapshot {}); // client pointer not set yet
+	recorder.Expect({});
+	GameplaySnapshot snapshot;
+	snapshot.game = 0x40;
+	lifecycle.PollGameplay(snapshot);
+	CHECK((recorder.inGame == std::vector<bool> {true}));
+	recorder.Expect({"gp:1:4294967295:2:0:0:0:0"});
+	CHECK_EQ(lifecycle.SessionGeneration(), 2ull);
+	lifecycle.PollGameplay(snapshot);
+	recorder.Expect({});
+	CHECK(env.log.Has("OL-LIFECYCLE event=GameJoined tid="));
+	CHECK(env.log.Has(" gen=2 player=4294967295 prev=0 curr=0"));
+
+	lifecycle.EndGameSession();
+	CHECK(lifecycle.InActiveGame()); // the poll has not seen the leave yet
+	lifecycle.PollGameplay(GameplaySnapshot {});
+	CHECK((recorder.inGame == std::vector<bool> {true}));
+	recorder.Expect({"gp:2:4294967295:2:0:0:0:0"});
+	CHECK(!lifecycle.InActiveGame());
+	CHECK_EQ(lifecycle.SessionGeneration(), 3ull);
+	lifecycle.PollGameplay(GameplaySnapshot {});
+	recorder.Expect({});
+}
+
+// EndGameSession while the client still names the old game: one GameLeft, no rejoin of the stale pointer, and a
+// clean join when the host creates a game at the same address.
+void GameplayEndBeforeClientClears() {
+	Env              env;
+	Owner            owner(env, "life.retire");
+	GameplayRecorder recorder;
+	ListenToAllGameplay(env, owner, recorder);
+	auto& lifecycle = env.rt->lifecycle;
+
+	lifecycle.BeginGameSession();
+	const GameplaySnapshot snapshot = InGame(0x50, 9, 0, 1);
+	lifecycle.PollGameplay(snapshot);
+	recorder.Expect({"gp:1:4294967295:2:0:0:0:0", "gp:3:9:2:0:0:0:0", "gp:4:9:2:-1:0:0:0", "gp:5:9:2:-1:1:0:0"});
+
+	lifecycle.EndGameSession();
+	lifecycle.PollGameplay(snapshot);
+	CHECK((recorder.inGame == std::vector<bool> {true}));
+	recorder.Expect({"gp:2:9:2:0:0:0:0"});
+	CHECK(!lifecycle.InActiveGame());
+	CHECK_EQ(lifecycle.SessionGeneration(), 3ull);
+	lifecycle.PollGameplay(snapshot);
+	lifecycle.PollGameplay(snapshot);
+	recorder.Expect({});
+	CHECK(!lifecycle.InActiveGame());
+
+	lifecycle.BeginGameSession();
+	CHECK_EQ(lifecycle.SessionGeneration(), 4ull);
+	lifecycle.PollGameplay(snapshot);
+	recorder.Expect({"gp:1:4294967295:4:0:0:0:0", "gp:3:9:4:0:0:0:0", "gp:4:9:4:-1:0:0:0", "gp:5:9:4:-1:1:0:0"});
+	CHECK_EQ(lifecycle.SessionGeneration(), 4ull);
+	lifecycle.EndGameSession();
+	lifecycle.PollGameplay(GameplaySnapshot {});
+	recorder.Expect({"gp:2:9:4:0:0:0:0"});
+	CHECK(!lifecycle.InActiveGame());
+}
+
+// The client clears its game before EndGameSession: one GameLeft, and the later EndGameSession adds none.
+void GameplayClientClearsBeforeEnd() {
+	Env              env;
+	Owner            owner(env, "life.clear");
+	GameplayRecorder recorder;
+	ListenToAllGameplay(env, owner, recorder);
+	auto& lifecycle = env.rt->lifecycle;
+
+	lifecycle.BeginGameSession();
+	GameplaySnapshot snapshot;
+	snapshot.game = 0x60;
+	lifecycle.PollGameplay(snapshot);
+	lifecycle.PollGameplay(GameplaySnapshot {});
+	recorder.Expect({"gp:1:4294967295:2:0:0:0:0", "gp:2:4294967295:2:0:0:0:0"});
+	CHECK(lifecycle.InActiveGame()); // the host session is still open
+	lifecycle.EndGameSession();
+	CHECK(!lifecycle.InActiveGame());
+	lifecycle.PollGameplay(GameplaySnapshot {});
+	lifecycle.PollGameplay(GameplaySnapshot {});
+	recorder.Expect({});
+	CHECK_EQ(lifecycle.SessionGeneration(), 3ull);
+}
+
+// Save & Exit then re-enter between two polls, with the game at the same address: the old session leaves, the new one
+// joins with the host's generation, and the player and quests start over.
+void GameplayFastReenter() {
+	Env              env;
+	Owner            owner(env, "life.reenter");
+	GameplayRecorder recorder;
+	ListenToAllGameplay(env, owner, recorder);
+	auto& lifecycle = env.rt->lifecycle;
+
+	lifecycle.BeginGameSession();
+	GameplaySnapshot snapshot = InGame(0x70, 5, 0, 1);
+	snapshot.quests[0][1]     = QuestPrimaryGoalDone;
+	lifecycle.PollGameplay(snapshot);
+	recorder.Expect({"gp:1:4294967295:2:0:0:0:0", "gp:3:5:2:0:0:0:0", "gp:4:5:2:-1:0:0:0", "gp:5:5:2:-1:1:0:0"});
+
+	lifecycle.EndGameSession();
+	lifecycle.BeginGameSession();
+	snapshot.quests[0][2] = QuestPrimaryGoalDone; // completed in the meantime: part of the new baseline
+	lifecycle.PollGameplay(snapshot);
+	CHECK((recorder.inGame == std::vector<bool> {true, true, true, true, true}));
+	recorder.Expect({"gp:2:5:2:0:0:0:0", "gp:1:4294967295:3:0:0:0:0", "gp:3:5:3:0:0:0:0", "gp:4:5:3:-1:0:0:0",
+	                 "gp:5:5:3:-1:1:0:0"});
+	CHECK_EQ(lifecycle.SessionGeneration(), 3ull);
+	CHECK(lifecycle.InActiveGame());
+
+	snapshot.quests[0][4] = QuestPrimaryGoalDone;
+	lifecycle.PollGameplay(snapshot);
+	recorder.Expect({"gp:8:5:3:0:0:0:4"});
+	CHECK(env.log.Has("OL-LIFECYCLE event=QuestCompleted"));
+	CHECK(env.log.Has(" gen=3 player=5 prev=0 curr=0 diff=0 quest=4"));
+}
+
+// Quests not yet readable when the player appears are baselined on first sight, not reported.
+void GameplayDeferredQuestBaseline() {
+	Env              env;
+	Owner            owner(env, "life.quests");
+	GameplayRecorder recorder;
+	ListenToAllGameplay(env, owner, recorder);
+	auto& lifecycle = env.rt->lifecycle;
+
+	GameplaySnapshot snapshot = InGame(0x80, 3, 0, 1);
+	snapshot.hasQuests        = {false, false, false};
+	snapshot.quests[1][1]     = QuestPrimaryGoalDone; // ignored while hasQuests is false
+	lifecycle.PollGameplay(snapshot);
+	recorder.Expect({"gp:1:4294967295:2:0:0:0:0", "gp:3:3:2:0:0:0:0", "gp:4:3:2:-1:0:0:0", "gp:5:3:2:-1:1:0:0"});
+	lifecycle.PollGameplay(snapshot);
+	recorder.Expect({});
+
+	snapshot.hasQuests    = {true, true, true};
+	snapshot.quests[2][7] = QuestPrimaryGoalDone;
+	lifecycle.PollGameplay(snapshot);
+	recorder.Expect({});
+	snapshot.hasQuests = {false, false, false}; // a frame where the buffers vanish keeps the baseline
+	snapshot.quests    = {};
+	lifecycle.PollGameplay(snapshot);
+	recorder.Expect({});
+	snapshot.hasQuests    = {true, true, true};
+	snapshot.quests[1][1] = QuestPrimaryGoalDone;
+	snapshot.quests[2][7] = QuestPrimaryGoalDone;
+	snapshot.quests[2][8] = QuestPrimaryGoalDone;
+	lifecycle.PollGameplay(snapshot);
+	recorder.Expect({"gp:8:3:2:0:0:2:8"});
+}
+
+// Each difficulty is baselined when its own buffer first appears and keeps its baseline while that buffer is missing.
+void GameplayPerDifficultyQuests() {
+	Env              env;
+	Owner            owner(env, "life.quests.split");
+	GameplayRecorder recorder;
+	ListenToAllGameplay(env, owner, recorder);
+	auto& lifecycle = env.rt->lifecycle;
+
+	GameplaySnapshot snapshot = InGame(0x82, 3, 0, 1);
+	snapshot.hasQuests        = {true, false, false};
+	snapshot.quests[0][1]     = QuestPrimaryGoalDone;
+	snapshot.quests[1][3]     = QuestPrimaryGoalDone; // completed before this difficulty's buffer is readable
+	lifecycle.PollGameplay(snapshot);
+	recorder.Expect({"gp:1:4294967295:2:0:0:0:0", "gp:3:3:2:0:0:0:0", "gp:4:3:2:-1:0:0:0", "gp:5:3:2:-1:1:0:0"});
+
+	snapshot.hasQuests[1] = true;
+	lifecycle.PollGameplay(snapshot);
+	recorder.Expect({});
+
+	snapshot.hasQuests[1] = false;
+	snapshot.quests[1]    = {};
+	snapshot.quests[0][2] = QuestPrimaryGoalDone; // a readable difficulty still reports while another is missing
+	lifecycle.PollGameplay(snapshot);
+	recorder.Expect({"gp:8:3:2:0:0:0:2"});
+
+	snapshot.hasQuests[1] = true;
+	snapshot.quests[1][3] = QuestPrimaryGoalDone;
+	lifecycle.PollGameplay(snapshot);
+	recorder.Expect({});
+
+	snapshot.quests[1][5] = QuestPrimaryGoalDone;
+	lifecycle.PollGameplay(snapshot);
+	lifecycle.PollGameplay(snapshot);
+	recorder.Expect({"gp:8:3:2:0:0:1:5"});
+}
+
+// The poll joins first, then the host creates and ends that same game before the next poll: one GameLeft and no rejoin.
+void GameplayPollThenHostCreateAndEnd() {
+	Env              env;
+	Owner            owner(env, "life.poll.first");
+	GameplayRecorder recorder;
+	ListenToAllGameplay(env, owner, recorder);
+	auto& lifecycle = env.rt->lifecycle;
+
+	GameplaySnapshot snapshot;
+	snapshot.game = 0x84;
+	lifecycle.PollGameplay(snapshot);
+	recorder.Expect({"gp:1:4294967295:2:0:0:0:0"});
+
+	lifecycle.BeginGameSession();
+	lifecycle.EndGameSession();
+	lifecycle.PollGameplay(snapshot);
+	CHECK((recorder.inGame == std::vector<bool> {true}));
+	recorder.Expect({"gp:2:4294967295:2:0:0:0:0"});
+	CHECK(!lifecycle.InActiveGame());
+	lifecycle.PollGameplay(snapshot);
+	lifecycle.PollGameplay(snapshot);
+	recorder.Expect({});
+	CHECK(!lifecycle.InActiveGame());
+
+	lifecycle.BeginGameSession();
+	const uint64_t next = lifecycle.SessionGeneration();
+	lifecycle.PollGameplay(snapshot);
+	recorder.Expect({"gp:1:4294967295:" + std::to_string(next) + ":0:0:0:0"});
+}
+
+// Fresh provider where BeginGameSession + EndGameSession complete before any poll sees the stale client pointer:
+// the stale pointer is retired without emitting GameJoined, while a later distinct game or new host session joins.
+void GameplayUnobservedHostCreateAndEnd() {
+	Env              env;
+	Owner            owner(env, "life.unobserved.pair");
+	GameplayRecorder recorder;
+	ListenToAllGameplay(env, owner, recorder);
+	auto& lifecycle = env.rt->lifecycle;
+
+	lifecycle.BeginGameSession();
+	lifecycle.EndGameSession();
+	GameplaySnapshot stale;
+	stale.game = 0x85;
+	lifecycle.PollGameplay(stale);
+	lifecycle.PollGameplay(stale);
+	recorder.Expect({});
+	CHECK(!lifecycle.InActiveGame());
+
+	// A poll-only joiner with a distinct game pointer still joins cleanly.
+	GameplaySnapshot fresh;
+	fresh.game = 0x87;
+	lifecycle.PollGameplay(fresh);
+	CHECK(lifecycle.InActiveGame());
+	CHECK_EQ(recorder.lines.size(), size_t {1});
+	CHECK(recorder.lines[0].rfind("gp:1:4294967295:", 0) == 0);
+	recorder.lines.clear();
+	recorder.inGame.clear();
+
+	// Leave and verify a new host session reusing the previously retired pointer joins.
+	lifecycle.PollGameplay(GameplaySnapshot {});
+	recorder.lines.clear();
+	recorder.inGame.clear();
+	lifecycle.BeginGameSession();
+	const uint64_t gen = lifecycle.SessionGeneration();
+	lifecycle.PollGameplay(stale);
+	recorder.Expect({"gp:1:4294967295:" + std::to_string(gen) + ":0:0:0:0"});
+	CHECK(lifecycle.InActiveGame());
+}
+
+// A host create that lands after the poll already joined the game keeps that game's generation.
+void GameplayLateHostCreate() {
+	Env              env;
+	Owner            owner(env, "life.late.create");
+	GameplayRecorder recorder;
+	ListenToAllGameplay(env, owner, recorder);
+	auto& lifecycle = env.rt->lifecycle;
+
+	GameplaySnapshot snapshot = InGame(0x86, 7, 0, 1);
+	lifecycle.PollGameplay(snapshot);
+	recorder.Expect({"gp:1:4294967295:2:0:0:0:0", "gp:3:7:2:0:0:0:0", "gp:4:7:2:-1:0:0:0", "gp:5:7:2:-1:1:0:0"});
+	CHECK_EQ(lifecycle.SessionGeneration(), 2ull);
+
+	lifecycle.BeginGameSession();
+	CHECK_EQ(lifecycle.SessionGeneration(), 2ull);
+	lifecycle.PollGameplay(snapshot);
+	recorder.Expect({});
+	snapshot.level = 3;
+	lifecycle.PollGameplay(snapshot);
+	recorder.Expect({"gp:5:7:2:1:3:0:0"});
+	CHECK_EQ(lifecycle.SessionGeneration(), 2ull);
+
+	lifecycle.EndGameSession();
+	lifecycle.PollGameplay(GameplaySnapshot {});
+	recorder.Expect({"gp:2:7:2:0:0:0:0"});
+	CHECK(!lifecycle.InActiveGame());
+}
+
+// The poll joined without a host create, then the host ends and recreates the game at the same address before the
+// next poll: the old game leaves and the new one joins under a fresh generation.
+void GameplayPollThenHostReenter() {
+	Env              env;
+	Owner            owner(env, "life.poll.reenter");
+	GameplayRecorder recorder;
+	ListenToAllGameplay(env, owner, recorder);
+	auto& lifecycle = env.rt->lifecycle;
+
+	GameplaySnapshot snapshot;
+	snapshot.game = 0x88;
+	lifecycle.PollGameplay(snapshot);
+	recorder.Expect({"gp:1:4294967295:2:0:0:0:0"});
+
+	lifecycle.EndGameSession();
+	lifecycle.BeginGameSession();
+	CHECK_EQ(lifecycle.SessionGeneration(), 3ull);
+	lifecycle.PollGameplay(snapshot);
+	CHECK((recorder.inGame == std::vector<bool> {true, true}));
+	recorder.Expect({"gp:2:4294967295:2:0:0:0:0", "gp:1:4294967295:3:0:0:0:0"});
+	CHECK_EQ(lifecycle.SessionGeneration(), 3ull);
+	CHECK(lifecycle.InActiveGame());
+}
+
+struct ShutdownGate {
+	std::mutex              mutex;
+	std::condition_variable changed;
+	bool                    entered                = false;
+	bool                    release                = false;
+	bool                    returned               = false;
+	bool                    returnedSeenByListener = true;
+	int                     secondRuns             = 0;
+};
+
+void __cdecl OnJoinedBlock(const D2RL::PluginContext*, const L::GameplayEvent*, void* userData) noexcept {
+	auto*            gate = static_cast<ShutdownGate*>(userData);
+	std::unique_lock lock(gate->mutex);
+	gate->entered = true;
+	gate->changed.notify_all();
+	gate->changed.wait(lock, [&] { return gate->release; });
+	gate->returnedSeenByListener = gate->returned;
+}
+
+void __cdecl OnJoinedSecond(const D2RL::PluginContext*, const L::GameplayEvent*, void* userData) noexcept {
+	auto*           gate = static_cast<ShutdownGate*>(userData);
+	std::lock_guard lock(gate->mutex);
+	++gate->secondRuns;
+}
+
+// Shutdown on another thread blocks later listeners at once and returns only after the in-flight one has finished.
+void LifecycleShutdownDrainsInFlight() {
+	Env          env;
+	Owner        owner(env, "life.shutdown.drain");
+	const auto*  table = env.Table<D2RL::LifecycleService>(ServiceId::Lifecycle, 1, &owner.context);
+	ShutdownGate gate;
+	for (auto callback : {OnJoinedBlock, OnJoinedSecond}) {
+		L::GameplayEventListener listener {L::GameplayEventListenerSize, 0, L::GameplayEventKind::GameJoined, 0, callback, &gate};
+		L::ListenerHandle        handle = 0;
+		CHECK(table->registerGameplayEventListener(&owner.context, &listener, &handle) == L::Result::Success);
+	}
+	owner.Publish();
+	auto& lifecycle = env.rt->lifecycle;
+
+	std::thread dispatcher([&] { lifecycle.DispatchGameJoined(); });
+	{
+		std::unique_lock lock(gate.mutex);
+		gate.changed.wait(lock, [&] { return gate.entered; });
+	}
+	bool        shutdownStarted = false;
+	std::thread stopper([&] {
+		{
+			std::lock_guard lock(gate.mutex);
+			shutdownStarted = true;
+			gate.changed.notify_all();
+		}
+		lifecycle.Shutdown();
+		std::lock_guard lock(gate.mutex);
+		gate.returned = true;
+		gate.changed.notify_all();
+	});
+	{
+		std::unique_lock lock(gate.mutex);
+		gate.changed.wait(lock, [&] { return shutdownStarted; });
+		// Shutdown must still be waiting on the blocked listener when this bounded wait expires.
+		CHECK(!gate.changed.wait_for(lock, std::chrono::milliseconds(200), [&] { return gate.returned; }));
+		gate.release = true;
+		gate.changed.notify_all();
+	}
+	dispatcher.join();
+	stopper.join();
+	CHECK(!gate.returnedSeenByListener);
+	CHECK(gate.returned);
+	CHECK_EQ(gate.secondRuns, 0);
+	lifecycle.DispatchGameJoined();
+	CHECK_EQ(gate.secondRuns, 0);
+}
+
+// A faulting in-game listener keeps Shutdown() waiting through ReportRuntimeFault so the fault is still classified
+// as in-game (fatal), and a re-entrant Shutdown() from inside fault handling does not self-deadlock.
+void LifecycleShutdownWaitsForFaultClassification() {
+	struct FaultGate {
+		std::mutex              mutex;
+		std::condition_variable changed;
+		bool                    inFault            = false;
+		bool                    releaseFault       = false;
+		bool                    shutdownReturned   = false;
+		bool                    inGameDuringFault  = false;
+		bool                    returnedDuringFault = true;
+	} gate;
+
+	// Case 1: Concurrent Shutdown() waits until fatalFault completes with InActiveGame() still true.
+	{
+		CaptureLog                     log;
+		openloader::fake::ThreadQueues queues;
+		RuntimeServices*               rt = nullptr;
+		CoreOptions                    options;
+		options.log          = &log;
+		options.isInGameplay = [&] { return rt != nullptr && rt->lifecycle.InActiveGame(); };
+		options.fatalFault   = [&] {
+			std::unique_lock lock(gate.mutex);
+			gate.inGameDuringFault = (rt != nullptr && rt->lifecycle.InActiveGame());
+			gate.inFault           = true;
+			gate.changed.notify_all();
+			gate.changed.wait(lock, [&] { return gate.releaseFault; });
+			gate.returnedDuringFault = gate.shutdownReturned;
+		};
+		Core core(options);
+		rt = ActiveRuntimeServices();
+		CHECK(rt != nullptr);
+		rt->thread.Attach(&queues);
+
+		D2RL::PluginContext ctx {};
+		ctx.contextSize = sizeof(ctx);
+		ctx.pluginId    = "life.shutdown.fault";
+		ctx.loadScope   = D2RL::LoadScope::Mod;
+		const auto key  = core.Owners().Register(&ctx);
+		CHECK(key.has_value());
+		const void* rawTable = nullptr;
+		CHECK(core.Services().Query(&ctx, ServiceId::Lifecycle, 1, &rawTable)
+		      == ServiceQueryResult::Success);
+		const auto* table = static_cast<const D2RL::LifecycleService*>(rawTable);
+		L::GameplayEventListener crash {L::GameplayEventListenerSize, 0, L::GameplayEventKind::GameJoined, 0,
+		                                OnGameplayCrash, nullptr};
+		L::ListenerHandle        handle = 0;
+		CHECK(table->registerGameplayEventListener(&ctx, &crash, &handle) == L::Result::Success);
+		CHECK(core.Owners().Publish(*key));
+
+		rt->lifecycle.BeginGameSession();
+		std::thread dispatcher([&] {
+			GameplaySnapshot snap;
+			snap.game = 0x99;
+			rt->lifecycle.PollGameplay(snap);
+		});
+		{
+			std::unique_lock lock(gate.mutex);
+			gate.changed.wait(lock, [&] { return gate.inFault; });
+		}
+		bool        shutdownStarted = false;
+		std::thread stopper([&] {
+			{
+				std::lock_guard lock(gate.mutex);
+				shutdownStarted = true;
+				gate.changed.notify_all();
+			}
+			rt->lifecycle.Shutdown();
+			std::lock_guard lock(gate.mutex);
+			gate.shutdownReturned = true;
+			gate.changed.notify_all();
+		});
+		{
+			std::unique_lock lock(gate.mutex);
+			gate.changed.wait(lock, [&] { return shutdownStarted; });
+			CHECK(!gate.changed.wait_for(lock, std::chrono::milliseconds(200), [&] { return gate.shutdownReturned; }));
+			gate.releaseFault = true;
+			gate.changed.notify_all();
+		}
+		dispatcher.join();
+		stopper.join();
+		CHECK(gate.inGameDuringFault);
+		CHECK(!gate.returnedDuringFault);
+		CHECK(gate.shutdownReturned);
+		CHECK(!rt->lifecycle.InActiveGame());
+	}
+
+	// Case 2: Re-entrant Shutdown() triggered from inside fault handling returns without self-deadlock.
+	{
+		CaptureLog                     log;
+		openloader::fake::ThreadQueues queues;
+		RuntimeServices*               rt = nullptr;
+		bool                           reentrantFinished = false;
+		CoreOptions                    options;
+		options.log          = &log;
+		options.isInGameplay = [&] { return rt != nullptr && rt->lifecycle.InActiveGame(); };
+		options.fatalFault   = [&] {
+			rt->lifecycle.Shutdown();
+			reentrantFinished = true;
+		};
+		Core core(options);
+		rt = ActiveRuntimeServices();
+		CHECK(rt != nullptr);
+		rt->thread.Attach(&queues);
+
+		D2RL::PluginContext ctx {};
+		ctx.contextSize = sizeof(ctx);
+		ctx.pluginId    = "life.shutdown.reentrant";
+		ctx.loadScope   = D2RL::LoadScope::Mod;
+		const auto key  = core.Owners().Register(&ctx);
+		CHECK(key.has_value());
+		const void* rawTable = nullptr;
+		CHECK(core.Services().Query(&ctx, ServiceId::Lifecycle, 1, &rawTable)
+		      == ServiceQueryResult::Success);
+		const auto* table = static_cast<const D2RL::LifecycleService*>(rawTable);
+		L::GameplayEventListener crash {L::GameplayEventListenerSize, 0, L::GameplayEventKind::GameJoined, 0,
+		                                OnGameplayCrash, nullptr};
+		L::ListenerHandle        handle = 0;
+		CHECK(table->registerGameplayEventListener(&ctx, &crash, &handle) == L::Result::Success);
+		CHECK(core.Owners().Publish(*key));
+
+		rt->lifecycle.BeginGameSession();
+		GameplaySnapshot snap;
+		snap.game = 0x9a;
+		rt->lifecycle.PollGameplay(snap);
+		CHECK(reentrantFinished);
+		CHECK(!rt->lifecycle.InActiveGame());
+	}
+}
+
+// A faulted read is skipped; unknown act, level and character level never produce events or overwrite known ones.
+void GameplayInvalidAndTransient() {
+	Env              env;
+	Owner            owner(env, "life.transient");
+	GameplayRecorder recorder;
+	ListenToAllGameplay(env, owner, recorder);
+	auto& lifecycle = env.rt->lifecycle;
+
+	GameplaySnapshot invalid = InGame(0x90, 4, 0, 1);
+	invalid.valid            = false;
+	lifecycle.PollGameplay(invalid);
+	recorder.Expect({});
+	CHECK_EQ(lifecycle.SessionGeneration(), 1ull);
+	CHECK(!lifecycle.InActiveGame());
+
+	GameplaySnapshot snapshot = InGame(0x90, 4, -1, -1, -1);
+	lifecycle.PollGameplay(snapshot);
+	recorder.Expect({"gp:1:4294967295:2:0:0:0:0", "gp:3:4:2:0:0:0:0"});
+	snapshot.act            = 0;
+	snapshot.level          = 2;
+	snapshot.characterLevel = 5;
+	lifecycle.PollGameplay(snapshot);
+	recorder.Expect({"gp:4:4:2:-1:0:0:0", "gp:5:4:2:-1:2:0:0"});
+	snapshot.act            = -1;
+	snapshot.level          = -1;
+	snapshot.characterLevel = -1;
+	lifecycle.PollGameplay(snapshot);
+	recorder.Expect({});
+	snapshot.act            = 0;
+	snapshot.level          = 2;
+	snapshot.characterLevel = 6;
+	lifecycle.PollGameplay(snapshot);
+	recorder.Expect({"gp:7:4:2:5:6:0:0"});
+
+	snapshot.mode = 0;
+	lifecycle.PollGameplay(snapshot);
+	invalid       = GameplaySnapshot {};
+	invalid.valid = false;
+	lifecycle.PollGameplay(invalid); // a faulted read of "no game" is not a leave
+	snapshot.mode = 1;
+	lifecycle.PollGameplay(snapshot);
+	recorder.Expect({"gp:6:4:2:0:0:0:0"});
+	CHECK(lifecycle.InActiveGame());
+	lifecycle.PollGameplay(GameplaySnapshot {});
+	recorder.Expect({"gp:2:4:2:0:0:0:0"});
+	CHECK(!lifecycle.InActiveGame());
+}
+
+// A listener that polls again from inside its callback is ignored and leaves the tracked state intact.
+void GameplayReentrantPoll() {
+	Env              env;
+	Owner            owner(env, "life.reentrant");
+	GameplayRecorder recorder;
+	ListenToAllGameplay(env, owner, recorder);
+	auto& lifecycle = env.rt->lifecycle;
+
+	int nested    = 0;
+	recorder.hook = [&](const L::GameplayEvent&) {
+		++nested;
+		lifecycle.PollGameplay(GameplaySnapshot {});
+		lifecycle.PollGameplay(InGame(0xA1, 8, 2, 3));
+	};
+	const GameplaySnapshot snapshot = InGame(0xA0, 6, 0, 1);
+	lifecycle.PollGameplay(snapshot);
+	CHECK_EQ(nested, 4);
+	recorder.Expect({"gp:1:4294967295:2:0:0:0:0", "gp:3:6:2:0:0:0:0", "gp:4:6:2:-1:0:0:0", "gp:5:6:2:-1:1:0:0"});
+	CHECK_EQ(lifecycle.SessionGeneration(), 2ull);
+	recorder.hook = nullptr;
+	lifecycle.PollGameplay(snapshot);
+	recorder.Expect({});
+	lifecycle.PollGameplay(GameplaySnapshot {});
+	recorder.Expect({"gp:2:6:2:0:0:0:0"});
+	CHECK(!lifecycle.InActiveGame());
+}
+
+struct FakeGameplay final : GameplayHooks {
+	GameplaySnapshot snapshot;
+	int              reads = 0;
+	GameplaySnapshot ReadGameplay() noexcept override {
+		++reads;
+		return snapshot;
+	}
+};
+
+// The gameplay reader installs apart from the game hooks: neither replaces the other.
+void GameplayHooksIndependent() {
+	Env env;
+	env.game.byId[1]       = "one";
+	env.game.gameplay.game = 0x11;
+	CHECK(!env.rt->HasGameplayHooks());
+	CHECK_EQ(env.rt->ReadGameplay().game, uintptr_t {0x11});
+
+	FakeGameplay reader;
+	reader.snapshot.game = 0x22;
+	env.rt->SetGameplayHooks(&reader);
+	CHECK(env.rt->HasGameplayHooks());
+	CHECK_EQ(env.rt->ReadGameplay().game, uintptr_t {0x22});
+	CHECK_EQ(reader.reads, 1);
+	CHECK(&env.rt->Hooks() == &env.game);
+	CHECK(std::strcmp(env.rt->Hooks().StringById(1), "one") == 0);
+
+	env.rt->SetGameHooks(nullptr);
+	CHECK(&env.rt->Hooks() != &env.game);
+	CHECK(env.rt->HasGameplayHooks());
+	CHECK_EQ(env.rt->ReadGameplay().game, uintptr_t {0x22});
+
+	env.rt->SetGameplayHooks(nullptr);
+	CHECK(!env.rt->HasGameplayHooks());
+	CHECK_EQ(env.rt->ReadGameplay().game, uintptr_t {0});
+	env.rt->SetGameHooks(&env.game);
+	CHECK_EQ(env.rt->ReadGameplay().game, uintptr_t {0x11});
+	CHECK_EQ(reader.reads, 2);
 }
 
 // --- thread -----------------------------------------------------------------
@@ -1387,6 +2077,21 @@ int main() {
 		{"fatal_dump_own_fault", FatalDumpCarriesOwnFault},
 		{"gameplay_fault_window", GameplayFaultWindow},
 		{"gameplay_join", GameplayJoin},
+		{"gameplay_host_session", GameplayHostSession},
+		{"gameplay_end_before_client_clears", GameplayEndBeforeClientClears},
+		{"gameplay_client_clears_before_end", GameplayClientClearsBeforeEnd},
+		{"gameplay_fast_reenter", GameplayFastReenter},
+		{"gameplay_deferred_quest_baseline", GameplayDeferredQuestBaseline},
+		{"gameplay_per_difficulty_quests", GameplayPerDifficultyQuests},
+		{"gameplay_poll_then_host_create_and_end", GameplayPollThenHostCreateAndEnd},
+		{"gameplay_unobserved_host_create_and_end", GameplayUnobservedHostCreateAndEnd},
+		{"gameplay_late_host_create", GameplayLateHostCreate},
+		{"gameplay_poll_then_host_reenter", GameplayPollThenHostReenter},
+		{"lifecycle_shutdown_drains_in_flight", LifecycleShutdownDrainsInFlight},
+		{"lifecycle_shutdown_waits_for_fault", LifecycleShutdownWaitsForFaultClassification},
+		{"gameplay_invalid_and_transient", GameplayInvalidAndTransient},
+		{"gameplay_reentrant_poll", GameplayReentrantPoll},
+		{"gameplay_hooks_independent", GameplayHooksIndependent},
 		{"threads", Threads},
 		{"localization", Localization},
 		{"resources", Resources},
