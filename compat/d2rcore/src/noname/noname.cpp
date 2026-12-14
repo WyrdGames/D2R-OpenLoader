@@ -7,6 +7,7 @@
  */
 
 #include "openloader/compat/d2rcore_bindings.hpp"
+#include "openloader/compat/d2rcore_compose.h"
 #include "openloader/compat/d2rcore_fallback.hpp"
 #include "openloader/compat/d2rcore_noname_stage_abi.hpp"
 #include "openloader/compat/d2rcore_noname_abi.hpp"
@@ -16,7 +17,9 @@
 #include "noname_types.h"
 #include "session.h"
 #include "stash_state.hpp"
+#include "tables_text.h"
 
+#include <algorithm>
 #include <cctype>
 #include <cmath>
 #include <cstddef>
@@ -32,6 +35,7 @@
 #include <type_traits>
 #include <new>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <thread>
 #include <utility>
@@ -56,6 +60,65 @@ struct FieldBinding {
 struct ConstBinding {
     bool bound;
     intptr_t value;
+};
+
+// Layout-identical to ol_panel_controller_route in <openloader/host/attach.h>.
+struct ControllerRouteWire {
+    uint32_t structSize;
+    uint32_t placement;
+    uint32_t flags;
+    uint32_t reserved;
+    const char* panelName;
+    const char* labelKey;
+    uint8_t dirty;
+    uint8_t applied;
+    uint8_t active;
+    uint8_t reserved2[5];
+};
+
+using ControllerRouteVisitorFn = void (*)(const ControllerRouteWire* route, void* userData);
+
+static_assert(std::is_standard_layout_v<ControllerRouteWire>);
+static_assert(std::is_trivially_copyable_v<ControllerRouteWire>);
+static_assert(offsetof(ControllerRouteWire, structSize) == 0);
+static_assert(offsetof(ControllerRouteWire, placement) == 4);
+static_assert(offsetof(ControllerRouteWire, flags) == 8);
+static_assert(offsetof(ControllerRouteWire, reserved) == 12);
+#if UINTPTR_MAX == 0xFFFFFFFFFFFFFFFFu
+static_assert(offsetof(ControllerRouteWire, panelName) == 16);
+static_assert(offsetof(ControllerRouteWire, labelKey) == 24);
+static_assert(offsetof(ControllerRouteWire, dirty) == 32);
+static_assert(offsetof(ControllerRouteWire, applied) == 33);
+static_assert(offsetof(ControllerRouteWire, active) == 34);
+static_assert(offsetof(ControllerRouteWire, reserved2) == 35);
+static_assert(sizeof(ControllerRouteWire) == 40);
+#endif
+
+struct ControllerRouteEntry {
+    uint32_t placement = 0;
+    uint32_t flags = 0;
+    std::string panel_name;
+    std::string label_key;
+    bool dirty = false;
+    bool applied = false;
+    bool active = false;
+};
+
+struct ControllerRouteQuery {
+    bool has_any = false;
+    bool any_dirty = false;
+    bool has_active = false;
+    ControllerRouteEntry active_route;
+};
+
+struct ControllerRouteState {
+    bool route_open = false;
+    int32_t injected_tab_idx = -1;
+    int32_t stock_panel_count = 0;
+    bool paired_inv_opened = false;
+    void* last_switcher = nullptr;
+    std::string active_panel_name;
+    bool capacity_warned = false;
 };
 
 struct NonameBindings {
@@ -190,6 +253,10 @@ struct NonameBindings {
     const char* (*fn_keybind_action_name)(int32_t action);
     const char* (*fn_keybind_key_text)(int32_t action, int32_t slot, bool flag);
     bool (*fn_keybind_is_bound)(int32_t action, int32_t slot);
+    void* (*fn_keybind_list_add_item)(void* bindings_list);
+    void (*fn_widget_set_y)(void* widget, int32_t y);
+    void (*fn_keybind_row_init)(void* binding_widget, void* panel, int32_t row_index, int32_t action_id);
+    void* (*fn_widget_find_child)(void* widget, const char* name);
 
     /* game.fn and game.const — TCP/IP hosting (205, 206) */
     bool listener_slot_bound;
@@ -201,6 +268,7 @@ struct NonameBindings {
     void (*fn_mp_panel_on_message)(void* panel, const void* message);
     const char* (*fn_mp_panel_build_text)(void* panel);
     const char* (*fn_net_address_to_text)(char* buf, const void* address);
+    void (*fn_string_assign)(void* str, const char* data, size_t size);
 
     /* game.fn — renderer warning (222); optional, 222 is a no-op without it */
     void (*fn_log_message)(const char* file, int32_t level, const char* category, int32_t line, const char* fmt, ...);
@@ -215,8 +283,13 @@ struct NonameBindings {
     bool (*slot_load_string_file)(const char*, uint8_t);
 
     /* game.slot — plugin dispatchers */
-    void (*slot_dispatch_outbound)(intptr_t, intptr_t, intptr_t, intptr_t);
+    int32_t (*slot_dispatch_outbound)(intptr_t, intptr_t, intptr_t, intptr_t);
     int32_t (*slot_dispatch_inbound)(intptr_t, intptr_t, intptr_t, intptr_t);
+
+    /* game.field — plugin-channel client ids (191, 193) */
+    FieldBinding f_client_id;
+    FieldBinding f_net_conn_node_client_id;
+    FieldBinding f_net_conn_node_decoder;
 
     /* game.slot — UI state */
 
@@ -242,6 +315,16 @@ struct NonameBindings {
     FieldBinding f_mp_panel_show_game_difficulty;
     FieldBinding f_mp_panel_show_game_ip_address;
     FieldBinding f_mp_panel_show_game_type_expansion;
+    FieldBinding f_mp_panel_info_text;
+    FieldBinding f_string_data;
+    FieldBinding f_string_size;
+    FieldBinding f_widget_rect;
+    FieldBinding f_widget_children;
+    FieldBinding f_widget_children_count;
+    FieldBinding f_keybind_panel_bindings_list;
+    FieldBinding f_keybind_panel_rebind_action;
+    FieldBinding f_ui_message_target;
+    FieldBinding f_ui_message_command;
 
     /* game.const */
     intptr_t c_protocol_marker;
@@ -256,6 +339,8 @@ struct NonameBindings {
     ConstBinding c_uniqueitems_row_size;
     ConstBinding c_inventory_page_stash;
     ConstBinding c_inventory_grid_sentinel;
+    ConstBinding c_keybind_action_none;
+    ConstBinding c_ui_message_name_size;
 
     /* core.fn */
     void (*core_parse_cheatsettings)(void);
@@ -263,9 +348,18 @@ struct NonameBindings {
     void (*core_encounter_cheat_helper)(intptr_t, intptr_t, intptr_t, intptr_t);
     bool (*core_draw_mod_icon)(const void*, const void*, const void*, void*, void*);
     bool (*core_is_loader_plugin_message)(void*);
-    int (*core_plugin_channel_server_packet)(void*, void*, const uint8_t*, uint32_t);
+    int32_t (*core_plugin_channel_server_packet)(uint32_t client_id, const uint8_t* data, uint32_t size);
     int (*core_plugin_channel_client_packet)(const uint8_t*, uint32_t);
     int32_t (*core_read_plugin_resource)(const char*, void*, size_t, size_t*);
+    uint8_t (*svc_panel_visit_child_layouts)(uint32_t, uint8_t, void (*)(const char*, void*), void*);
+    uint32_t (*svc_panel_classify_grid_widget)(void*, void*);
+    uint32_t (*core_keybind_enum_actions)(void (*)(int32_t, const char*, const char*, void*), void*);
+    uint8_t (*core_keybind_assign)(int32_t, int32_t, uint32_t, const char**);
+    uint8_t (*core_keybind_clear)(int32_t, int32_t);
+    const char* (*core_keybind_action_name)(int32_t);
+    const char* (*core_keybind_key_text)(int32_t, int32_t);
+    uint8_t (*core_keybind_is_bound)(int32_t, int32_t);
+    void (*core_keybind_panel_event)(uint32_t, uint32_t);
 
     /* core.mutex (simulated as void*) */
     void* core_mutex_hosting;
@@ -289,6 +383,10 @@ struct NonameBindings {
     bool (*settings_rotw_legacy_graphics_keybind)(void);
     bool (*settings_always_generate_new_maps)(void);
     ol::cr::noname::AutomapSettings (*settings_automap)(void);
+    ol::cr::noname::LocaleCode (*settings_text_locale)(void);
+    ol::cr::noname::LocaleCode (*settings_audio_locale)(void);
+    const char* (*fn_mod_name)(void);
+    const char* (*fn_session_game_id)(void);
 
     /* core.tls (accessible per-thread; for the test harness we use globals) */
     bool* tls_capture_mode;
@@ -369,15 +467,83 @@ struct NonameBindings {
     intptr_t f_request_data_path;
     intptr_t f_request_app_id_backed;
     intptr_t f_request_static_config;
+
+    /* Controller-route state machine (105, 187–190, 1068) */
+    bool controller_routes_bound;
+    uint8_t (*svc_panel_visit_controller_routes)(uint8_t, ControllerRouteVisitorFn, void*);
+    uint8_t (*svc_panel_set_controller_route_active)(uint8_t);
+    void** var_root_ui;
+    void* (*fn_ui_find_panel)(void*, const char*);
+    const char* (*fn_string_lookup_by_key)(const char*, const char*, bool);
+    void* (*fn_default_allocator)(void);
+    void (*fn_controller_overlay_refresh)(void*, uint32_t);
+    void (*fn_panel_focus)(void*);
+    void (*fn_tab_bar_select_tab)(void*, int32_t, bool);
+    void (*fn_controller_overlay_clear_tabs)(void*);
+    void (*fn_controller_overlay_add_tab)(void*, int32_t);
+    void (*fn_controller_overlay_add_custom_tab)(void*, const void*, const void*, void*);
+    void (*fn_controller_overlay_set_tab_enabled)(void*, int32_t, bool);
+    void (*fn_controller_overlay_show_active_tab_bar)(void*);
+    void (*fn_uiswitcher_set_active_index)(void*, int32_t, bool);
+    void (*fn_widget_unfocus)(void*);
+    bool (*fn_widget_is_hovered)(void*);
+    void (*fn_tab_bar_set_highlight)(void*, int32_t, bool);
+    bool (*fn_panel_manager_open_panel)(int32_t, bool);
+    void (*fn_panel_manager_close_panel)(int32_t, bool);
+    void (*fn_ui_consume_message)(void);
+    bool (*fn_ui_modal_blocked)(void);
+    void* (*fn_focus_manager_get)(void);
+    FieldBinding f_controller_overlay_refresh_arg;
+    FieldBinding f_controller_overlay_dual_bg_frame;
+    FieldBinding f_controller_overlay_switcher_tabs;
+    FieldBinding f_widget_visible;
+    FieldBinding f_ui_message_text;
+    FieldBinding f_string_capacity;
+    FieldBinding f_string_inline_buffer;
+    FieldBinding f_uiswitcher_panels;
+    FieldBinding f_uiswitcher_panel_count;
+    FieldBinding f_uiswitcher_active_index;
+    FieldBinding f_tab_bar_hovered_tab_index;
+    FieldBinding f_tab_bar_tab_count;
+    FieldBinding f_tab_bar_tab_enabled;
+    FieldBinding f_focus_manager_text_input_active;
+    FieldBinding f_input_event_action;
+    FieldBinding f_input_event_is_repeat;
+    ConstBinding c_string_inline_capacity;
+    ConstBinding c_allocator_free_slot;
+    ConstBinding c_ui_panel_inventory;
+    ConstBinding c_ctrl_action_accept;
+    ConstBinding c_ctrl_action_cancel;
+    ConstBinding c_ctrl_action_prev_tab;
+    ConstBinding c_ctrl_action_next_tab;
+    ConstBinding c_ctrl_action_toggle_menu;
 };
 
 static NonameBindings g_nb{};
+static ControllerRouteState g_route_state{};
+static void (*g_overlay_tick)(void) = nullptr;
+
+static void reset_controller_route_state() {
+    g_route_state.route_open = false;
+    g_route_state.injected_tab_idx = -1;
+    g_route_state.stock_panel_count = 0;
+    g_route_state.paired_inv_opened = false;
+    g_route_state.last_switcher = nullptr;
+    g_route_state.active_panel_name.clear();
+    g_route_state.capacity_warned = false;
+}
+
+static void reset_per_game_state() {
+    ol::cr::stash::reset_tab_tracking();
+    reset_controller_route_state();
+}
 
 /* Once-only warnings: the exports run on several game threads. */
 static std::atomic<bool> g_label_unbound_logged{false};
 static std::atomic<bool> g_counter_unbound_logged{false};
 static std::atomic<bool> g_address_unbound_logged{false};
 static std::atomic<uint16_t> g_tcpip_host_port_override{0};
+static std::atomic<uint32_t> g_tcpip_join_attempts{0};
 
 /* ── Helper: get binding typed values ─────────────────────────────────── */
 
@@ -510,6 +676,7 @@ static std::atomic<bool> g_span_unbound_logged{false};
 static std::atomic<bool> g_death_unbound_logged{false};
 static std::atomic<bool> g_dispatch_unbound_logged{false};
 static std::atomic<bool> g_plugin_channel_logged{false};
+static std::atomic<bool> g_server_receive_unbound_logged{false};
 static std::atomic<bool> g_game_name_unbound_logged{false};
 
 static void log_unbound_once(std::atomic<bool>& logged, const char* export_name, const char* binding) {
@@ -575,6 +742,26 @@ static int32_t resolve_locale_config(const char* code, const char* export_name, 
     return -1;
 }
 
+static int32_t resolve_text_locale_config(const char* export_name) {
+    if (g_nb.settings_text_locale) {
+        ol::cr::noname::LocaleCode code = g_nb.settings_text_locale();
+        code.value[sizeof(code.value) - 1] = '\0';
+        return resolve_locale_config(code.value, export_name, "text_locale");
+    }
+    return resolve_locale_config(g_nb.config_text_locale, export_name, "text_locale");
+}
+
+static int32_t resolve_audio_locale_config(const char* export_name) {
+    if (g_nb.settings_audio_locale) {
+        ol::cr::noname::LocaleCode code = g_nb.settings_audio_locale();
+        code.value[sizeof(code.value) - 1] = '\0';
+        return resolve_locale_config(code.value, export_name, "audio_locale");
+    }
+    return resolve_locale_config(g_nb.config_audio_locale, export_name, "audio_locale");
+}
+
+static std::atomic<int32_t> g_audio_only_preserved_text_locale{-1};
+
 static intptr_t NONAME_111(uint32_t argc, void* argv, void* params) {
     if (!g_nb.fn_parse_launch_params) {
         log_unbound("ParseLaunchParams", "game.fn.parse_launch_params");
@@ -598,8 +785,9 @@ static intptr_t NONAME_111(uint32_t argc, void* argv, void* params) {
                 if (*p == 0 && g_nb.settings_rotw_legacy_graphics_keybind()) *p = 1;
             }
         }
-        const int32_t text_idx = resolve_locale_config(g_nb.config_text_locale, "ParseLaunchParams", "text_locale");
-        const int32_t audio_idx = resolve_locale_config(g_nb.config_audio_locale, "ParseLaunchParams", "audio_locale");
+        const int32_t text_idx = resolve_text_locale_config("ParseLaunchParams");
+        const int32_t audio_idx = resolve_audio_locale_config("ParseLaunchParams");
+        g_audio_only_preserved_text_locale.store(-1, std::memory_order_release);
         if (text_idx >= 0 && g_nb.fn_set_text_locale) {
             g_nb.fn_set_text_locale(text_idx);
         }
@@ -622,9 +810,9 @@ static intptr_t NONAME_111(uint32_t argc, void* argv, void* params) {
                     const int32_t def_idx = g_nb.fn_default_text_locale();
                     if (valid_locale_index(def_idx)) preserved = def_idx;
                 }
-                if (preserved >= 0) {
-                    g_nb.fn_set_text_locale(preserved);
-                }
+                if (preserved < 0) preserved = 0;
+                g_audio_only_preserved_text_locale.store(preserved, std::memory_order_release);
+                g_nb.fn_set_text_locale(preserved);
             }
             g_nb.fn_set_audio_locale(audio_idx);
         }
@@ -633,24 +821,34 @@ static intptr_t NONAME_111(uint32_t argc, void* argv, void* params) {
 }
 
 static uint32_t NONAME_126(void) {
-    if (!g_nb.fn_text_locale) {
-        log_unbound("TextLocale", "game.fn.text_locale");
-        return kLocaleNone;
-    }
-    return g_nb.fn_text_locale();
+    try {
+        const int32_t cfg = resolve_text_locale_config("TextLocale");
+        if (cfg >= 0) return static_cast<uint32_t>(cfg);
+        if (!g_nb.fn_text_locale) {
+            log_unbound("TextLocale", "game.fn.text_locale");
+            return kLocaleNone;
+        }
+        return g_nb.fn_text_locale();
+    } catch (...) {}
+    return kLocaleNone;
 }
 
 static uint32_t NONAME_127(void) {
-    if (!g_nb.fn_audio_locale) {
-        log_unbound("AudioLocale", "game.fn.audio_locale");
-        return kLocaleNone;
-    }
-    const uint32_t locale = g_nb.fn_audio_locale();
-    return locale < kLocaleCount ? locale : 0;
+    try {
+        const int32_t cfg = resolve_audio_locale_config("AudioLocale");
+        if (cfg >= 0) return static_cast<uint32_t>(cfg);
+        if (!g_nb.fn_audio_locale) {
+            log_unbound("AudioLocale", "game.fn.audio_locale");
+            return kLocaleNone;
+        }
+        const uint32_t locale = g_nb.fn_audio_locale();
+        return locale < kLocaleCount ? locale : kLocaleNone;
+    } catch (...) {}
+    return kLocaleNone;
 }
 
 static int32_t locale_override_index() {
-    const int32_t cfg_idx = resolve_locale_config(g_nb.config_text_locale, "ApplyTextLocale", "text_locale");
+    const int32_t cfg_idx = resolve_text_locale_config("ApplyTextLocale");
     if (cfg_idx >= 0) return cfg_idx;
     if (g_nb.fn_launcher_text_locale) {
         const int32_t index = g_nb.fn_launcher_text_locale();
@@ -666,7 +864,25 @@ static void NONAME_132(int32_t index) {
             return;
         }
         const int32_t override_index = locale_override_index();
-        g_nb.fn_set_text_locale(override_index >= 0 ? override_index : index);
+        if (override_index >= 0) {
+            g_audio_only_preserved_text_locale.store(-1, std::memory_order_release);
+            g_nb.fn_set_text_locale(override_index);
+            return;
+        }
+        int32_t preserved = g_audio_only_preserved_text_locale.load(std::memory_order_acquire);
+        if (preserved >= 0) {
+            const int32_t audio_idx = resolve_audio_locale_config("ApplyTextLocale");
+            if (audio_idx >= 0 && index == audio_idx) {
+                if (g_audio_only_preserved_text_locale.compare_exchange_strong(
+                        preserved, -1, std::memory_order_acq_rel)) {
+                    g_nb.fn_set_text_locale(preserved);
+                    return;
+                }
+            } else if (index != preserved) {
+                g_audio_only_preserved_text_locale.store(-1, std::memory_order_release);
+            }
+        }
+        g_nb.fn_set_text_locale(index);
     } catch (...) {}
 }
 
@@ -1155,19 +1371,67 @@ static intptr_t NONAME_196(void* message) {
 
 static const char* const kEmptyText = "";
 
+static constexpr uint32_t kKeybindPanelEventCaptureState = 0u;
+static constexpr uint32_t kKeybindPanelEventResetDefaults = 1u;
+static constexpr uint32_t kKeybindPanelEventSaveCustomDefaults = 2u;
+static constexpr uint32_t kKeybindPanelEventRestoreCustomDefaults = 3u;
+static constexpr uint32_t kKeybindPanelEventDeleteCustomDefaults = 4u;
+static constexpr int32_t kDefaultKeybindActionNone = 0x45;
+static constexpr size_t kDefaultUiMessageNameSize = 64u;
+
+static bool read_ui_message_name(const void* message, const FieldBinding& field, size_t max_len,
+                                 std::string_view& out) {
+    const char* ptr = static_cast<const char*>(message) + field.offset;
+    const void* nul = std::memchr(ptr, '\0', max_len);
+    if (!nul) return false;
+    out = std::string_view(ptr, static_cast<size_t>(static_cast<const char*>(nul) - ptr));
+    return true;
+}
+
 static void NONAME_198(void* panel, const void* message) {
     try {
         if (!g_nb.fn_keybind_panel_on_message) {
             log_unbound("KeyBindPanelMessage", "game.fn.keybind_panel_on_message");
             return;
         }
+        if (g_nb.core_keybind_panel_event && panel && message &&
+            g_nb.f_ui_message_target.bound && g_nb.f_ui_message_command.bound) {
+            const size_t name_size = (g_nb.c_ui_message_name_size.bound && g_nb.c_ui_message_name_size.value >= 32)
+                ? static_cast<size_t>(g_nb.c_ui_message_name_size.value)
+                : kDefaultUiMessageNameSize;
+            std::string_view target;
+            std::string_view command;
+            if (read_ui_message_name(message, g_nb.f_ui_message_target, name_size, target) &&
+                read_ui_message_name(message, g_nb.f_ui_message_command, name_size, command) &&
+                target == "KeyBindingPanelMessage") {
+                if (command == "ResetToClassicDefaults" || command == "ResetToResurrectedDefaults") {
+                    g_nb.core_keybind_panel_event(kKeybindPanelEventResetDefaults, 0u);
+                } else if (command == "ResetToCustomDefaults") {
+                    g_nb.core_keybind_panel_event(kKeybindPanelEventRestoreCustomDefaults, 0u);
+                } else if (command == "SaveCustomDefaults" || command == "SaveCustomDefaultsConfirm") {
+                    g_nb.core_keybind_panel_event(kKeybindPanelEventSaveCustomDefaults, 0u);
+                } else if (command == "DeleteCustomDefaultsConfirm") {
+                    g_nb.core_keybind_panel_event(kKeybindPanelEventDeleteCustomDefaults, 0u);
+                }
+            }
+        }
         g_nb.fn_keybind_panel_on_message(panel, message);
+        if (g_nb.core_keybind_panel_event && panel && g_nb.f_keybind_panel_rebind_action.bound) {
+            const int32_t action_none = g_nb.c_keybind_action_none.bound
+                ? static_cast<int32_t>(g_nb.c_keybind_action_none.value)
+                : kDefaultKeybindActionNone;
+            const int32_t active = read_at<int32_t>(panel, g_nb.f_keybind_panel_rebind_action);
+            g_nb.core_keybind_panel_event(kKeybindPanelEventCaptureState, active != action_none ? 1u : 0u);
+        }
     } catch (...) {}
 }
 
-/* err_out stays as the caller set it: only a mod key binding would write an error id there. */
-static bool NONAME_199(int32_t action, int32_t slot, uint32_t key, const char** /*err_out*/) {
+/* Negative action ids belong to plugins when core.keybind.* is bound. */
+static bool NONAME_199(int32_t action, int32_t slot, uint32_t key, const char** err_out) {
     try {
+        if (action < 0 && g_nb.core_keybind_assign) {
+            return g_nb.core_keybind_assign(action, slot, key, err_out) != 0;
+        }
         if (!g_nb.fn_keybind_assign) {
             log_unbound("KeyBindAssign", "game.fn.keybind_assign");
             return false;
@@ -1179,6 +1443,9 @@ static bool NONAME_199(int32_t action, int32_t slot, uint32_t key, const char** 
 
 static bool NONAME_200(int32_t action, int32_t slot) {
     try {
+        if (action < 0 && g_nb.core_keybind_clear) {
+            return g_nb.core_keybind_clear(action, slot) != 0;
+        }
         if (!g_nb.fn_keybind_clear) {
             log_unbound("KeyBindClear", "game.fn.keybind_clear");
             return false;
@@ -1191,6 +1458,10 @@ static bool NONAME_200(int32_t action, int32_t slot) {
 /* The game reads the string, so a failure still returns a valid empty one. */
 static const char* NONAME_201(int32_t action) {
     try {
+        if (action < 0 && g_nb.core_keybind_action_name) {
+            const char* name = g_nb.core_keybind_action_name(action);
+            return name ? name : kEmptyText;
+        }
         if (!g_nb.fn_keybind_action_name) {
             log_unbound("KeyBindActionName", "game.fn.keybind_action_name");
             return kEmptyText;
@@ -1202,6 +1473,10 @@ static const char* NONAME_201(int32_t action) {
 
 static const char* NONAME_202(int32_t action, int32_t slot, bool flag) {
     try {
+        if (action < 0 && g_nb.core_keybind_key_text) {
+            const char* text = g_nb.core_keybind_key_text(action, slot);
+            return text ? text : kEmptyText;
+        }
         if (!g_nb.fn_keybind_key_text) {
             log_unbound("KeyBindKeyText", "game.fn.keybind_key_text");
             return kEmptyText;
@@ -1213,6 +1488,9 @@ static const char* NONAME_202(int32_t action, int32_t slot, bool flag) {
 
 static bool NONAME_203(int32_t action, int32_t slot) {
     try {
+        if (action < 0 && g_nb.core_keybind_is_bound) {
+            return g_nb.core_keybind_is_bound(action, slot) != 0;
+        }
         if (!g_nb.fn_keybind_is_bound) {
             log_unbound("KeyBindIsBound", "game.fn.keybind_is_bound");
             return false;
@@ -1277,31 +1555,255 @@ static bool NONAME_102(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
     return false;
 }
 
+static bool NONAME_105(intptr_t a, intptr_t b, intptr_t c, intptr_t d);
+
+static bool read_plugin_resource_string(const std::string& path, std::string& out) {
+    size_t size = 0;
+    if (!probe_plugin_resource(path, &size)) return false;
+    std::string buf(size, '\0');
+    size_t read_size = 0;
+    int32_t status = g_nb.core_read_plugin_resource(
+        path.c_str(), buf.empty() ? nullptr : buf.data(), buf.size(), &read_size);
+    if (status == -8) {
+        buf.resize(read_size);
+        read_size = 0;
+        status = g_nb.core_read_plugin_resource(
+            path.c_str(), buf.empty() ? nullptr : buf.data(), buf.size(), &read_size);
+    }
+    if (status != 0) return false;
+    buf.resize(read_size);
+    out = std::move(buf);
+    return true;
+}
+
+static bool is_ascii_ws(char ch) {
+    return ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n';
+}
+
+static size_t skip_ws_and_comments(std::string_view s, size_t pos) {
+    while (pos < s.size()) {
+        while (pos < s.size() && is_ascii_ws(s[pos])) ++pos;
+        if (pos + 1 < s.size() && s[pos] == '/' && s[pos + 1] == '/') {
+            pos += 2;
+            while (pos < s.size() && s[pos] != '\n') ++pos;
+            if (pos < s.size()) ++pos;
+            continue;
+        }
+        if (pos + 1 < s.size() && s[pos] == '/' && s[pos + 1] == '*') {
+            pos += 2;
+            const size_t end = s.find("*/", pos);
+            pos = (end == std::string_view::npos) ? s.size() : end + 2;
+            continue;
+        }
+        break;
+    }
+    return pos;
+}
+
+static size_t skip_json_string(std::string_view s, size_t pos) {
+    if (pos >= s.size() || s[pos] != '"') return std::string_view::npos;
+    ++pos;
+    while (pos < s.size()) {
+        if (s[pos] == '\\') {
+            pos += (pos + 1 < s.size()) ? 2u : 1u;
+        } else if (s[pos] == '"') {
+            return pos + 1;
+        } else {
+            ++pos;
+        }
+    }
+    return std::string_view::npos;
+}
+
+static size_t find_matching_bracket(std::string_view s, size_t open_pos, char open_ch, char close_ch) {
+    size_t pos = open_pos + 1;
+    int depth = 1;
+    while (pos < s.size()) {
+        pos = skip_ws_and_comments(s, pos);
+        if (pos >= s.size()) break;
+        if (s[pos] == '"') {
+            pos = skip_json_string(s, pos);
+            if (pos == std::string_view::npos) return std::string_view::npos;
+            continue;
+        }
+        if (s[pos] == open_ch) {
+            ++depth;
+            ++pos;
+        } else if (s[pos] == close_ch) {
+            if (--depth == 0) return pos;
+            ++pos;
+        } else {
+            ++pos;
+        }
+    }
+    return std::string_view::npos;
+}
+
+static char last_significant_char_in_range(std::string_view s, size_t open_pos, size_t close_pos, char open_ch) {
+    char last = open_ch;
+    size_t pos = open_pos + 1;
+    while (pos < close_pos) {
+        pos = skip_ws_and_comments(s, pos);
+        if (pos >= close_pos) break;
+        if (s[pos] == '"') {
+            const size_t next = skip_json_string(s, pos);
+            if (next == std::string_view::npos || next > close_pos) break;
+            last = '"';
+            pos = next;
+        } else {
+            last = s[pos];
+            ++pos;
+        }
+    }
+    return last;
+}
+
+/* Relaxed-JSON splice tolerating comments and trailing commas in mod-authored layouts. */
+static bool splice_child_layouts(std::string_view parent, const std::vector<std::string>& children, std::string& out) {
+    if (children.empty()) return false;
+    size_t pos = 0;
+    if (parent.size() >= 3 &&
+        static_cast<unsigned char>(parent[0]) == 0xEF &&
+        static_cast<unsigned char>(parent[1]) == 0xBB &&
+        static_cast<unsigned char>(parent[2]) == 0xBF) {
+        pos = 3;
+    }
+    pos = skip_ws_and_comments(parent, pos);
+    if (pos >= parent.size() || parent[pos] != '{') return false;
+    const size_t root_open = pos;
+    const size_t root_close = find_matching_bracket(parent, root_open, '{', '}');
+    if (root_close == std::string_view::npos) return false;
+
+    auto join_children = [&](std::string& dst) {
+        for (size_t i = 0; i < children.size(); ++i) {
+            if (i > 0) dst.append(", ");
+            dst.append(children[i]);
+        }
+    };
+
+    pos = root_open + 1;
+    while (pos < root_close) {
+        pos = skip_ws_and_comments(parent, pos);
+        if (pos >= root_close) break;
+        if (parent[pos] == ',') {
+            ++pos;
+            continue;
+        }
+        if (parent[pos] == '{') {
+            pos = find_matching_bracket(parent, pos, '{', '}');
+            if (pos == std::string_view::npos) return false;
+            ++pos;
+            continue;
+        }
+        if (parent[pos] == '[') {
+            pos = find_matching_bracket(parent, pos, '[', ']');
+            if (pos == std::string_view::npos) return false;
+            ++pos;
+            continue;
+        }
+        if (parent[pos] != '"') {
+            ++pos;
+            continue;
+        }
+        const size_t str_end = skip_json_string(parent, pos);
+        if (str_end == std::string_view::npos || str_end > root_close) return false;
+        const std::string_view key = parent.substr(pos + 1, str_end - pos - 2);
+        pos = skip_ws_and_comments(parent, str_end);
+        if (pos >= root_close || parent[pos] != ':') continue;
+        pos = skip_ws_and_comments(parent, pos + 1);
+        if (pos >= root_close) break;
+
+        if (key == "children" && parent[pos] == '[') {
+            const size_t arr_open = pos;
+            const size_t arr_close = find_matching_bracket(parent, arr_open, '[', ']');
+            if (arr_close == std::string_view::npos || arr_close > root_close) return false;
+            const char last = last_significant_char_in_range(parent, arr_open, arr_close, '[');
+            std::string insert;
+            if (last != '[' && last != ',') insert.append(", ");
+            join_children(insert);
+            out.reserve(parent.size() + insert.size());
+            out.assign(parent.data(), arr_close);
+            out.append(insert);
+            out.append(parent.data() + arr_close, parent.size() - arr_close);
+            return true;
+        }
+
+        if (parent[pos] == '{') {
+            pos = find_matching_bracket(parent, pos, '{', '}');
+            if (pos == std::string_view::npos) return false;
+            ++pos;
+        } else if (parent[pos] == '[') {
+            pos = find_matching_bracket(parent, pos, '[', ']');
+            if (pos == std::string_view::npos) return false;
+            ++pos;
+        } else if (parent[pos] == '"') {
+            pos = skip_json_string(parent, pos);
+            if (pos == std::string_view::npos) return false;
+        } else {
+            while (pos < root_close && parent[pos] != ',' && !is_ascii_ws(parent[pos]) &&
+                   !(pos + 1 < root_close && parent[pos] == '/' &&
+                     (parent[pos + 1] == '/' || parent[pos + 1] == '*'))) {
+                ++pos;
+            }
+        }
+    }
+
+    const char last = last_significant_char_in_range(parent, root_open, root_close, '{');
+    std::string insert;
+    if (last != '{' && last != ',') insert.append(", ");
+    insert.append("\"children\": [");
+    join_children(insert);
+    insert.push_back(']');
+    out.reserve(parent.size() + insert.size());
+    out.assign(parent.data(), root_close);
+    out.append(insert);
+    out.append(parent.data() + root_close, parent.size() - root_close);
+    return true;
+}
+
+static bool match_child_layout_target(const std::string& norm, uint32_t& out_stock_panel, uint8_t& out_controller) {
+    /* D2RL::Panels::StockPanel::PlayerInventory == 1 (Unknown == 0). */
+    constexpr uint32_t kStockPanelPlayerInventory = 1u;
+    if (norm == "data/global/ui/layouts/playerinventoryoriginallayouthd.json" ||
+        norm == "data/global/ui/layouts/playerinventoryexpansionlayouthd.json") {
+        out_stock_panel = kStockPanelPlayerInventory;
+        out_controller = 0u;
+        return true;
+    }
+    if (norm == "data/global/ui/layouts/controller/playerinventoryoriginallayouthd.json" ||
+        norm == "data/global/ui/layouts/controller/playerinventoryexpansionlayouthd.json") {
+        out_stock_panel = kStockPanelPlayerInventory;
+        out_controller = 1u;
+        return true;
+    }
+    return false;
+}
+
+static std::string_view trim_bom_and_ws(std::string_view s) {
+    if (s.size() >= 3 &&
+        static_cast<unsigned char>(s[0]) == 0xEF &&
+        static_cast<unsigned char>(s[1]) == 0xBB &&
+        static_cast<unsigned char>(s[2]) == 0xBF) {
+        s.remove_prefix(3);
+    }
+    while (!s.empty() && is_ascii_ws(s.front())) s.remove_prefix(1);
+    while (!s.empty() && is_ascii_ws(s.back())) s.remove_suffix(1);
+    return s;
+}
+
 static bool NONAME_103(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
     try {
         if (g_nb.core_read_plugin_resource && g_nb.slot_build_layout && a != 0 && b != 0) {
             const char* raw = *reinterpret_cast<const char* const*>(b);
             if (raw && raw[0] != '\0') {
                 const std::string norm = normalize_resource_path(raw);
-                size_t size = 0;
-                if (!norm.empty() && probe_plugin_resource(norm, &size)) {
-                    std::vector<uint8_t> buf(size);
-                    size_t read_size = 0;
-                    int32_t status = g_nb.core_read_plugin_resource(
-                        norm.c_str(), buf.empty() ? nullptr : buf.data(), buf.size(), &read_size);
-                    if (status == -8) {
-                        buf.resize(read_size);
-                        read_size = 0;
-                        status = g_nb.core_read_plugin_resource(
-                            norm.c_str(), buf.empty() ? nullptr : buf.data(), buf.size(), &read_size);
-                    }
-                    if (status == 0) {
-                        return g_nb.slot_build_layout(
-                            a,
-                            reinterpret_cast<intptr_t>(buf.data()),
-                            static_cast<intptr_t>(read_size),
-                            reinterpret_cast<intptr_t>(norm.c_str()));
-                    }
+                std::string buf;
+                if (!norm.empty() && read_plugin_resource_string(norm, buf)) {
+                    return NONAME_105(
+                        a,
+                        reinterpret_cast<intptr_t>(buf.data()),
+                        static_cast<intptr_t>(buf.size()),
+                        reinterpret_cast<intptr_t>(norm.c_str()));
                 }
             }
         }
@@ -1311,10 +1813,652 @@ static bool NONAME_103(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
     return false;
 }
 
+static bool is_controller_overlay_layout(const std::string& norm) {
+    return norm == "data/global/ui/layouts/controller/controlleroverlayhd.json" ||
+           norm == "data/global/ui/layouts/controller/controlleroverlaylayouthd.json";
+}
+
+static bool is_controller_main_menu_layout(const std::string& norm) {
+    return norm == "data/global/ui/layouts/controller/mainmenupanelhd.json";
+}
+
+static bool parse_nonneg_int(std::string_view token, int32_t& out) {
+    if (token.empty()) return false;
+    int64_t val = 0;
+    for (char ch : token) {
+        if (ch < '0' || ch > '9') return false;
+        val = val * 10 + (ch - '0');
+        if (val > 1000000) return false;
+    }
+    out = static_cast<int32_t>(val);
+    return true;
+}
+
+static bool find_direct_tab_count(std::string_view s, size_t obj_open, size_t obj_close,
+                                  size_t& out_start, size_t& out_end, int32_t& out_val) {
+    size_t pos = obj_open + 1;
+    while (pos < obj_close) {
+        pos = skip_ws_and_comments(s, pos);
+        if (pos >= obj_close) break;
+        if (s[pos] == ',') {
+            ++pos;
+            continue;
+        }
+        if (s[pos] == '{') {
+            const size_t end = find_matching_bracket(s, pos, '{', '}');
+            if (end == std::string_view::npos || end > obj_close) return false;
+            pos = end + 1;
+            continue;
+        }
+        if (s[pos] == '[') {
+            const size_t end = find_matching_bracket(s, pos, '[', ']');
+            if (end == std::string_view::npos || end > obj_close) return false;
+            pos = end + 1;
+            continue;
+        }
+        if (s[pos] != '"') {
+            ++pos;
+            continue;
+        }
+        const size_t key_end = skip_json_string(s, pos);
+        if (key_end == std::string_view::npos || key_end > obj_close) return false;
+        const std::string_view key = s.substr(pos + 1, key_end - pos - 2);
+        pos = skip_ws_and_comments(s, key_end);
+        if (pos >= obj_close || s[pos] != ':') continue;
+        pos = skip_ws_and_comments(s, pos + 1);
+        if (pos >= obj_close) break;
+
+        if (s[pos] == '{') {
+            const size_t end = find_matching_bracket(s, pos, '{', '}');
+            if (end == std::string_view::npos || end > obj_close) return false;
+            pos = end + 1;
+        } else if (s[pos] == '[') {
+            const size_t end = find_matching_bracket(s, pos, '[', ']');
+            if (end == std::string_view::npos || end > obj_close) return false;
+            pos = end + 1;
+        } else if (s[pos] == '"') {
+            const size_t end = skip_json_string(s, pos);
+            if (end == std::string_view::npos || end > obj_close) return false;
+            pos = end;
+        } else {
+            const size_t val_start = pos;
+            while (pos < obj_close && s[pos] != ',' && s[pos] != '}' && s[pos] != ']' &&
+                   !is_ascii_ws(s[pos]) &&
+                   !(pos + 1 < obj_close && s[pos] == '/' &&
+                     (s[pos + 1] == '/' || s[pos + 1] == '*'))) {
+                ++pos;
+            }
+            if (pos == val_start) {
+                ++pos;
+                continue;
+            }
+            if (key == "tabCount" && parse_nonneg_int(s.substr(val_start, pos - val_start), out_val)) {
+                out_start = val_start;
+                out_end = pos;
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+static bool find_switcher_tab_count_in_object(std::string_view s, size_t obj_open, size_t obj_close,
+                                              int depth, size_t& out_start, size_t& out_end,
+                                              int32_t& out_val) {
+    if (depth > 32) return false;
+    bool is_switcher_tabs = false;
+    bool has_fields = false;
+    size_t fields_open = 0;
+    size_t fields_close = 0;
+    bool has_direct = false;
+    size_t direct_start = 0;
+    size_t direct_end = 0;
+    int32_t direct_val = 0;
+    std::vector<std::pair<size_t, size_t>> child_arrays;
+
+    size_t pos = obj_open + 1;
+    while (pos < obj_close) {
+        pos = skip_ws_and_comments(s, pos);
+        if (pos >= obj_close) break;
+        if (s[pos] == ',') {
+            ++pos;
+            continue;
+        }
+        if (s[pos] == '{') {
+            const size_t end = find_matching_bracket(s, pos, '{', '}');
+            if (end == std::string_view::npos || end > obj_close) return false;
+            pos = end + 1;
+            continue;
+        }
+        if (s[pos] == '[') {
+            const size_t end = find_matching_bracket(s, pos, '[', ']');
+            if (end == std::string_view::npos || end > obj_close) return false;
+            pos = end + 1;
+            continue;
+        }
+        if (s[pos] != '"') {
+            ++pos;
+            continue;
+        }
+        const size_t key_end = skip_json_string(s, pos);
+        if (key_end == std::string_view::npos || key_end > obj_close) return false;
+        const std::string_view key = s.substr(pos + 1, key_end - pos - 2);
+        pos = skip_ws_and_comments(s, key_end);
+        if (pos >= obj_close || s[pos] != ':') continue;
+        pos = skip_ws_and_comments(s, pos + 1);
+        if (pos >= obj_close) break;
+
+        if (s[pos] == '{') {
+            const size_t end = find_matching_bracket(s, pos, '{', '}');
+            if (end == std::string_view::npos || end > obj_close) return false;
+            if (key == "fields") {
+                has_fields = true;
+                fields_open = pos;
+                fields_close = end;
+            }
+            pos = end + 1;
+        } else if (s[pos] == '[') {
+            const size_t end = find_matching_bracket(s, pos, '[', ']');
+            if (end == std::string_view::npos || end > obj_close) return false;
+            if (key == "children") {
+                child_arrays.emplace_back(pos, end);
+            }
+            pos = end + 1;
+        } else if (s[pos] == '"') {
+            const size_t end = skip_json_string(s, pos);
+            if (end == std::string_view::npos || end > obj_close) return false;
+            if (key == "name" && s.substr(pos + 1, end - pos - 2) == "UISwitcherTabs") {
+                is_switcher_tabs = true;
+            }
+            pos = end;
+        } else {
+            const size_t val_start = pos;
+            while (pos < obj_close && s[pos] != ',' && s[pos] != '}' && s[pos] != ']' &&
+                   !is_ascii_ws(s[pos]) &&
+                   !(pos + 1 < obj_close && s[pos] == '/' &&
+                     (s[pos + 1] == '/' || s[pos + 1] == '*'))) {
+                ++pos;
+            }
+            if (pos == val_start) {
+                ++pos;
+                continue;
+            }
+            if (key == "tabCount" && parse_nonneg_int(s.substr(val_start, pos - val_start), direct_val)) {
+                has_direct = true;
+                direct_start = val_start;
+                direct_end = pos;
+            }
+        }
+    }
+
+    if (is_switcher_tabs) {
+        if (has_fields && find_direct_tab_count(s, fields_open, fields_close, out_start, out_end, out_val)) {
+            return true;
+        }
+        if (has_direct) {
+            out_start = direct_start;
+            out_end = direct_end;
+            out_val = direct_val;
+            return true;
+        }
+        return false;
+    }
+
+    for (const auto& arr : child_arrays) {
+        size_t elem = arr.first + 1;
+        while (elem < arr.second) {
+            elem = skip_ws_and_comments(s, elem);
+            if (elem >= arr.second) break;
+            if (s[elem] == ',') {
+                ++elem;
+                continue;
+            }
+            if (s[elem] == '{') {
+                const size_t elem_close = find_matching_bracket(s, elem, '{', '}');
+                if (elem_close == std::string_view::npos || elem_close > arr.second) return false;
+                if (find_switcher_tab_count_in_object(s, elem, elem_close, depth + 1, out_start, out_end, out_val)) {
+                    return true;
+                }
+                elem = elem_close + 1;
+            } else if (s[elem] == '[') {
+                const size_t elem_close = find_matching_bracket(s, elem, '[', ']');
+                if (elem_close == std::string_view::npos || elem_close > arr.second) return false;
+                elem = elem_close + 1;
+            } else if (s[elem] == '"') {
+                const size_t elem_close = skip_json_string(s, elem);
+                if (elem_close == std::string_view::npos || elem_close > arr.second) return false;
+                elem = elem_close;
+            } else {
+                ++elem;
+            }
+        }
+    }
+    return false;
+}
+
+static bool patch_switcher_tab_count(std::string_view doc, std::string& out) {
+    size_t pos = 0;
+    if (doc.size() >= 3 &&
+        static_cast<unsigned char>(doc[0]) == 0xEF &&
+        static_cast<unsigned char>(doc[1]) == 0xBB &&
+        static_cast<unsigned char>(doc[2]) == 0xBF) {
+        pos = 3;
+    }
+    pos = skip_ws_and_comments(doc, pos);
+    if (pos >= doc.size() || doc[pos] != '{') return false;
+    const size_t root_close = find_matching_bracket(doc, pos, '{', '}');
+    if (root_close == std::string_view::npos) return false;
+
+    size_t val_start = 0;
+    size_t val_end = 0;
+    int32_t tab_count = 0;
+    if (!find_switcher_tab_count_in_object(doc, pos, root_close, 0, val_start, val_end, tab_count)) {
+        return false;
+    }
+    if (tab_count >= 8) return false;
+    out.reserve(doc.size() + 2);
+    out.assign(doc.data(), val_start);
+    out.push_back('8');
+    out.append(doc.data() + val_end, doc.size() - val_end);
+    return true;
+}
+
+static bool find_direct_children_array(std::string_view s, size_t obj_open, size_t obj_close,
+                                       size_t& arr_open, size_t& arr_close) {
+    size_t pos = obj_open + 1;
+    while (pos < obj_close) {
+        pos = skip_ws_and_comments(s, pos);
+        if (pos >= obj_close) break;
+        if (s[pos] == ',') {
+            ++pos;
+            continue;
+        }
+        if (s[pos] == '{') {
+            const size_t end = find_matching_bracket(s, pos, '{', '}');
+            if (end == std::string_view::npos || end > obj_close) return false;
+            pos = end + 1;
+            continue;
+        }
+        if (s[pos] == '[') {
+            const size_t end = find_matching_bracket(s, pos, '[', ']');
+            if (end == std::string_view::npos || end > obj_close) return false;
+            pos = end + 1;
+            continue;
+        }
+        if (s[pos] != '"') {
+            ++pos;
+            continue;
+        }
+        const size_t key_end = skip_json_string(s, pos);
+        if (key_end == std::string_view::npos || key_end > obj_close) return false;
+        const std::string_view key = s.substr(pos + 1, key_end - pos - 2);
+        pos = skip_ws_and_comments(s, key_end);
+        if (pos >= obj_close || s[pos] != ':') continue;
+        pos = skip_ws_and_comments(s, pos + 1);
+        if (pos >= obj_close) break;
+
+        if (key == "children" && s[pos] == '[') {
+            const size_t end = find_matching_bracket(s, pos, '[', ']');
+            if (end == std::string_view::npos || end > obj_close) return false;
+            arr_open = pos;
+            arr_close = end;
+            return true;
+        }
+        if (s[pos] == '{') {
+            const size_t end = find_matching_bracket(s, pos, '{', '}');
+            if (end == std::string_view::npos || end > obj_close) return false;
+            pos = end + 1;
+        } else if (s[pos] == '[') {
+            const size_t end = find_matching_bracket(s, pos, '[', ']');
+            if (end == std::string_view::npos || end > obj_close) return false;
+            pos = end + 1;
+        } else if (s[pos] == '"') {
+            const size_t end = skip_json_string(s, pos);
+            if (end == std::string_view::npos || end > obj_close) return false;
+            pos = end;
+        } else {
+            const size_t val_start = pos;
+            while (pos < obj_close && s[pos] != ',' && s[pos] != '}' && s[pos] != ']' &&
+                   !is_ascii_ws(s[pos]) &&
+                   !(pos + 1 < obj_close && s[pos] == '/' &&
+                     (s[pos + 1] == '/' || s[pos + 1] == '*'))) {
+                ++pos;
+            }
+            if (pos == val_start) ++pos;
+        }
+    }
+    return false;
+}
+
+static bool inspect_direct_object_fields(std::string_view s, size_t obj_open, size_t obj_close,
+                                         std::string_view& out_name, bool& out_has_children) {
+    out_name = {};
+    out_has_children = false;
+    size_t pos = obj_open + 1;
+    while (pos < obj_close) {
+        pos = skip_ws_and_comments(s, pos);
+        if (pos >= obj_close) break;
+        if (s[pos] == ',') {
+            ++pos;
+            continue;
+        }
+        if (s[pos] == '{') {
+            const size_t end = find_matching_bracket(s, pos, '{', '}');
+            if (end == std::string_view::npos || end > obj_close) return false;
+            pos = end + 1;
+            continue;
+        }
+        if (s[pos] == '[') {
+            const size_t end = find_matching_bracket(s, pos, '[', ']');
+            if (end == std::string_view::npos || end > obj_close) return false;
+            pos = end + 1;
+            continue;
+        }
+        if (s[pos] != '"') {
+            ++pos;
+            continue;
+        }
+        const size_t key_end = skip_json_string(s, pos);
+        if (key_end == std::string_view::npos || key_end > obj_close) return false;
+        const std::string_view key = s.substr(pos + 1, key_end - pos - 2);
+        pos = skip_ws_and_comments(s, key_end);
+        if (pos >= obj_close || s[pos] != ':') continue;
+        pos = skip_ws_and_comments(s, pos + 1);
+        if (pos >= obj_close) break;
+
+        if (key == "children") {
+            out_has_children = true;
+        }
+
+        if (s[pos] == '{') {
+            const size_t end = find_matching_bracket(s, pos, '{', '}');
+            if (end == std::string_view::npos || end > obj_close) return false;
+            pos = end + 1;
+        } else if (s[pos] == '[') {
+            const size_t end = find_matching_bracket(s, pos, '[', ']');
+            if (end == std::string_view::npos || end > obj_close) return false;
+            pos = end + 1;
+        } else if (s[pos] == '"') {
+            const size_t end = skip_json_string(s, pos);
+            if (end == std::string_view::npos || end > obj_close) return false;
+            if (key == "name") {
+                out_name = s.substr(pos + 1, end - pos - 2);
+            }
+            pos = end;
+        } else {
+            const size_t val_start = pos;
+            while (pos < obj_close && s[pos] != ',' && s[pos] != '}' && s[pos] != ']' &&
+                   !is_ascii_ws(s[pos]) &&
+                   !(pos + 1 < obj_close && s[pos] == '/' &&
+                     (s[pos + 1] == '/' || s[pos + 1] == '*'))) {
+                ++pos;
+            }
+            if (pos == val_start) ++pos;
+        }
+    }
+    return true;
+}
+
+// Re-parent OnlinePlaySettingsButton under QuickPlayButton so basedOn override resolution matches base MainMenuPanelHD.
+static bool patch_controller_main_menu_settings_button(std::string_view doc, std::string& out) {
+    size_t pos = 0;
+    if (doc.size() >= 3 &&
+        static_cast<unsigned char>(doc[0]) == 0xEF &&
+        static_cast<unsigned char>(doc[1]) == 0xBB &&
+        static_cast<unsigned char>(doc[2]) == 0xBF) {
+        pos = 3;
+    }
+    pos = skip_ws_and_comments(doc, pos);
+    if (pos >= doc.size() || doc[pos] != '{') return false;
+    const size_t root_open = pos;
+    const size_t root_close = find_matching_bracket(doc, root_open, '{', '}');
+    if (root_close == std::string_view::npos) return false;
+
+    size_t arr_open = 0;
+    size_t arr_close = 0;
+    if (!find_direct_children_array(doc, root_open, root_close, arr_open, arr_close)) {
+        return false;
+    }
+
+    bool has_quick = false;
+    size_t quick_open = 0;
+    size_t quick_close = 0;
+    bool quick_has_children = false;
+
+    bool has_settings = false;
+    size_t settings_open = 0;
+    size_t settings_close = 0;
+    size_t settings_prev_comma = std::string_view::npos;
+
+    size_t elem = arr_open + 1;
+    size_t prev_comma = std::string_view::npos;
+    while (elem < arr_close) {
+        elem = skip_ws_and_comments(doc, elem);
+        if (elem >= arr_close) break;
+        if (doc[elem] == ',') {
+            prev_comma = elem;
+            ++elem;
+            continue;
+        }
+        if (doc[elem] == '{') {
+            const size_t elem_close = find_matching_bracket(doc, elem, '{', '}');
+            if (elem_close == std::string_view::npos || elem_close > arr_close) return false;
+            std::string_view elem_name;
+            bool elem_has_children = false;
+            if (!inspect_direct_object_fields(doc, elem, elem_close, elem_name, elem_has_children)) {
+                return false;
+            }
+            if (elem_name == "QuickPlayButton" && !has_quick) {
+                has_quick = true;
+                quick_open = elem;
+                quick_close = elem_close;
+                quick_has_children = elem_has_children;
+            } else if (elem_name == "OnlinePlaySettingsButton" && !has_settings) {
+                has_settings = true;
+                settings_open = elem;
+                settings_close = elem_close;
+                settings_prev_comma = prev_comma;
+            }
+            prev_comma = std::string_view::npos;
+            elem = elem_close + 1;
+        } else if (doc[elem] == '[') {
+            const size_t elem_close = find_matching_bracket(doc, elem, '[', ']');
+            if (elem_close == std::string_view::npos || elem_close > arr_close) return false;
+            prev_comma = std::string_view::npos;
+            elem = elem_close + 1;
+        } else if (doc[elem] == '"') {
+            const size_t elem_close = skip_json_string(doc, elem);
+            if (elem_close == std::string_view::npos || elem_close > arr_close) return false;
+            prev_comma = std::string_view::npos;
+            elem = elem_close;
+        } else {
+            const size_t val_start = elem;
+            while (elem < arr_close && doc[elem] != ',' && doc[elem] != ']' &&
+                   !is_ascii_ws(doc[elem]) &&
+                   !(elem + 1 < arr_close && doc[elem] == '/' &&
+                     (doc[elem + 1] == '/' || doc[elem + 1] == '*'))) {
+                ++elem;
+            }
+            if (elem == val_start) return false;
+            prev_comma = std::string_view::npos;
+        }
+    }
+
+    if (!has_quick || !has_settings || quick_has_children) return false;
+
+    const std::string_view settings_slice = doc.substr(settings_open, settings_close - settings_open + 1);
+    const char last = last_significant_char_in_range(doc, quick_open, quick_close, '{');
+    std::string insert_text;
+    insert_text.reserve(settings_slice.size() + 14);
+    if (last != '{' && last != ',') insert_text.push_back(',');
+    insert_text.append("\"children\":[");
+    insert_text.append(settings_slice);
+    insert_text.push_back(']');
+
+    const size_t after_settings = skip_ws_and_comments(doc, settings_close + 1);
+    const bool has_comma_after = (after_settings < arr_close && doc[after_settings] == ',');
+    const bool has_element_after =
+        has_comma_after && (skip_ws_and_comments(doc, after_settings + 1) < arr_close);
+
+    size_t remove_start = 0;
+    size_t remove_end = 0;
+    if (settings_open < quick_open) {
+        if (!has_comma_after) return false;
+        remove_start = settings_open;
+        remove_end = after_settings + 1;
+        out.clear();
+        out.reserve((doc.size() - (remove_end - remove_start)) + insert_text.size());
+        out.append(doc.data(), remove_start);
+        out.append(doc.data() + remove_end, quick_close - remove_end);
+        out.append(insert_text);
+        out.append(doc.data() + quick_close, doc.size() - quick_close);
+    } else {
+        if (has_element_after) {
+            remove_start = settings_open;
+            remove_end = after_settings + 1;
+        } else {
+            if (settings_prev_comma == std::string_view::npos || settings_prev_comma <= quick_close) {
+                return false;
+            }
+            remove_start = settings_prev_comma;
+            remove_end = has_comma_after ? (after_settings + 1) : (settings_close + 1);
+        }
+        out.clear();
+        out.reserve((doc.size() - (remove_end - remove_start)) + insert_text.size());
+        out.append(doc.data(), quick_close);
+        out.append(insert_text);
+        out.append(doc.data() + quick_close, remove_start - quick_close);
+        out.append(doc.data() + remove_end, doc.size() - remove_end);
+    }
+    return true;
+}
+
+static ControllerRouteQuery query_controller_routes(uint8_t clear_dirty) {
+    ControllerRouteQuery result{};
+    if (!g_nb.svc_panel_visit_controller_routes) return result;
+    auto visitor = [](const ControllerRouteWire* route, void* ud) {
+        if (!route || route->structSize < sizeof(ControllerRouteWire)) return;
+        if (!route->panelName || route->panelName[0] == '\0') return;
+        auto* q = static_cast<ControllerRouteQuery*>(ud);
+        q->has_any = true;
+        if (route->dirty != 0u) q->any_dirty = true;
+        if (route->active != 0u && !q->has_active) {
+            q->has_active = true;
+            q->active_route.placement = route->placement;
+            q->active_route.flags = route->flags;
+            q->active_route.panel_name = route->panelName;
+            q->active_route.label_key = (route->labelKey && route->labelKey[0] != '\0') ? route->labelKey : "";
+            q->active_route.dirty = route->dirty != 0u;
+            q->active_route.applied = route->applied != 0u;
+            q->active_route.active = true;
+        }
+    };
+    (void)g_nb.svc_panel_visit_controller_routes(clear_dirty, visitor, &result);
+    return result;
+}
+
 static bool NONAME_105(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
     try {
-        if (g_nb.slot_build_layout)
-            return g_nb.slot_build_layout(a, b, c, d);
+        if (!g_nb.slot_build_layout) return false;
+        if (b != 0 && c > 0 && d != 0) {
+            const char* raw_path = reinterpret_cast<const char*>(d);
+            const std::string norm = normalize_resource_path(raw_path);
+            std::string_view current_doc(reinterpret_cast<const char*>(b), static_cast<size_t>(c));
+            std::string patched_storage;
+            bool modified = false;
+
+            if (is_controller_main_menu_layout(norm)) {
+                std::string patched;
+                if (patch_controller_main_menu_settings_button(current_doc, patched)) {
+                    patched_storage = std::move(patched);
+                    current_doc = patched_storage;
+                    modified = true;
+                }
+            }
+
+            if (g_nb.svc_panel_visit_controller_routes && is_controller_overlay_layout(norm)) {
+                if (query_controller_routes(0u).has_any) {
+                    std::string patched;
+                    if (patch_switcher_tab_count(current_doc, patched)) {
+                        patched_storage = std::move(patched);
+                        current_doc = patched_storage;
+                        modified = true;
+                    }
+                }
+            }
+
+            if (g_nb.svc_panel_visit_child_layouts && g_nb.core_read_plugin_resource) {
+                uint32_t stock_panel = 0u;
+                uint8_t controller_layout = 0u;
+                if (match_child_layout_target(norm, stock_panel, controller_layout)) {
+                    std::vector<std::string> child_names;
+                    auto visitor = [](const char* full_name, void* ud) {
+                        if (!full_name || full_name[0] == '\0') return;
+                        static_cast<std::vector<std::string>*>(ud)->emplace_back(full_name);
+                    };
+                    g_nb.svc_panel_visit_child_layouts(stock_panel, controller_layout, visitor, &child_names);
+
+                    std::vector<std::string> child_objects;
+                    child_objects.reserve(child_names.size());
+                    for (const std::string& full_name : child_names) {
+                        std::string lower_name;
+                        lower_name.reserve(full_name.size());
+                        for (char ch : full_name) {
+                            const unsigned char uc = static_cast<unsigned char>(ch);
+                            lower_name.push_back(uc == '\\' ? '/' : static_cast<char>(std::tolower(uc)));
+                        }
+                        const size_t first = lower_name.find_first_not_of('/');
+                        lower_name.erase(0, first == std::string::npos ? lower_name.size() : first);
+                        if (lower_name.empty()) continue;
+
+                        std::string body;
+                        bool loaded = false;
+                        if (controller_layout != 0u) {
+                            loaded = read_plugin_resource_string(
+                                "data/global/ui/layouts/controller/" + lower_name + "hd.json", body);
+                        }
+                        if (!loaded) {
+                            loaded = read_plugin_resource_string(
+                                "data/global/ui/layouts/" + lower_name + "hd.json", body);
+                        }
+                        if (!loaded) {
+                            if (g_nb.core_log) {
+                                const std::string msg = "UILayoutBuilder: missing child layout resource for " + full_name;
+                                g_nb.core_log("WARN", msg.c_str());
+                            }
+                            continue;
+                        }
+                        const std::string_view trimmed = trim_bom_and_ws(body);
+                        if (trimmed.size() < 2 || trimmed.front() != '{' || trimmed.back() != '}') {
+                            if (g_nb.core_log) {
+                                const std::string msg = "UILayoutBuilder: malformed child layout JSON for " + full_name;
+                                g_nb.core_log("WARN", msg.c_str());
+                            }
+                            continue;
+                        }
+                        child_objects.emplace_back(trimmed);
+                    }
+
+                    if (!child_objects.empty()) {
+                        std::string patched;
+                        if (splice_child_layouts(current_doc, child_objects, patched)) {
+                            patched_storage = std::move(patched);
+                            current_doc = patched_storage;
+                            modified = true;
+                        }
+                    }
+                }
+            }
+
+            if (modified) {
+                return g_nb.slot_build_layout(
+                    a,
+                    reinterpret_cast<intptr_t>(patched_storage.data()),
+                    static_cast<intptr_t>(patched_storage.size()),
+                    d);
+            }
+        }
+        return g_nb.slot_build_layout(a, b, c, d);
     } catch (...) {}
     return false;
 }
@@ -1348,45 +2492,582 @@ static void NONAME_186(void* panel, void* message) {
     g_nb.fn_panel_186(panel, message);
 }
 
-static void NONAME_187(void* panel, void* message) {
-    if (!g_nb.fn_panel_187) {
-        log_unbound("MainMenuPanelHook187", "game.fn.panel_187");
+class ScopedGameString {
+public:
+    explicit ScopedGameString(std::string_view text) {
+        const size_t inline_cap = static_cast<size_t>(g_nb.c_string_inline_capacity.value);
+        const size_t end_data = static_cast<size_t>(g_nb.f_string_data.offset) + sizeof(char*);
+        const size_t end_size = static_cast<size_t>(g_nb.f_string_size.offset) + sizeof(uint64_t);
+        const size_t end_cap = static_cast<size_t>(g_nb.f_string_capacity.offset) + sizeof(uint64_t);
+        const size_t end_inline = static_cast<size_t>(g_nb.f_string_inline_buffer.offset) + inline_cap + 1u;
+        const size_t bytes = std::max({end_data, end_size, end_cap, end_inline});
+        storage_.assign((bytes + sizeof(uint64_t) - 1u) / sizeof(uint64_t), 0u);
+        char* base = reinterpret_cast<char*>(storage_.data());
+        char* inline_buf = base + g_nb.f_string_inline_buffer.offset;
+        const uint64_t init_size = 0u;
+        const uint64_t init_cap = static_cast<uint64_t>(inline_cap) | kNotOwned;
+        std::memcpy(base + g_nb.f_string_data.offset, &inline_buf, sizeof(inline_buf));
+        std::memcpy(base + g_nb.f_string_size.offset, &init_size, sizeof(init_size));
+        std::memcpy(base + g_nb.f_string_capacity.offset, &init_cap, sizeof(init_cap));
+        const char* src = text.empty() ? "" : text.data();
+        g_nb.fn_string_assign(base, src, text.size());
+    }
+
+    ~ScopedGameString() {
+        if (storage_.empty()) return;
+        char* base = reinterpret_cast<char*>(storage_.data());
+        uint64_t cap = 0u;
+        char* ptr = nullptr;
+        std::memcpy(&cap, base + g_nb.f_string_capacity.offset, sizeof(cap));
+        std::memcpy(&ptr, base + g_nb.f_string_data.offset, sizeof(ptr));
+        char* inline_buf = base + g_nb.f_string_inline_buffer.offset;
+        if ((cap & kNotOwned) != 0u || !ptr || ptr == inline_buf) return;
+        void* allocator = g_nb.fn_default_allocator();
+        if (!allocator) return;
+        void** vtable = nullptr;
+        std::memcpy(&vtable, allocator, sizeof(vtable));
+        if (!vtable) return;
+        void* release = vtable[g_nb.c_allocator_free_slot.value];
+        if (release) {
+            reinterpret_cast<void (*)(void*, void*)>(release)(allocator, ptr);
+        }
+    }
+
+    ScopedGameString(const ScopedGameString&) = delete;
+    ScopedGameString& operator=(const ScopedGameString&) = delete;
+
+    const void* raw() const { return storage_.data(); }
+
+private:
+    static constexpr uint64_t kNotOwned = uint64_t{1} << 63;
+    std::vector<uint64_t> storage_;
+};
+
+static void NONAME_1068(void* panel);
+static void DeactivateCustomRoute(void* overlay, bool close_companion);
+
+static void sync_switcher_identity(void* switcher) {
+    if (switcher && g_route_state.last_switcher && g_route_state.last_switcher != switcher) {
+        if (g_route_state.route_open && g_nb.svc_panel_set_controller_route_active) {
+            (void)g_nb.svc_panel_set_controller_route_active(0u);
+        }
+        reset_controller_route_state();
+    }
+}
+
+static std::string_view resolve_route_label(const ControllerRouteEntry& route) {
+    if (!route.label_key.empty()) {
+        if (g_nb.fn_string_lookup_by_key) {
+            const char* localized = g_nb.fn_string_lookup_by_key("d2r", route.label_key.c_str(), true);
+            if (localized && localized[0] != '\0') return localized;
+        }
+        return route.label_key;
+    }
+    return route.panel_name;
+}
+
+static int32_t find_inventory_panel_index(void* switcher) {
+    if (!switcher) return -1;
+    const int32_t panel_count = read_at<int32_t>(switcher, g_nb.f_uiswitcher_panel_count);
+    if (panel_count <= 0 || panel_count > 8) return -1;
+    int32_t panels[8] = {};
+    std::memcpy(panels, at_offset(switcher, g_nb.f_uiswitcher_panels), sizeof(panels));
+    const int32_t inv_panel_id = static_cast<int32_t>(g_nb.c_ui_panel_inventory.value);
+    for (int32_t i = 0; i < panel_count; ++i) {
+        if (panels[i] == inv_panel_id) return i;
+    }
+    return -1;
+}
+
+static void RebuildSwitcherTabs(void* switcher, void* overlay, const ControllerRouteEntry& route,
+                                const uint8_t stock_enabled[8]) {
+    if (!switcher || !overlay) return;
+    void* tabs = read_at<void*>(overlay, g_nb.f_controller_overlay_switcher_tabs);
+    if (!tabs) {
+        if (g_route_state.route_open) {
+            DeactivateCustomRoute(overlay, true);
+        }
+        g_route_state.injected_tab_idx = -1;
+        g_route_state.last_switcher = switcher;
         return;
     }
-    g_nb.fn_panel_187(panel, message);
+    const int32_t panel_count = read_at<int32_t>(switcher, g_nb.f_uiswitcher_panel_count);
+    const int32_t tab_count = read_at<int32_t>(tabs, g_nb.f_tab_bar_tab_count);
+    // Strict panel_count + 1 <= tab_count avoids AddCustomTab's off-by-one overflow trap.
+    if (panel_count < 0 || panel_count > 7 || panel_count + 1 > tab_count) {
+        if (!g_route_state.capacity_warned) {
+            g_route_state.capacity_warned = true;
+            log_line("WARN", "ControllerRoute: insufficient UISwitcherTabs capacity for custom route");
+        }
+        if (g_route_state.route_open) {
+            DeactivateCustomRoute(overlay, true);
+        }
+        if (g_route_state.injected_tab_idx >= 0 && panel_count >= 0 && panel_count <= 8) {
+            int32_t panels[8] = {};
+            std::memcpy(panels, at_offset(switcher, g_nb.f_uiswitcher_panels), sizeof(panels));
+            g_nb.fn_controller_overlay_clear_tabs(overlay);
+            for (int32_t i = 0; i < panel_count; ++i) {
+                g_nb.fn_controller_overlay_add_tab(overlay, panels[i]);
+                g_nb.fn_controller_overlay_set_tab_enabled(overlay, i, stock_enabled[i] != 0u);
+            }
+        }
+        g_route_state.injected_tab_idx = -1;
+        g_route_state.stock_panel_count = (panel_count >= 0 && panel_count <= 8) ? panel_count : 0;
+        g_route_state.last_switcher = switcher;
+        return;
+    }
+
+    int32_t panels[8] = {};
+    std::memcpy(panels, at_offset(switcher, g_nb.f_uiswitcher_panels), sizeof(panels));
+    const int32_t inv_panel_id = static_cast<int32_t>(g_nb.c_ui_panel_inventory.value);
+    int32_t insert_idx = panel_count;
+    if (route.placement == 1u) {
+        int32_t inv_idx = -1;
+        for (int32_t i = 0; i < panel_count; ++i) {
+            if (panels[i] == inv_panel_id) {
+                inv_idx = i;
+                break;
+            }
+        }
+        insert_idx = (inv_idx >= 0) ? (inv_idx + 1) : panel_count;
+    }
+
+    g_nb.fn_controller_overlay_clear_tabs(overlay);
+
+    struct EmptyOptionalInt32 {
+        int32_t value;
+        uint8_t has_value;
+        uint8_t pad[3];
+    };
+    static_assert(sizeof(EmptyOptionalInt32) == 8);
+
+    for (int32_t v = 0; v <= panel_count; ++v) {
+        if (v == insert_idx) {
+            ScopedGameString panel_name_str(route.panel_name);
+            ScopedGameString label_str(resolve_route_label(route));
+            EmptyOptionalInt32 empty_opt{};
+            g_nb.fn_controller_overlay_add_custom_tab(overlay, panel_name_str.raw(), label_str.raw(), &empty_opt);
+            g_nb.fn_controller_overlay_set_tab_enabled(overlay, v, true);
+        } else {
+            const int32_t stock_idx = (v < insert_idx) ? v : (v - 1);
+            g_nb.fn_controller_overlay_add_tab(overlay, panels[stock_idx]);
+            g_nb.fn_controller_overlay_set_tab_enabled(overlay, v, stock_enabled[stock_idx] != 0u);
+        }
+    }
+
+    g_route_state.injected_tab_idx = insert_idx;
+    g_route_state.stock_panel_count = panel_count;
+    g_route_state.last_switcher = switcher;
+    NONAME_1068(overlay);
+}
+
+static bool ActivateCustomRoute(void* switcher, void* overlay, const ControllerRouteEntry& route) {
+    if (!switcher || !overlay || g_route_state.injected_tab_idx < 0) return false;
+    const int32_t prev_idx = read_at<int32_t>(switcher, g_nb.f_uiswitcher_active_index);
+    const int32_t panel_count = read_at<int32_t>(switcher, g_nb.f_uiswitcher_panel_count);
+    const int32_t inv_panel_id = static_cast<int32_t>(g_nb.c_ui_panel_inventory.value);
+
+    g_nb.fn_uiswitcher_set_active_index(switcher, -1, true);
+    const bool paired = (route.flags & 1u) != 0u;
+    if (paired) {
+        (void)g_nb.fn_panel_manager_open_panel(inv_panel_id, false);
+    }
+    if (g_nb.svc_panel_set_controller_route_active(1u) == 0u) {
+        if (paired) {
+            g_nb.fn_panel_manager_close_panel(inv_panel_id, false);
+        }
+        const int32_t restore_idx = (prev_idx >= 0) ? prev_idx : 0;
+        if (prev_idx >= 0 || panel_count > 0) {
+            g_nb.fn_uiswitcher_set_active_index(switcher, restore_idx, true);
+        }
+        return false;
+    }
+
+    const uint32_t bg_frame = paired
+        ? read_at<uint32_t>(overlay, g_nb.f_controller_overlay_dual_bg_frame)
+        : read_at<uint32_t>(overlay, g_nb.f_controller_overlay_refresh_arg);
+    g_nb.fn_controller_overlay_refresh(overlay, bg_frame);
+
+    if (void* root = *g_nb.var_root_ui) {
+        if (void* custom_panel = g_nb.fn_ui_find_panel(root, route.panel_name.c_str())) {
+            g_nb.fn_panel_focus(custom_panel);
+        }
+    }
+    if (void* tabs = read_at<void*>(overlay, g_nb.f_controller_overlay_switcher_tabs)) {
+        g_nb.fn_tab_bar_select_tab(tabs, g_route_state.injected_tab_idx, true);
+        g_nb.fn_tab_bar_set_highlight(tabs, g_route_state.injected_tab_idx, false);
+    }
+
+    g_route_state.route_open = true;
+    g_route_state.paired_inv_opened = paired;
+    g_route_state.active_panel_name = route.panel_name;
+    return true;
+}
+
+static void DeactivateCustomRoute(void* /*overlay*/, bool close_companion) {
+    if (!g_route_state.route_open) return;
+    const bool was_paired = g_route_state.paired_inv_opened;
+    std::string panel_name = std::move(g_route_state.active_panel_name);
+    g_route_state.route_open = false;
+    g_route_state.paired_inv_opened = false;
+    g_route_state.active_panel_name.clear();
+
+    if (void* root = *g_nb.var_root_ui) {
+        if (!panel_name.empty()) {
+            if (void* custom_panel = g_nb.fn_ui_find_panel(root, panel_name.c_str())) {
+                g_nb.fn_widget_unfocus(custom_panel);
+            }
+        }
+    }
+    (void)g_nb.svc_panel_set_controller_route_active(0u);
+    if (close_companion && was_paired) {
+        g_nb.fn_panel_manager_close_panel(static_cast<int32_t>(g_nb.c_ui_panel_inventory.value), false);
+    }
+}
+
+static void NONAME_187(void* panel, void* message) {
+    try {
+        if (!g_nb.fn_panel_187) {
+            log_unbound("MainMenuPanelHook187", "game.fn.panel_187");
+            return;
+        }
+        if (!g_nb.controller_routes_bound || !panel || !message) {
+            g_nb.fn_panel_187(panel, message);
+            return;
+        }
+        sync_switcher_identity(panel);
+        if (g_route_state.injected_tab_idx < 0) {
+            g_nb.fn_panel_187(panel, message);
+            return;
+        }
+
+        const size_t name_size = (g_nb.c_ui_message_name_size.bound && g_nb.c_ui_message_name_size.value >= 32)
+            ? static_cast<size_t>(g_nb.c_ui_message_name_size.value)
+            : kDefaultUiMessageNameSize;
+        std::string_view target;
+        std::string_view command;
+        if (!read_ui_message_name(message, g_nb.f_ui_message_target, name_size, target) ||
+            !read_ui_message_name(message, g_nb.f_ui_message_command, name_size, command)) {
+            g_nb.fn_panel_187(panel, message);
+            return;
+        }
+
+        void* root = *g_nb.var_root_ui;
+        void* overlay = root ? g_nb.fn_ui_find_panel(root, "ControllerOverlay") : nullptr;
+
+        if (target == "SystemMessage" && command == "InputMethodChanged") {
+            if (g_route_state.route_open) {
+                DeactivateCustomRoute(overlay, true);
+            }
+            g_nb.fn_panel_187(panel, message);
+            return;
+        }
+
+        if (target == "InputMessage" && command == "ControllerActionBegin") {
+            void* payload = read_at<void*>(message, g_nb.f_ui_message_text);
+            if (payload && read_at<uint8_t>(payload, g_nb.f_input_event_is_repeat) == 0u &&
+                !g_nb.fn_ui_modal_blocked()) {
+                void* focus_mgr = g_nb.fn_focus_manager_get();
+                const bool text_input_active =
+                    focus_mgr && read_at<uint8_t>(focus_mgr, g_nb.f_focus_manager_text_input_active) != 0u;
+                if (!text_input_active) {
+                    const int32_t action = read_at<int32_t>(payload, g_nb.f_input_event_action);
+                    const int32_t prev_tab = static_cast<int32_t>(g_nb.c_ctrl_action_prev_tab.value);
+                    const int32_t next_tab = static_cast<int32_t>(g_nb.c_ctrl_action_next_tab.value);
+                    const int32_t cancel_act = static_cast<int32_t>(g_nb.c_ctrl_action_cancel.value);
+                    const int32_t toggle_menu = static_cast<int32_t>(g_nb.c_ctrl_action_toggle_menu.value);
+
+                    if (action == prev_tab || action == next_tab) {
+                        const ControllerRouteQuery q = query_controller_routes(0u);
+                        void* tabs = overlay ? read_at<void*>(overlay, g_nb.f_controller_overlay_switcher_tabs) : nullptr;
+                        const int32_t panel_count = read_at<int32_t>(panel, g_nb.f_uiswitcher_panel_count);
+                        const int32_t route_idx = g_route_state.injected_tab_idx;
+                        if (q.has_active && overlay && tabs && panel_count >= 0 && panel_count <= 7 &&
+                            route_idx >= 0 && route_idx <= panel_count) {
+                            const int32_t active_idx = read_at<int32_t>(panel, g_nb.f_uiswitcher_active_index);
+                            if (g_route_state.route_open || (active_idx >= 0 && active_idx < panel_count)) {
+                                uint8_t tab_enabled[8] = {};
+                                std::memcpy(tab_enabled, at_offset(tabs, g_nb.f_tab_bar_tab_enabled), sizeof(tab_enabled));
+                                const int32_t total = panel_count + 1;
+                                const int32_t cur_v = g_route_state.route_open
+                                    ? route_idx
+                                    : ((active_idx < route_idx) ? active_idx : (active_idx + 1));
+                                const int32_t step = (action == next_tab) ? 1 : -1;
+                                int32_t next_v = cur_v;
+                                for (int32_t i = 1; i <= total; ++i) {
+                                    const int32_t cand = (cur_v + step * i + total * 2) % total;
+                                    if (cand == route_idx || tab_enabled[cand] != 0u) {
+                                        next_v = cand;
+                                        break;
+                                    }
+                                }
+                                if (next_v == route_idx) {
+                                    if (!g_route_state.route_open) {
+                                        (void)ActivateCustomRoute(panel, overlay, q.active_route);
+                                    }
+                                    g_nb.fn_ui_consume_message();
+                                    return;
+                                }
+                                const int32_t stock_idx = (next_v < route_idx) ? next_v : (next_v - 1);
+                                if (g_route_state.route_open) {
+                                    DeactivateCustomRoute(overlay, true);
+                                }
+                                g_nb.fn_uiswitcher_set_active_index(panel, stock_idx, action == next_tab);
+                                g_nb.fn_ui_consume_message();
+                                return;
+                            }
+                        }
+                    } else if ((action == cancel_act || action == toggle_menu) && g_route_state.route_open) {
+                        DeactivateCustomRoute(overlay, true);
+                    }
+                }
+            }
+        } else if (target == "InputMessage" && command == "FocusPanel" && g_route_state.route_open) {
+            if (root && !g_route_state.active_panel_name.empty()) {
+                if (void* custom_panel = g_nb.fn_ui_find_panel(root, g_route_state.active_panel_name.c_str())) {
+                    g_nb.fn_panel_focus(custom_panel);
+                }
+            }
+        }
+
+        g_nb.fn_panel_187(panel, message);
+    } catch (...) {}
 }
 
 static void NONAME_188(void* panel) {
-    if (!g_nb.fn_panel_188) {
-        log_unbound("MainMenuPanelHook188", "game.fn.panel_188");
-        return;
-    }
-    g_nb.fn_panel_188(panel);
+    try {
+        if (!g_nb.fn_panel_188) {
+            log_unbound("MainMenuPanelHook188", "game.fn.panel_188");
+            return;
+        }
+        if (!g_nb.controller_routes_bound || !panel) {
+            g_nb.fn_panel_188(panel);
+            return;
+        }
+        sync_switcher_identity(panel);
+        if (g_route_state.route_open) {
+            void* root_before = *g_nb.var_root_ui;
+            void* overlay_before = root_before ? g_nb.fn_ui_find_panel(root_before, "ControllerOverlay") : nullptr;
+            DeactivateCustomRoute(overlay_before, true);
+        }
+
+        g_nb.fn_panel_188(panel);
+        g_route_state.injected_tab_idx = -1;
+
+        void* root = *g_nb.var_root_ui;
+        void* overlay = root ? g_nb.fn_ui_find_panel(root, "ControllerOverlay") : nullptr;
+        void* tabs = overlay ? read_at<void*>(overlay, g_nb.f_controller_overlay_switcher_tabs) : nullptr;
+        if (overlay && tabs) {
+            const ControllerRouteQuery q = query_controller_routes(1u);
+            if (q.has_active) {
+                uint8_t stock_enabled[8] = {};
+                std::memcpy(stock_enabled, at_offset(tabs, g_nb.f_tab_bar_tab_enabled), sizeof(stock_enabled));
+                RebuildSwitcherTabs(panel, overlay, q.active_route, stock_enabled);
+                return;
+            }
+        }
+        g_route_state.injected_tab_idx = -1;
+        g_route_state.last_switcher = panel;
+    } catch (...) {}
 }
 
 static void NONAME_189(void* panel) {
-    if (!g_nb.fn_panel_189) {
-        log_unbound("ControllerOverlayHook189", "game.fn.panel_189");
-        return;
-    }
-    g_nb.fn_panel_189(panel);
+    try {
+        if (!g_nb.fn_panel_189) {
+            log_unbound("ControllerOverlayHook189", "game.fn.panel_189");
+            return;
+        }
+        if (g_nb.controller_routes_bound && panel) {
+            if (void* root = *g_nb.var_root_ui) {
+                void* switcher = g_nb.fn_ui_find_panel(root, "UISwitcher");
+                sync_switcher_identity(switcher);
+                const bool switcher_visible = switcher && read_at<uint8_t>(switcher, g_nb.f_widget_visible) != 0u;
+                const bool was_route_open = g_route_state.route_open;
+                ControllerRouteQuery q = query_controller_routes(0u);
+
+                if (g_route_state.route_open) {
+                    const int32_t active_idx = switcher ? read_at<int32_t>(switcher, g_nb.f_uiswitcher_active_index) : -1;
+                    void* custom_panel = !g_route_state.active_panel_name.empty()
+                        ? g_nb.fn_ui_find_panel(root, g_route_state.active_panel_name.c_str())
+                        : nullptr;
+                    const bool custom_visible = custom_panel && read_at<uint8_t>(custom_panel, g_nb.f_widget_visible) != 0u;
+                    const bool panel_mismatch = q.has_active && q.active_route.panel_name != g_route_state.active_panel_name;
+                    if (!switcher || !switcher_visible || active_idx != -1 || !q.has_active ||
+                        panel_mismatch || !custom_panel || !custom_visible) {
+                        const int32_t inv_idx = find_inventory_panel_index(switcher);
+                        const bool keep_companion = switcher && switcher_visible && inv_idx >= 0 && active_idx == inv_idx;
+                        DeactivateCustomRoute(panel, !keep_companion);
+                        q = query_controller_routes(0u);
+                    }
+                }
+
+                void* tabs = read_at<void*>(panel, g_nb.f_controller_overlay_switcher_tabs);
+                if (switcher && switcher_visible && tabs) {
+                    const bool state_mismatch = q.has_active != (g_route_state.injected_tab_idx >= 0);
+                    const int32_t panel_count = read_at<int32_t>(switcher, g_nb.f_uiswitcher_panel_count);
+                    const int32_t tab_count = read_at<int32_t>(tabs, g_nb.f_tab_bar_tab_count);
+                    const bool blocked_by_capacity = q.has_active && !q.any_dirty &&
+                        g_route_state.injected_tab_idx < 0 && g_route_state.capacity_warned &&
+                        (panel_count < 0 || panel_count > 7 || panel_count + 1 > tab_count);
+                    if ((q.any_dirty || state_mismatch) && !blocked_by_capacity) {
+                        uint8_t raw_enabled[8] = {};
+                        std::memcpy(raw_enabled, at_offset(tabs, g_nb.f_tab_bar_tab_enabled), sizeof(raw_enabled));
+                        uint8_t stock_enabled[8] = {};
+                        const int32_t old_r = g_route_state.injected_tab_idx;
+                        const int32_t clamped_count = (panel_count >= 0 && panel_count <= 8) ? panel_count : 0;
+                        for (int32_t i = 0; i < clamped_count; ++i) {
+                            const int32_t src_idx = (old_r >= 0 && i >= old_r) ? (i + 1) : i;
+                            stock_enabled[i] = (src_idx < 8) ? raw_enabled[src_idx] : 1u;
+                        }
+                        (void)g_nb.svc_panel_visit_controller_routes(1u, nullptr, nullptr);
+                        if (q.has_active) {
+                            RebuildSwitcherTabs(switcher, panel, q.active_route, stock_enabled);
+                        } else if (g_route_state.injected_tab_idx >= 0) {
+                            if (g_route_state.route_open) {
+                                DeactivateCustomRoute(panel, true);
+                            }
+                            if (panel_count >= 0 && panel_count <= 8) {
+                                int32_t panels[8] = {};
+                                std::memcpy(panels, at_offset(switcher, g_nb.f_uiswitcher_panels), sizeof(panels));
+                                g_nb.fn_controller_overlay_clear_tabs(panel);
+                                for (int32_t i = 0; i < panel_count; ++i) {
+                                    g_nb.fn_controller_overlay_add_tab(panel, panels[i]);
+                                    g_nb.fn_controller_overlay_set_tab_enabled(panel, i, stock_enabled[i] != 0u);
+                                }
+                            }
+                            g_route_state.injected_tab_idx = -1;
+                            g_route_state.stock_panel_count = clamped_count;
+                            g_route_state.last_switcher = switcher;
+                        }
+                    }
+                }
+
+                if (was_route_open && !g_route_state.route_open && switcher && switcher_visible &&
+                    read_at<int32_t>(switcher, g_nb.f_uiswitcher_active_index) < 0) {
+                    const int32_t panel_count = read_at<int32_t>(switcher, g_nb.f_uiswitcher_panel_count);
+                    if (panel_count > 0) {
+                        int32_t restore_idx = 0;
+                        if (tabs) {
+                            uint8_t tab_enabled[8] = {};
+                            std::memcpy(tab_enabled, at_offset(tabs, g_nb.f_tab_bar_tab_enabled), sizeof(tab_enabled));
+                            const int32_t limit = (panel_count < 8) ? panel_count : 8;
+                            const int32_t inj = g_route_state.injected_tab_idx;
+                            for (int32_t i = 0; i < limit; ++i) {
+                                const int32_t visual_idx = (inj >= 0 && i >= inj) ? (i + 1) : i;
+                                if (visual_idx < 8 && tab_enabled[visual_idx] != 0u) {
+                                    restore_idx = i;
+                                    break;
+                                }
+                            }
+                        }
+                        g_nb.fn_uiswitcher_set_active_index(switcher, restore_idx, true);
+                    }
+                }
+            }
+        }
+        g_nb.fn_panel_189(panel);
+        if (g_overlay_tick) g_overlay_tick();
+    } catch (...) {}
 }
 
 static void NONAME_190(void* panel, void* message) {
-    if (!g_nb.fn_panel_190) {
-        log_unbound("ControllerOverlayHook190", "game.fn.panel_190");
-        return;
-    }
-    g_nb.fn_panel_190(panel, message);
+    try {
+        if (!g_nb.fn_panel_190) {
+            log_unbound("ControllerOverlayHook190", "game.fn.panel_190");
+            return;
+        }
+        if (g_nb.controller_routes_bound && panel && message) {
+            if (void* root = *g_nb.var_root_ui) {
+                void* switcher = g_nb.fn_ui_find_panel(root, "UISwitcher");
+                sync_switcher_identity(switcher);
+                if (g_route_state.injected_tab_idx >= 0 && switcher &&
+                    read_at<uint8_t>(switcher, g_nb.f_widget_visible) != 0u) {
+                    const size_t name_size = (g_nb.c_ui_message_name_size.bound && g_nb.c_ui_message_name_size.value >= 32)
+                        ? static_cast<size_t>(g_nb.c_ui_message_name_size.value)
+                        : kDefaultUiMessageNameSize;
+                    std::string_view target;
+                    std::string_view command;
+                    if (read_ui_message_name(message, g_nb.f_ui_message_target, name_size, target) &&
+                        read_ui_message_name(message, g_nb.f_ui_message_command, name_size, command) &&
+                        target == "InputMessage" && command == "ControllerActionBegin") {
+                        void* payload = read_at<void*>(message, g_nb.f_ui_message_text);
+                        if (payload && read_at<uint8_t>(payload, g_nb.f_input_event_is_repeat) == 0u &&
+                            !g_nb.fn_ui_modal_blocked() &&
+                            read_at<int32_t>(payload, g_nb.f_input_event_action) ==
+                                static_cast<int32_t>(g_nb.c_ctrl_action_accept.value)) {
+                            void* tabs = read_at<void*>(panel, g_nb.f_controller_overlay_switcher_tabs);
+                            if (tabs && g_nb.fn_widget_is_hovered(tabs)) {
+                                const int32_t hovered = read_at<int32_t>(tabs, g_nb.f_tab_bar_hovered_tab_index);
+                                if (hovered == g_route_state.injected_tab_idx) {
+                                    const ControllerRouteQuery q = query_controller_routes(0u);
+                                    if (q.has_active) {
+                                        const bool was_open = g_route_state.route_open;
+                                        const bool ok = was_open || ActivateCustomRoute(switcher, panel, q.active_route);
+                                        if (ok && was_open) {
+                                            g_nb.fn_tab_bar_select_tab(tabs, hovered, true);
+                                        }
+                                        g_nb.fn_ui_consume_message();
+                                        return;
+                                    }
+                                } else if (g_route_state.route_open && hovered >= 0 &&
+                                           hovered != g_route_state.injected_tab_idx) {
+                                    const int32_t tab_count = read_at<int32_t>(tabs, g_nb.f_tab_bar_tab_count);
+                                    const int32_t limit = (tab_count > 8) ? 8 : tab_count;
+                                    uint8_t tab_enabled[8] = {};
+                                    std::memcpy(tab_enabled, at_offset(tabs, g_nb.f_tab_bar_tab_enabled),
+                                                sizeof(tab_enabled));
+                                    if (hovered < limit && tab_enabled[hovered] != 0u) {
+                                        DeactivateCustomRoute(panel, true);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        g_nb.fn_panel_190(panel, message);
+    } catch (...) {}
 }
 
 static void NONAME_1068(void* panel) {
-    if (!g_nb.fn_panel_1068) {
-        log_unbound("PanelHook1068", "game.fn.panel_1068");
-        return;
-    }
-    g_nb.fn_panel_1068(panel);
+    try {
+        if (!g_nb.fn_panel_1068) {
+            log_unbound("PanelHook1068", "game.fn.panel_1068");
+            return;
+        }
+        if (g_nb.controller_routes_bound && panel) {
+            if (void* root = *g_nb.var_root_ui) {
+                if (void* switcher = g_nb.fn_ui_find_panel(root, "UISwitcher")) {
+                    sync_switcher_identity(switcher);
+                    const bool visible = read_at<uint8_t>(switcher, g_nb.f_widget_visible) != 0u;
+                    const int32_t active_idx = read_at<int32_t>(switcher, g_nb.f_uiswitcher_active_index);
+                    if (visible && (g_route_state.route_open || active_idx < 0)) {
+                        g_nb.fn_controller_overlay_show_active_tab_bar(panel);
+                        if (g_route_state.route_open) {
+                            void* tabs = read_at<void*>(panel, g_nb.f_controller_overlay_switcher_tabs);
+                            if (tabs && g_route_state.injected_tab_idx >= 0) {
+                                const int32_t tab_count = read_at<int32_t>(tabs, g_nb.f_tab_bar_tab_count);
+                                if (g_route_state.injected_tab_idx < tab_count) {
+                                    g_nb.fn_tab_bar_select_tab(tabs, g_route_state.injected_tab_idx, true);
+                                    g_nb.fn_tab_bar_set_highlight(tabs, g_route_state.injected_tab_idx, false);
+                                }
+                            }
+                        }
+                        return;
+                    }
+                }
+            }
+        }
+        g_nb.fn_panel_1068(panel);
+    } catch (...) {}
 }
+
+struct PluginKeybindAction {
+    int32_t action_id;
+    std::string category;
+    std::string display_name;
+};
 
 static void NONAME_197(void* panel) {
     try {
@@ -1395,6 +3076,99 @@ static void NONAME_197(void* panel) {
             return;
         }
         g_nb.fn_keybind_panel_build_list(panel);
+
+        if (!panel || !g_nb.core_keybind_enum_actions || !g_nb.fn_keybind_list_add_item ||
+            !g_nb.fn_widget_set_y || !g_nb.fn_keybind_row_init || !g_nb.fn_widget_find_child ||
+            !g_nb.f_widget_rect.bound) {
+            return;
+        }
+
+        std::vector<PluginKeybindAction> actions;
+        auto visitor = [](int32_t action_id, const char* category, const char* display_name, void* ud) {
+            static_cast<std::vector<PluginKeybindAction>*>(ud)->push_back(PluginKeybindAction{
+                action_id,
+                category ? category : "",
+                display_name ? display_name : "",
+            });
+        };
+        g_nb.core_keybind_enum_actions(visitor, &actions);
+        if (actions.empty()) return;
+
+        void* bindings_list = nullptr;
+        if (g_nb.f_keybind_panel_bindings_list.bound) {
+            bindings_list = read_at<void*>(panel, g_nb.f_keybind_panel_bindings_list);
+        }
+        if (!bindings_list) {
+            bindings_list = g_nb.fn_widget_find_child(panel, "BindingsList");
+        }
+        if (!bindings_list) return;
+
+        auto find_row_container = [&](void* root, void* target_row, auto& self, int depth) -> void* {
+            if (!root || depth > 2) return nullptr;
+            void* const* children = read_at<void* const*>(root, g_nb.f_widget_children);
+            const int32_t count = read_at<int32_t>(root, g_nb.f_widget_children_count);
+            if (!children || count <= 0 || count > 4096) return nullptr;
+            for (int32_t i = 0; i < count; ++i) {
+                if (children[i] == target_row) return root;
+            }
+            for (int32_t i = 0; i < count; ++i) {
+                if (!children[i]) continue;
+                if (void* found = self(children[i], target_row, self, depth + 1)) {
+                    return found;
+                }
+            }
+            return nullptr;
+        };
+
+        int32_t existing_count = 0;
+        int32_t max_bottom_y = 0;
+        int32_t row_height = 0;
+        int32_t y = 0;
+        int32_t row_index = 0;
+        bool first_action = true;
+        std::string prev_category;
+        for (const PluginKeybindAction& action : actions) {
+            void* row = g_nb.fn_keybind_list_add_item(bindings_list);
+            if (!row) break;
+            if (first_action) {
+                int32_t row_rect[4] = {};
+                std::memcpy(row_rect, at_offset(row, g_nb.f_widget_rect), sizeof(row_rect));
+                if (row_rect[3] > 0) {
+                    row_height = row_rect[3];
+                }
+                if (g_nb.f_widget_children.bound && g_nb.f_widget_children_count.bound) {
+                    void* container = find_row_container(bindings_list, row, find_row_container, 0);
+                    if (!container) container = bindings_list;
+                    void* const* siblings = read_at<void* const*>(container, g_nb.f_widget_children);
+                    const int32_t sib_count = read_at<int32_t>(container, g_nb.f_widget_children_count);
+                    if (siblings && sib_count > 0 && sib_count <= 4096) {
+                        for (int32_t i = 0; i < sib_count; ++i) {
+                            if (!siblings[i] || siblings[i] == row) continue;
+                            int32_t rect[4] = {};
+                            std::memcpy(rect, at_offset(siblings[i], g_nb.f_widget_rect), sizeof(rect));
+                            const int32_t bottom = rect[1] + rect[3];
+                            if (bottom > max_bottom_y) max_bottom_y = bottom;
+                            if (row_height <= 0 && rect[3] > 0) row_height = rect[3];
+                            ++existing_count;
+                        }
+                    }
+                }
+                y = max_bottom_y + row_height;
+                row_index = existing_count;
+            }
+            if (!first_action && action.category != prev_category) {
+                y += row_height;
+            }
+            g_nb.fn_widget_set_y(row, y);
+            y += row_height;
+            void* binding = g_nb.fn_widget_find_child(row, "Binding");
+            if (binding) {
+                g_nb.fn_keybind_row_init(binding, panel, row_index, action.action_id);
+            }
+            prev_category = action.category;
+            first_action = false;
+            ++row_index;
+        }
     } catch (...) {}
 }
 
@@ -1471,6 +3245,7 @@ static bool match_plugin_channel_frame(const uint8_t* data, size_t remaining, si
     return true;
 }
 
+/* frame (also passed to core_is_loader_plugin_message) is a 16-byte stack-allocated PluginPacketSpan { const uint8_t* begin; const uint8_t* end; } from the client inbound packet pump, NOT a native D2R UIMessage; never route it to ol_core_callbacks::onUiMessage. */
 static bool NONAME_192(void* frame) {
     try {
         if (g_nb.core_plugin_channel_client_packet && frame) {
@@ -1520,14 +3295,16 @@ static void* NONAME_205(void* mgr, uint16_t port) {
 }
 
 static void* NONAME_206(int32_t mode, const char* host, uint16_t port) {
+    void* ret = nullptr;
     try {
         if (!g_nb.fn_net_client_session_start) {
             log_unbound("JoinTCPIPGame", "game.fn.net_client_session_start");
-            return nullptr;
+        } else {
+            ret = g_nb.fn_net_client_session_start(mode, host, port);
         }
-        return g_nb.fn_net_client_session_start(mode, host, port);
     } catch (...) {}
-    return nullptr;
+    g_tcpip_join_attempts.fetch_add(1, std::memory_order_release);
+    return ret;
 }
 
 static void* NONAME_207(void* ctx, const char* param, intptr_t extra) {
@@ -1553,14 +3330,22 @@ static uint8_t NONAME_208(void* ctx) {
     return 0;
 }
 
+static const char* lookup_text_or(const char* key, const char* fallback) {
+    const char* text = ol::cr::tables::text_lookup("d2r", key, true);
+    return (text && text[0]) ? text : fallback;
+}
+
 static const char* NONAME_214(void* panel) {
     try {
         if (!g_nb.fn_mp_panel_build_text) {
             log_unbound("MultiplayerPanelText", "game.fn.mp_panel_build_text");
             return kEmptyText;
         }
+        bool has_automap = false;
+        ol::cr::noname::AutomapSettings automap{};
         if (panel && g_nb.settings_automap) {
-            const ol::cr::noname::AutomapSettings automap = g_nb.settings_automap();
+            automap = g_nb.settings_automap();
+            has_automap = true;
             auto* bytes = static_cast<uint8_t*>(panel);
             if (g_nb.f_mp_panel_show_area_name.bound) {
                 bytes[g_nb.f_mp_panel_show_area_name.offset] = automap.show_area_name ? 1 : 0;
@@ -1575,7 +3360,9 @@ static const char* NONAME_214(void* panel) {
                 bool is_tcpip = false;
                 if (g_nb.fn_get_launch_parameters && g_nb.f_launch_game_mode.bound) {
                     if (const auto* lp = static_cast<const uint8_t*>(g_nb.fn_get_launch_parameters())) {
-                        is_tcpip = (lp[g_nb.f_launch_game_mode.offset] == 8u);
+                        uint32_t mode = 0;
+                        std::memcpy(&mode, lp + g_nb.f_launch_game_mode.offset, sizeof(mode));
+                        is_tcpip = (mode == 5u || mode == 7u);
                     }
                 }
                 bytes[g_nb.f_mp_panel_show_game_ip_address.offset] = (automap.show_game_ip_address && is_tcpip) ? 1 : 0;
@@ -1584,12 +3371,84 @@ static const char* NONAME_214(void* panel) {
                 bytes[g_nb.f_mp_panel_show_game_type_expansion.offset] = automap.show_game_type_expansion ? 1 : 0;
             }
         }
-        return g_nb.fn_mp_panel_build_text(panel);
+        const char* result = g_nb.fn_mp_panel_build_text(panel);
+        if (has_automap && g_nb.f_mp_panel_info_text.bound && g_nb.f_string_data.bound &&
+            g_nb.f_string_size.bound && g_nb.fn_string_assign) {
+            auto* info_str = static_cast<uint8_t*>(panel) + g_nb.f_mp_panel_info_text.offset;
+            const char* data_ptr = nullptr;
+            size_t size = 0;
+            std::memcpy(&data_ptr, info_str + g_nb.f_string_data.offset, sizeof(data_ptr));
+            std::memcpy(&size, info_str + g_nb.f_string_size.offset, sizeof(size));
+            const std::string text = (data_ptr && size > 0) ? std::string(data_ptr, size) : std::string();
+
+            std::string_view sv(text);
+            while (!sv.empty() && sv.back() == '\n') {
+                sv.remove_suffix(1);
+            }
+            std::vector<std::string> lines;
+            if (!sv.empty()) {
+                size_t pos = 0;
+                while (pos <= sv.size()) {
+                    const size_t nl = sv.find('\n', pos);
+                    if (nl == std::string_view::npos) {
+                        lines.emplace_back(sv.substr(pos));
+                        break;
+                    }
+                    lines.emplace_back(sv.substr(pos, nl - pos));
+                    pos = nl + 1;
+                }
+            }
+
+            for (std::string& line : lines) {
+                if (line == "Garden") {
+                    line = "ROTW";
+                }
+            }
+
+            if (automap.show_game_id && g_nb.fn_session_game_id) {
+                const char* game_id = g_nb.fn_session_game_id();
+                if (game_id && game_id[0]) {
+                    std::string id_line(lookup_text_or("d2rloader:D2RLoaderAutomapGameId", "ID"));
+                    id_line.append(": ");
+                    id_line.append(game_id);
+                    const std::string game_prefix(lookup_text_or("d2r:automapgame", "Game: "));
+                    auto insert_at = lines.end();
+                    for (auto cur = lines.begin(); cur != lines.end(); ++cur) {
+                        if (cur->starts_with(game_prefix)) {
+                            insert_at = cur + 1;
+                            break;
+                        }
+                    }
+                    lines.insert(insert_at, std::move(id_line));
+                }
+            }
+
+            if (automap.show_current_mod) {
+                const char* mod_name = g_nb.fn_mod_name ? g_nb.fn_mod_name() : nullptr;
+                if (!mod_name || !mod_name[0]) {
+                    mod_name = lookup_text_or("d2rloader:D2RLoaderAutomapVanilla", "OpenLoader");
+                }
+                lines.emplace_back(mod_name);
+            }
+
+            std::string composed;
+            for (size_t i = 0; i < lines.size(); ++i) {
+                if (i > 0) composed.push_back('\n');
+                composed.append(lines[i]);
+            }
+            if (composed != text) {
+                g_nb.fn_string_assign(info_str, composed.data(), composed.size());
+                const char* updated = nullptr;
+                std::memcpy(&updated, info_str + g_nb.f_string_data.offset, sizeof(updated));
+                return updated ? updated : kEmptyText;
+            }
+        }
+        return result;
     } catch (...) {}
     return kEmptyText;
 }
 
-/* The forward target is unconfirmed, so unbound is not fatal: an empty line, buf untouched, one log. */
+// Optional forward: when unbound, leave buf untouched, log once, and return an empty string.
 static const char* NONAME_215(char* buf, const void* address) {
     try {
         if (!g_nb.fn_net_address_to_text) {
@@ -1796,9 +3655,10 @@ static int32_t NONAME_191(void* game, void* client, const uint8_t* packet, int32
         const bool check_channel = g_nb.c_plugin_channel_packet_id.bound ||
                                    g_nb.core_plugin_channel_server_packet != nullptr;
         if (check_channel && packet && size != 0 && packet[0] == plugin_channel_packet_id()) {
-            if (g_nb.core_plugin_channel_server_packet) {
+            if (g_nb.core_plugin_channel_server_packet && client && g_nb.f_client_id.bound) {
                 if (size > 0)
-                    return g_nb.core_plugin_channel_server_packet(game, client, packet, static_cast<uint32_t>(size));
+                    (void)g_nb.core_plugin_channel_server_packet(read_at<uint32_t>(client, g_nb.f_client_id), packet,
+                                                                 static_cast<uint32_t>(size));
                 return 0;
             }
             if (!g_plugin_channel_logged.exchange(true))
@@ -1814,22 +3674,37 @@ static int32_t NONAME_191(void* game, void* client, const uint8_t* packet, int32
     return 0;
 }
 
-static void NONAME_193(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
+static int32_t server_receive_stock(intptr_t decoder, intptr_t span, intptr_t c, intptr_t d) {
+    return g_nb.slot_dispatch_outbound && g_nb.slot_dispatch_outbound(decoder, span, c, d) == 1 ? 1 : 0;
+}
+
+static int32_t server_receive_stock(intptr_t decoder, const PluginPacketSpan& span, intptr_t c, intptr_t d) {
+    return server_receive_stock(decoder, reinterpret_cast<intptr_t>(&span), c, d);
+}
+
+// The caller drops the client when this returns 1, so only a stock decoder error may produce it.
+static int32_t NONAME_193(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
     try {
-        if (!g_nb.core_plugin_channel_server_packet || a == 0 || b == 0) {
-            if (g_nb.slot_dispatch_outbound)
-                g_nb.slot_dispatch_outbound(a, b, c, d);
-            return;
-        }
+        if (!g_nb.core_plugin_channel_server_packet || a == 0 || b == 0)
+            return server_receive_stock(a, b, c, d);
         PluginPacketSpan span{};
         std::memcpy(&span, reinterpret_cast<const void*>(b), sizeof(span));
-        if (!span.begin || !span.end || span.end < span.begin) {
-            if (g_nb.slot_dispatch_outbound)
-                g_nb.slot_dispatch_outbound(a, b, c, d);
-            return;
+        if (!span.begin || !span.end || span.end < span.begin)
+            return server_receive_stock(a, b, c, d);
+        if (const char* missing = missing_field({
+                {&g_nb.f_net_conn_node_client_id, "game.field.net_conn_node.client_id"},
+                {&g_nb.f_net_conn_node_decoder, "game.field.net_conn_node.decoder"},
+            })) {
+            log_unbound_once(g_server_receive_unbound_logged, "ServerReceive", missing);
+            return server_receive_stock(a, b, c, d);
         }
+        uint32_t client_id = 0;
+        std::memcpy(&client_id,
+                    reinterpret_cast<const uint8_t*>(a) - g_nb.f_net_conn_node_decoder.offset +
+                        g_nb.f_net_conn_node_client_id.offset,
+                    sizeof(client_id));
         const uint8_t* cur = span.begin;
-        while (cur < span.end) {
+        do {
             const uint8_t* scan = cur;
             size_t frame_len = 0;
             bool found = false;
@@ -1840,26 +3715,18 @@ static void NONAME_193(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
                 }
                 ++scan;
             }
-            if (!found) {
-                if (g_nb.slot_dispatch_outbound) {
-                    PluginPacketSpan tail{cur, span.end};
-                    g_nb.slot_dispatch_outbound(a, reinterpret_cast<intptr_t>(&tail), c, d);
-                }
-                return;
-            }
-            if (cur < scan && g_nb.slot_dispatch_outbound) {
-                PluginPacketSpan prefix{cur, scan};
-                g_nb.slot_dispatch_outbound(a, reinterpret_cast<intptr_t>(&prefix), c, d);
-            }
-            const int handled = g_nb.core_plugin_channel_server_packet(
-                nullptr, reinterpret_cast<void*>(a), scan, static_cast<uint32_t>(frame_len));
-            if (handled == 0 && g_nb.slot_dispatch_outbound) {
-                PluginPacketSpan slice{scan, scan + frame_len};
-                g_nb.slot_dispatch_outbound(a, reinterpret_cast<intptr_t>(&slice), c, d);
-            }
+            if (!found)
+                return server_receive_stock(a, PluginPacketSpan{cur, span.end}, c, d);
+            if (cur < scan && server_receive_stock(a, PluginPacketSpan{cur, scan}, c, d) == 1)
+                return 1;
+            const int32_t handled =
+                g_nb.core_plugin_channel_server_packet(client_id, scan, static_cast<uint32_t>(frame_len));
+            if (handled == 0 && server_receive_stock(a, PluginPacketSpan{scan, scan + frame_len}, c, d) == 1)
+                return 1;
             cur = scan + frame_len;
-        }
+        } while (cur < span.end);
     } catch (...) {}
+    return 0;
 }
 
 // The game tests the result against 1.
@@ -2009,14 +3876,14 @@ static void NONAME_1370(void* game, void* death_event) {
 
 /* ── §13: Register-adapter stubs ─────────────────────────────────────── */
 
-static void NONAME_1073(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
+extern "C" void ol_cr_noname_1073_body(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
     try {
         if (g_nb.core_encounter_cheat_helper)
             g_nb.core_encounter_cheat_helper(a, b, c, d);
     } catch (...) {}
 }
 
-static uint32_t NONAME_1342(void) {
+extern "C" uint32_t ol_cr_noname_1342_limit(void) {
     try {
         if (g_nb.flag_extended_limits && *g_nb.flag_extended_limits)
             return 0xffff;
@@ -2343,6 +4210,15 @@ extern "C" void ol_cr_noname_apply_rotw_legacy_graphics_keybind(void) {
     } catch (...) {}
 }
 
+extern "C" void ol_cr_noname_set_overlay_tick(void (*tick)(void)) {
+    g_overlay_tick = tick;
+}
+
+extern "C" void ol_cr_noname_reset_for_tests(void) {
+    reset_controller_route_state();
+    g_overlay_tick = nullptr;
+}
+
 extern "C" bool ol_cr_noname_thread_is_draining(const void* container) {
     for (const DrainFrame* f = t_drain_head; f; f = f->previous)
         if (f->container == container) return true;
@@ -2357,13 +4233,20 @@ extern "C" uint16_t ol_compat_get_tcpip_host_port(void) {
     return g_tcpip_host_port_override.load(std::memory_order_acquire);
 }
 
-/* Shared by 1047, 1051 and 1052. Their Windows entries move the caller's inventory owner (rsi, rbp or rdi) into `owner`. */
-extern "C" uint32_t ol_cr_noname_inventory_grid_body(intptr_t p1, uint32_t page, bool flag, void* owner) {
+extern "C" uint32_t ol_compat_tcpip_join_attempts(void) {
+    return g_tcpip_join_attempts.load(std::memory_order_relaxed);
+}
+
+// Shared by 1047, 1051 and 1052: Windows stubs forward InventoryGridWidget* (rsi/rbp/rdi) as widget while p1 is Unit*.
+extern "C" uint32_t ol_cr_noname_inventory_grid_body(intptr_t p1, uint32_t page, bool flag, void* widget) {
     try {
+        constexpr uint32_t kGridClassBound = 1u;
         if (g_nb.c_inventory_page_stash.bound && g_nb.c_inventory_grid_sentinel.bound &&
             static_cast<intptr_t>(page & 0xffu) == g_nb.c_inventory_page_stash.value &&
+            g_nb.svc_panel_classify_grid_widget &&
+            g_nb.svc_panel_classify_grid_widget(widget, nullptr) == kGridClassBound &&
             g_nb.core_check_inventory_page &&
-            g_nb.core_check_inventory_page(reinterpret_cast<intptr_t>(owner))) {
+            g_nb.core_check_inventory_page(p1)) {
             return static_cast<uint32_t>(g_nb.c_inventory_grid_sentinel.value);
         }
         if (g_nb.slot_inventory_grid)
@@ -2436,7 +4319,9 @@ extern "C" const void* ol_cr_noname_1106_row(uint32_t data_ctx, uint32_t id, voi
 
 #if defined(_MSC_VER)
 extern "C" void ol_cr_noname_1072_entry(void);
+extern "C" void ol_cr_noname_1073_entry(void);
 extern "C" const void* ol_cr_noname_1106_entry(void);
+extern "C" uint32_t ol_cr_noname_1342_entry(void);
 extern "C" uint32_t ol_cr_noname_1344_entry(void);
 extern "C" uint32_t ol_cr_noname_1047_entry(void);
 extern "C" uint32_t ol_cr_noname_1051_entry(void);
@@ -2512,6 +4397,8 @@ extern "C" const ol_cr_required_binding_t ol_cr_noname_required[] = {
     {"game.fn.mp_panel_refresh_password", OL_CR_BIND_FN},
     {"game.fn.mp_panel_on_message", OL_CR_BIND_FN},
     {"game.fn.mp_panel_build_text", OL_CR_BIND_FN},
+    {"game.field.net_conn_node.client_id", OL_CR_BIND_FIELD},
+    {"game.field.net_conn_node.decoder", OL_CR_BIND_FIELD},
     /* The game's original of every wrapper export: with one unbound, the host does not attach. */
     {"game.slot.archive_lookup", OL_CR_BIND_FN},
     {"game.slot.archive_open", OL_CR_BIND_FN},
@@ -2577,8 +4464,11 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     g_item_record_unbound_logged.store(false);
     g_dispatch_unbound_logged.store(false);
     g_plugin_channel_logged.store(false);
+    g_server_receive_unbound_logged.store(false);
     g_game_name_unbound_logged.store(false);
     g_tcpip_host_port_override.store(0, std::memory_order_release);
+    g_audio_only_preserved_text_locale.store(-1, std::memory_order_release);
+    reset_controller_route_state();
 
     /* game.fn */
     g_nb.fn_fatal_error = get_slot<decltype(g_nb.fn_fatal_error)>(bindings, "game.fn.fatal_error");
@@ -2703,11 +4593,16 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     g_nb.fn_keybind_action_name = get_slot<decltype(g_nb.fn_keybind_action_name)>(bindings, "game.fn.keybind_action_name");
     g_nb.fn_keybind_key_text = get_slot<decltype(g_nb.fn_keybind_key_text)>(bindings, "game.fn.keybind_key_text");
     g_nb.fn_keybind_is_bound = get_slot<decltype(g_nb.fn_keybind_is_bound)>(bindings, "game.fn.keybind_is_bound");
+    g_nb.fn_keybind_list_add_item = get_slot<decltype(g_nb.fn_keybind_list_add_item)>(bindings, "game.fn.keybind_list_add_item");
+    g_nb.fn_widget_set_y = get_slot<decltype(g_nb.fn_widget_set_y)>(bindings, "game.fn.widget_set_y");
+    g_nb.fn_keybind_row_init = get_slot<decltype(g_nb.fn_keybind_row_init)>(bindings, "game.fn.keybind_row_init");
+    g_nb.fn_widget_find_child = get_slot<decltype(g_nb.fn_widget_find_child)>(bindings, "game.fn.widget_find_child");
     g_nb.fn_net_client_session_start = get_slot<decltype(g_nb.fn_net_client_session_start)>(bindings, "game.fn.net_client_session_start");
     g_nb.fn_mp_panel_refresh_password = get_slot<decltype(g_nb.fn_mp_panel_refresh_password)>(bindings, "game.fn.mp_panel_refresh_password");
     g_nb.fn_mp_panel_on_message = get_slot<decltype(g_nb.fn_mp_panel_on_message)>(bindings, "game.fn.mp_panel_on_message");
     g_nb.fn_mp_panel_build_text = get_slot<decltype(g_nb.fn_mp_panel_build_text)>(bindings, "game.fn.mp_panel_build_text");
     g_nb.fn_net_address_to_text = get_slot<decltype(g_nb.fn_net_address_to_text)>(bindings, "game.fn.net_address_to_text");
+    g_nb.fn_string_assign = get_slot<decltype(g_nb.fn_string_assign)>(bindings, "game.fn.string_assign");
     g_nb.fn_log_message = get_slot<decltype(g_nb.fn_log_message)>(bindings, "game.fn.log_message");
 
     /* game.slot — UI panel/layout */
@@ -2720,6 +4615,9 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
 
     /* game.slot — plugin dispatchers */
     g_nb.slot_dispatch_outbound = get_slot<decltype(g_nb.slot_dispatch_outbound)>(bindings, "game.slot.dispatch_outbound");
+    g_nb.f_client_id = get_field_binding(bindings, "game.field.client.id");
+    g_nb.f_net_conn_node_client_id = get_field_binding(bindings, "game.field.net_conn_node.client_id");
+    g_nb.f_net_conn_node_decoder = get_field_binding(bindings, "game.field.net_conn_node.decoder");
     g_nb.slot_dispatch_inbound = get_slot<decltype(g_nb.slot_dispatch_inbound)>(bindings, "game.slot.dispatch_inbound");
 
     /* game.slot — UI state */
@@ -2756,8 +4654,20 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     g_nb.f_mp_panel_show_game_difficulty = get_field_binding(bindings, "game.field.mp_panel.show_game_difficulty");
     g_nb.f_mp_panel_show_game_ip_address = get_field_binding(bindings, "game.field.mp_panel.show_game_ip_address");
     g_nb.f_mp_panel_show_game_type_expansion = get_field_binding(bindings, "game.field.mp_panel.show_game_type_expansion");
+    g_nb.f_mp_panel_info_text = get_field_binding(bindings, "game.field.mp_panel.info_text");
+    g_nb.f_string_data = get_field_binding(bindings, "game.field.string.data");
+    g_nb.f_string_size = get_field_binding(bindings, "game.field.string.size");
+    g_nb.f_widget_rect = get_field_binding(bindings, "game.field.widget.rect");
+    g_nb.f_widget_children = get_field_binding(bindings, "game.field.widget.children");
+    g_nb.f_widget_children_count = get_field_binding(bindings, "game.field.widget.children_count");
+    g_nb.f_keybind_panel_bindings_list = get_field_binding(bindings, "game.field.keybind_panel.bindings_list");
+    g_nb.f_keybind_panel_rebind_action = get_field_binding(bindings, "game.field.keybind_panel.rebind_action");
+    g_nb.f_ui_message_target = get_field_binding(bindings, "game.field.ui_message.target");
+    g_nb.f_ui_message_command = get_field_binding(bindings, "game.field.ui_message.command");
     g_nb.c_inventory_page_stash = get_const_binding(bindings, "game.const.inventory_page_stash");
     g_nb.c_inventory_grid_sentinel = get_const_binding(bindings, "game.const.inventory_grid_sentinel");
+    g_nb.c_keybind_action_none = get_const_binding(bindings, "game.const.keybind_action_none");
+    g_nb.c_ui_message_name_size = get_const_binding(bindings, "game.const.ui_message_name_size");
 
     /* Looked up after the session field so a missed binding is reported in the same order as before. */
     g_nb.level_table_bound = ol_cr_bindings_is_bound(bindings, "game.field.level_table", OL_CR_BIND_FIELD);
@@ -2776,6 +4686,15 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     g_nb.core_plugin_channel_server_packet = get_slot<decltype(g_nb.core_plugin_channel_server_packet)>(bindings, "core.fn.plugin_channel_server_packet");
     g_nb.core_plugin_channel_client_packet = get_slot<decltype(g_nb.core_plugin_channel_client_packet)>(bindings, "core.fn.plugin_channel_client_packet");
     g_nb.core_read_plugin_resource = get_slot<decltype(g_nb.core_read_plugin_resource)>(bindings, "core.fn.read_plugin_resource");
+    g_nb.svc_panel_visit_child_layouts = get_slot<decltype(g_nb.svc_panel_visit_child_layouts)>(bindings, "svc.panel.visit_child_layouts");
+    g_nb.svc_panel_classify_grid_widget = get_slot<decltype(g_nb.svc_panel_classify_grid_widget)>(bindings, "svc.panel.classify_grid_widget");
+    g_nb.core_keybind_enum_actions = get_slot<decltype(g_nb.core_keybind_enum_actions)>(bindings, "core.keybind.enum_actions");
+    g_nb.core_keybind_assign = get_slot<decltype(g_nb.core_keybind_assign)>(bindings, "core.keybind.assign");
+    g_nb.core_keybind_clear = get_slot<decltype(g_nb.core_keybind_clear)>(bindings, "core.keybind.clear");
+    g_nb.core_keybind_action_name = get_slot<decltype(g_nb.core_keybind_action_name)>(bindings, "core.keybind.action_name");
+    g_nb.core_keybind_key_text = get_slot<decltype(g_nb.core_keybind_key_text)>(bindings, "core.keybind.key_text");
+    g_nb.core_keybind_is_bound = get_slot<decltype(g_nb.core_keybind_is_bound)>(bindings, "core.keybind.is_bound");
+    g_nb.core_keybind_panel_event = get_slot<decltype(g_nb.core_keybind_panel_event)>(bindings, "core.keybind.panel_event");
 
     /* core.flag (stored as vars pointing to bool) */
     g_nb.flag_startup_suppress = static_cast<bool*>(get_var(bindings, "core.flag.startup_suppress"));
@@ -2796,6 +4715,10 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     g_nb.settings_rotw_legacy_graphics_keybind = get_slot<decltype(g_nb.settings_rotw_legacy_graphics_keybind)>(bindings, "core.settings.player_always_enable_rotw_legacy_graphics_keybind");
     g_nb.settings_always_generate_new_maps = get_slot<decltype(g_nb.settings_always_generate_new_maps)>(bindings, "core.settings.always_generate_new_maps");
     g_nb.settings_automap = get_slot<decltype(g_nb.settings_automap)>(bindings, "core.settings.automap");
+    g_nb.settings_text_locale = get_slot<decltype(g_nb.settings_text_locale)>(bindings, "core.settings.text_locale");
+    g_nb.settings_audio_locale = get_slot<decltype(g_nb.settings_audio_locale)>(bindings, "core.settings.audio_locale");
+    g_nb.fn_mod_name = get_slot<decltype(g_nb.fn_mod_name)>(bindings, "core.mod.name");
+    g_nb.fn_session_game_id = get_slot<decltype(g_nb.fn_session_game_id)>(bindings, "core.session.game_id");
 
     /* core.tls */
     g_nb.tls_capture_mode = static_cast<bool*>(get_var(bindings, "core.tls.capture_mode"));
@@ -2878,6 +4801,124 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     g_nb.f_request_app_id_backed = get_field(bindings, "game.field.archive_request.app_id_backed");
     g_nb.f_request_static_config = get_field(bindings, "game.field.archive_request.static_config");
 
+    g_nb.svc_panel_visit_controller_routes =
+        get_slot<decltype(g_nb.svc_panel_visit_controller_routes)>(bindings, "svc.panel.visit_controller_routes");
+    g_nb.svc_panel_set_controller_route_active =
+        get_slot<decltype(g_nb.svc_panel_set_controller_route_active)>(bindings, "svc.panel.set_controller_route_active");
+    g_nb.var_root_ui = static_cast<void**>(get_var(bindings, "game.var.root_ui"));
+    g_nb.fn_ui_find_panel = get_slot<decltype(g_nb.fn_ui_find_panel)>(bindings, "game.fn.ui_find_panel");
+    g_nb.fn_string_lookup_by_key =
+        get_slot<decltype(g_nb.fn_string_lookup_by_key)>(bindings, "game.fn.string_lookup_by_key");
+    g_nb.fn_default_allocator =
+        get_slot<decltype(g_nb.fn_default_allocator)>(bindings, "game.fn.default_allocator");
+    g_nb.fn_controller_overlay_refresh =
+        get_slot<decltype(g_nb.fn_controller_overlay_refresh)>(bindings, "game.fn.controller_overlay_refresh");
+    g_nb.fn_panel_focus = get_slot<decltype(g_nb.fn_panel_focus)>(bindings, "game.fn.panel_focus");
+    g_nb.fn_tab_bar_select_tab =
+        get_slot<decltype(g_nb.fn_tab_bar_select_tab)>(bindings, "game.fn.tab_bar_select_tab");
+    g_nb.fn_controller_overlay_clear_tabs =
+        get_slot<decltype(g_nb.fn_controller_overlay_clear_tabs)>(bindings, "game.fn.controller_overlay_clear_tabs");
+    g_nb.fn_controller_overlay_add_tab =
+        get_slot<decltype(g_nb.fn_controller_overlay_add_tab)>(bindings, "game.fn.controller_overlay_add_tab");
+    g_nb.fn_controller_overlay_add_custom_tab =
+        get_slot<decltype(g_nb.fn_controller_overlay_add_custom_tab)>(bindings, "game.fn.controller_overlay_add_custom_tab");
+    g_nb.fn_controller_overlay_set_tab_enabled =
+        get_slot<decltype(g_nb.fn_controller_overlay_set_tab_enabled)>(bindings, "game.fn.controller_overlay_set_tab_enabled");
+    g_nb.fn_controller_overlay_show_active_tab_bar =
+        get_slot<decltype(g_nb.fn_controller_overlay_show_active_tab_bar)>(bindings, "game.fn.controller_overlay_show_active_tab_bar");
+    g_nb.fn_uiswitcher_set_active_index =
+        get_slot<decltype(g_nb.fn_uiswitcher_set_active_index)>(bindings, "game.fn.uiswitcher_set_active_index");
+    g_nb.fn_widget_unfocus = get_slot<decltype(g_nb.fn_widget_unfocus)>(bindings, "game.fn.widget_unfocus");
+    g_nb.fn_widget_is_hovered = get_slot<decltype(g_nb.fn_widget_is_hovered)>(bindings, "game.fn.widget_is_hovered");
+    g_nb.fn_tab_bar_set_highlight =
+        get_slot<decltype(g_nb.fn_tab_bar_set_highlight)>(bindings, "game.fn.tab_bar_set_highlight");
+    g_nb.fn_panel_manager_open_panel =
+        get_slot<decltype(g_nb.fn_panel_manager_open_panel)>(bindings, "game.fn.panel_manager_open_panel");
+    g_nb.fn_panel_manager_close_panel =
+        get_slot<decltype(g_nb.fn_panel_manager_close_panel)>(bindings, "game.fn.panel_manager_close_panel");
+    g_nb.fn_ui_consume_message =
+        get_slot<decltype(g_nb.fn_ui_consume_message)>(bindings, "game.fn.ui_consume_message");
+    g_nb.fn_ui_modal_blocked = get_slot<decltype(g_nb.fn_ui_modal_blocked)>(bindings, "game.fn.ui_modal_blocked");
+    g_nb.fn_focus_manager_get = get_slot<decltype(g_nb.fn_focus_manager_get)>(bindings, "game.fn.focus_manager_get");
+    g_nb.f_controller_overlay_refresh_arg = get_field_binding(bindings, "game.field.controller_overlay.refresh_arg");
+    g_nb.f_controller_overlay_dual_bg_frame = get_field_binding(bindings, "game.field.controller_overlay.dual_bg_frame");
+    g_nb.f_controller_overlay_switcher_tabs = get_field_binding(bindings, "game.field.controller_overlay.switcher_tabs");
+    g_nb.f_widget_visible = get_field_binding(bindings, "game.field.widget.visible");
+    g_nb.f_ui_message_text = get_field_binding(bindings, "game.field.ui_message.text");
+    g_nb.f_string_capacity = get_field_binding(bindings, "game.field.string.capacity");
+    g_nb.f_string_inline_buffer = get_field_binding(bindings, "game.field.string.inline_buffer");
+    g_nb.f_uiswitcher_panels = get_field_binding(bindings, "game.field.uiswitcher.panels");
+    g_nb.f_uiswitcher_panel_count = get_field_binding(bindings, "game.field.uiswitcher.panel_count");
+    g_nb.f_uiswitcher_active_index = get_field_binding(bindings, "game.field.uiswitcher.active_index");
+    g_nb.f_tab_bar_hovered_tab_index = get_field_binding(bindings, "game.field.tab_bar.hovered_tab_index");
+    g_nb.f_tab_bar_tab_count = get_field_binding(bindings, "game.field.tab_bar.tab_count");
+    g_nb.f_tab_bar_tab_enabled = get_field_binding(bindings, "game.field.tab_bar.tab_enabled");
+    g_nb.f_focus_manager_text_input_active = get_field_binding(bindings, "game.field.focus_manager.text_input_active");
+    g_nb.f_input_event_action = get_field_binding(bindings, "game.field.input_event.action");
+    g_nb.f_input_event_is_repeat = get_field_binding(bindings, "game.field.input_event.is_repeat");
+    g_nb.c_string_inline_capacity = get_const_binding(bindings, "game.const.string_inline_capacity");
+    g_nb.c_allocator_free_slot = get_const_binding(bindings, "game.const.allocator_free_slot");
+    g_nb.c_ui_panel_inventory = get_const_binding(bindings, "game.const.ui_panel_inventory");
+    g_nb.c_ctrl_action_accept = get_const_binding(bindings, "game.const.ctrl_action_accept");
+    g_nb.c_ctrl_action_cancel = get_const_binding(bindings, "game.const.ctrl_action_cancel");
+    g_nb.c_ctrl_action_prev_tab = get_const_binding(bindings, "game.const.ctrl_action_prev_tab");
+    g_nb.c_ctrl_action_next_tab = get_const_binding(bindings, "game.const.ctrl_action_next_tab");
+    g_nb.c_ctrl_action_toggle_menu = get_const_binding(bindings, "game.const.ctrl_action_toggle_menu");
+
+    g_nb.controller_routes_bound =
+        g_nb.svc_panel_visit_controller_routes &&
+        g_nb.svc_panel_set_controller_route_active &&
+        g_nb.var_root_ui &&
+        g_nb.fn_ui_find_panel &&
+        g_nb.fn_string_assign &&
+        g_nb.fn_default_allocator &&
+        g_nb.fn_controller_overlay_refresh &&
+        g_nb.fn_panel_focus &&
+        g_nb.fn_tab_bar_select_tab &&
+        g_nb.fn_controller_overlay_clear_tabs &&
+        g_nb.fn_controller_overlay_add_tab &&
+        g_nb.fn_controller_overlay_add_custom_tab &&
+        g_nb.fn_controller_overlay_set_tab_enabled &&
+        g_nb.fn_controller_overlay_show_active_tab_bar &&
+        g_nb.fn_uiswitcher_set_active_index &&
+        g_nb.fn_widget_unfocus &&
+        g_nb.fn_widget_is_hovered &&
+        g_nb.fn_tab_bar_set_highlight &&
+        g_nb.fn_panel_manager_open_panel &&
+        g_nb.fn_panel_manager_close_panel &&
+        g_nb.fn_ui_consume_message &&
+        g_nb.fn_ui_modal_blocked &&
+        g_nb.fn_focus_manager_get &&
+        g_nb.f_controller_overlay_refresh_arg.bound &&
+        g_nb.f_controller_overlay_dual_bg_frame.bound &&
+        g_nb.f_controller_overlay_switcher_tabs.bound &&
+        g_nb.f_widget_visible.bound &&
+        g_nb.f_ui_message_target.bound &&
+        g_nb.f_ui_message_command.bound &&
+        g_nb.f_ui_message_text.bound &&
+        g_nb.f_string_data.bound && g_nb.f_string_data.offset >= 0 &&
+        g_nb.f_string_size.bound && g_nb.f_string_size.offset >= 0 &&
+        g_nb.f_string_capacity.bound && g_nb.f_string_capacity.offset >= 0 &&
+        g_nb.f_string_inline_buffer.bound && g_nb.f_string_inline_buffer.offset >= 0 &&
+        g_nb.f_uiswitcher_panels.bound &&
+        g_nb.f_uiswitcher_panel_count.bound &&
+        g_nb.f_uiswitcher_active_index.bound &&
+        g_nb.f_tab_bar_hovered_tab_index.bound &&
+        g_nb.f_tab_bar_tab_count.bound &&
+        g_nb.f_tab_bar_tab_enabled.bound &&
+        g_nb.f_focus_manager_text_input_active.bound &&
+        g_nb.f_input_event_action.bound &&
+        g_nb.f_input_event_is_repeat.bound &&
+        g_nb.c_string_inline_capacity.bound &&
+        g_nb.c_string_inline_capacity.value > 0 && g_nb.c_string_inline_capacity.value <= 4096 &&
+        g_nb.c_allocator_free_slot.bound && g_nb.c_allocator_free_slot.value >= 0 &&
+        g_nb.c_ui_panel_inventory.bound &&
+        g_nb.c_ctrl_action_accept.bound &&
+        g_nb.c_ctrl_action_cancel.bound &&
+        g_nb.c_ctrl_action_prev_tab.bound &&
+        g_nb.c_ctrl_action_next_tab.bound &&
+        g_nb.c_ctrl_action_toggle_menu.bound;
+
     /* ── Register all 141 exports ──────────────────────────────────────── */
 
 #define REG(ord, name, fn) \
@@ -2910,6 +4951,8 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     /* §3 Configuration exports (8 ordinals) */
     REG(101, "ReloadCheatSettings", NONAME_101);
     // The export table erases the type; pin the shapes the game calls these with.
+    static_assert(std::is_same_v<decltype(&NONAME_191), int32_t (*)(void*, void*, const uint8_t*, int32_t)>);
+    static_assert(std::is_same_v<decltype(&NONAME_193), int32_t (*)(intptr_t, intptr_t, intptr_t, intptr_t)>);
     static_assert(std::is_same_v<decltype(&NONAME_194), int32_t (*)(intptr_t, intptr_t, intptr_t, intptr_t)>);
     static_assert(std::is_same_v<decltype(&NONAME_219), uint32_t (*)(void* const*, const void*, uint32_t, uint32_t*)>);
     static_assert(std::is_same_v<decltype(&NONAME_167), intptr_t (*)(intptr_t, intptr_t, intptr_t, intptr_t, void*)>);
@@ -3010,7 +5053,7 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
 
     /* §11 Game-logic exports (135–143 are registered by the stash group) */
     ol_cr_session_register(exports, bindings);
-    ol_cr_session_set_stash_tab_reset(&ol::cr::stash::reset_tab_tracking);
+    ol_cr_session_set_stash_tab_reset(&reset_per_game_state);
     REG(184, "MemoryBudget", NONAME_184);
     REG(185, "InitBudgetRecord", NONAME_185);
     REG(218, "DebugOverlayLayoutStep", NONAME_218);
@@ -3052,16 +5095,18 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
 #endif
 #if defined(_MSC_VER)
     REG(1072, "UnitStateStub1072", ol_cr_noname_1072_entry);
+    REG(1073, "EncounterCheatHelper1073", ol_cr_noname_1073_entry);
 #else
     REG(1072, "UnitStateStub1072", ol_cr_noname_1072_body);
+    REG(1073, "EncounterCheatHelper1073", ol_cr_noname_1073_body);
 #endif
-    REG(1073, "EncounterCheatHelper1073", NONAME_1073);
-    REG(1342, "GetExtendedLimit", NONAME_1342);
 #if defined(_MSC_VER)
     REG(1106, "ItemQualityRecord", ol_cr_noname_1106_entry);
+    REG(1342, "GetExtendedLimit", ol_cr_noname_1342_entry);
     REG(1344, "TxtExpansionRowTest", ol_cr_noname_1344_entry);
 #else
     REG(1106, "ItemQualityRecord", ol_cr_noname_1106_row);
+    REG(1342, "GetExtendedLimit", ol_cr_noname_1342_limit);
     REG(1344, "TxtExpansionRowTest", ol_cr_noname_1344_row_check);
 #endif
 

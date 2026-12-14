@@ -1,13 +1,20 @@
 // UI family contract tests: the real host against a fake symbol resolver. One scenario per run.
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
+#include <winsock2.h>
 #include <windows.h>
 
 #include <compose.h>
 
+#include <openloader/backup/backup_manager.h>
 #include <openloader/core/core_event_hub.h>
 #include <openloader/core/host_session.h>
+#include <openloader/core/multiplayer_ui.h>
+#include <openloader/core/multiplayer_ui_layout.h>
+#include <openloader/core/native_ui_helpers.h>
 #include <openloader/core/settings_ui.h>
+#include <openloader/core/settings_ui_layout.h>
+#include <openloader/core/tcpip_launch.h>
 #include <openloader/frontend/input.h>
 #include <openloader/runtime/runtime_services.h>
 
@@ -16,6 +23,7 @@
 #include <D2RLPlugin/widgets.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
@@ -24,6 +32,7 @@
 #include <map>
 #include <mutex>
 #include <set>
+#include <vector>
 
 #include "panel_widget_game.h"
 #include "seam_fakes.h"
@@ -48,7 +57,33 @@ uint32_t FakeKeyState(uint32_t virtualKey) {
 // The fake game behind the UI symbols: widgets, a message object and the calls on them, laid out as the test binds them.
 namespace fake_game {
 
-constexpr size_t NameSize = 0x80;
+constexpr size_t   NameSize              = 0x80;
+constexpr uint32_t InputSourceController = 1;
+constexpr uint32_t CharRefKindList       = 1;
+
+struct CharRef {
+	uint32_t kind;
+	uint32_t index;
+};
+
+struct FrontendSelection {
+	uint8_t valid;
+	CharRef ref;
+};
+
+struct FrontendCharacter {
+	char     name[64];
+	uint8_t  classId;
+	uint8_t  level;
+	uint16_t progressFlags;
+	uint8_t  mode;
+};
+
+struct TabBarSelectCall {
+	void*   tabBar    = nullptr;
+	int32_t tabIndex  = -1;
+	bool    playSound = false;
+};
 
 struct Message {
 	char        target[NameSize];
@@ -79,6 +114,10 @@ struct Widget {
 	int32_t             width, height, cellWidth, cellHeight, pageIndex, pageKind, columns, rows;
 	const void*         page;
 	uint32_t            refreshState;
+	uint8_t             disabled;
+	uint8_t             textBoxPlaceholder;
+	uint32_t            inputSource;
+	uint8_t             navRightPanelBoundary;
 	int                 setVisibleCalls;
 	int                 setEnabledCalls;
 };
@@ -93,17 +132,35 @@ Type    g_baseType {nullptr}, g_inputType {&g_baseType}, g_plainType {&g_baseTyp
 Widget  g_root {}, g_panel {}, g_main {}, g_child {}, g_overlay {}, g_grid {};
 Widget  g_charSelect {}, g_charSelectBg {}, g_charSelectCover {}, g_charSelectTabs {};
 Widget  g_charList {}, g_createBtn {}, g_deleteBtn {}, g_convertBtn {};
-Widget  g_onlineSettings {}, g_optionsTabs {}, g_settingsBg {}, g_onlineOptions {};
+Widget  g_onlineSettings {}, g_optionsTabs {}, g_actionButtonsTable {}, g_settingsBg {}, g_onlineOptions {};
+Widget  g_olSettingsPanel {}, g_olTabsBar {};
+Widget  g_olGeneralTab {}, g_olGameplayTab {}, g_olExtensionsTab {}, g_olBackupTab {}, g_olAboutTab {};
+Widget  g_olGenOpenModsBtn {}, g_olGpGroundSockets {}, g_olExtOpenModPluginsBtn {}, g_olExtOpenGlobalPluginsBtn {};
+Widget  g_olBkAutoEnabled {}, g_olAbGitHubBtn {};
+Widget  g_olFooterBar {}, g_olAcceptBtn {}, g_olStatusBanner {};
+Widget  g_mainMenu {}, g_quickPlayBtn {}, g_mainMenuDivider {}, g_secondaryCtxBtn {};
+Widget  g_mpPanel {}, g_mpFrame {}, g_mpModeTabs {}, g_mpHostTab {}, g_mpJoinTab {};
+Widget  g_mpJoinIdle {}, g_mpJoinConn {}, g_mpHostActionBtn {}, g_mpJoinActionBtn {};
+Widget  g_mpStatusBanner {};
+FrontendCharacter g_selectedChar {};
 bool    g_charSelectPresent = false;
 bool    g_charSelectDirectTabs = false;
 bool    g_onlineSettingsPresent = false;
+bool    g_olSettingsPanelPresent = false;
+bool    g_mainMenuPresent = false;
+bool    g_mpPanelPresent = false;
+bool    g_selectedOfflineCharPresent = false;
 Widget* g_rootPointer = &g_root;
 Widget* g_panelChildren[2] {&g_child, &g_grid};
-Widget* g_onlineSettingsChildren[3] {&g_optionsTabs, &g_settingsBg, &g_onlineOptions};
+Widget* g_onlineSettingsChildren[4] {&g_optionsTabs, &g_actionButtonsTable, &g_settingsBg, &g_onlineOptions};
 int32_t g_pageRecord[4] {};
 uintptr_t g_vtable[4], g_gridVtable[1];
 Posted  g_posted;
 std::vector<Posted> g_postedHistory;
+std::map<const void*, std::string> g_textBoxTexts;
+std::vector<TabBarSelectCall> g_tabBarSelectCalls;
+std::vector<void*>            g_panelFocusCalls;
+std::vector<void*>            g_widgetFocusCalls;
 int     g_setVisible = 0, g_setEnabled = 0, g_released = 0, g_refreshes = 0;
 int     g_onlineSettingsFindChildCalls = 0;
 bool    g_gridBroken = false;
@@ -121,6 +178,40 @@ void SetEnabled(void* widget, bool value) {
 	w->active = value;
 	++w->setEnabledCalls;
 	++g_setEnabled;
+}
+void SetTextBoxText(void* textBox, const core::NativeUiStringView* view) {
+	if (textBox != nullptr && view != nullptr) {
+		g_textBoxTexts[textBox] = view->data != nullptr ? std::string(view->data, view->size) : std::string();
+	}
+}
+void EnableButton(void* button) {
+	if (button != nullptr) {
+		static_cast<Widget*>(button)->disabled = 0;
+	}
+}
+void DisableButton(void* button) {
+	if (button != nullptr) {
+		static_cast<Widget*>(button)->disabled = 1;
+	}
+}
+void OL_CALL TabBarSelectTab(void* tabBar, int32_t tabIndex, bool playSound) {
+	g_tabBarSelectCalls.push_back({tabBar, tabIndex, playSound});
+}
+void OL_CALL PanelFocus(void* panel) {
+	g_panelFocusCalls.push_back(panel);
+}
+bool OL_CALL FocusableWidgetFocus(void* widget) {
+	g_widgetFocusCalls.push_back(widget);
+	return true;
+}
+void GetSelectedOfflineCharacter(void* selectionOut) {
+	auto* sel  = static_cast<FrontendSelection*>(selectionOut);
+	*sel       = {};
+	sel->valid = g_selectedOfflineCharPresent ? 1 : 0;
+	sel->ref   = {CharRefKindList, 0};
+}
+void* CharacterAtRef(const void*) {
+	return g_selectedOfflineCharPresent ? &g_selectedChar : nullptr;
 }
 void* TypeOf(void* widget) { return widget == &g_child ? static_cast<void*>(&g_inputType) : static_cast<void*>(&g_plainType); }
 void* InputType() { return &g_inputType; }
@@ -140,6 +231,15 @@ void* FindPanel(void* root, const char* name) {
 	}
 	if (g_onlineSettingsPresent && std::strcmp(name, "OnlineGameSettingsPanel") == 0) {
 		return &g_onlineSettings;
+	}
+	if (g_olSettingsPanelPresent && std::strcmp(name, core::kSettingsPanelName) == 0) {
+		return &g_olSettingsPanel;
+	}
+	if (g_mainMenuPresent && std::strcmp(name, "MainMenuPanel") == 0) {
+		return &g_mainMenu;
+	}
+	if (g_mpPanelPresent && std::strcmp(name, core::kMultiplayerPanelName) == 0) {
+		return &g_mpPanel;
 	}
 	return std::strcmp(name, "ControllerOverlay") == 0 ? &g_overlay : nullptr;
 }
@@ -186,11 +286,134 @@ void* FindChild(void* widget, const char* name) {
 		if (std::strcmp(name, "OptionsTabs") == 0) {
 			return &g_optionsTabs;
 		}
+		if (std::strcmp(name, "ActionButtonsTable") == 0) {
+			return &g_actionButtonsTable;
+		}
 		if (std::strcmp(name, "SettingsBackground") == 0) {
 			return &g_settingsBg;
 		}
 		if (std::strcmp(name, "OnlineGameOptionsPanel") == 0) {
 			return &g_onlineOptions;
+		}
+		return nullptr;
+	}
+	if (widget == &g_olSettingsPanel) {
+		if (std::strcmp(name, "OlTabsBar") == 0) {
+			return &g_olTabsBar;
+		}
+		if (std::strcmp(name, "GeneralTabContent") == 0) {
+			return &g_olGeneralTab;
+		}
+		if (std::strcmp(name, "GameplayTabContent") == 0) {
+			return &g_olGameplayTab;
+		}
+		if (std::strcmp(name, "ExtensionsTabContent") == 0) {
+			return &g_olExtensionsTab;
+		}
+		if (std::strcmp(name, "BackupTabContent") == 0) {
+			return &g_olBackupTab;
+		}
+		if (std::strcmp(name, "AboutTabContent") == 0) {
+			return &g_olAboutTab;
+		}
+		if (std::strcmp(name, "OlFooterBar") == 0) {
+			return &g_olFooterBar;
+		}
+		if (std::strcmp(name, "OlStatusBanner") == 0) {
+			return &g_olStatusBanner;
+		}
+		return nullptr;
+	}
+	if (widget == &g_olGeneralTab) {
+		if (std::strcmp(name, "GenOpenModsBtn") == 0) {
+			return &g_olGenOpenModsBtn;
+		}
+		return nullptr;
+	}
+	if (widget == &g_olGameplayTab) {
+		if (std::strcmp(name, "GpGroundSockets") == 0) {
+			return &g_olGpGroundSockets;
+		}
+		return nullptr;
+	}
+	if (widget == &g_olExtensionsTab) {
+		if (std::strcmp(name, "ExtOpenModPluginsBtn") == 0) {
+			return &g_olExtOpenModPluginsBtn;
+		}
+		if (std::strcmp(name, "ExtOpenGlobalPluginsBtn") == 0) {
+			return &g_olExtOpenGlobalPluginsBtn;
+		}
+		return nullptr;
+	}
+	if (widget == &g_olBackupTab) {
+		if (std::strcmp(name, "BkAutoEnabled") == 0) {
+			return &g_olBkAutoEnabled;
+		}
+		return nullptr;
+	}
+	if (widget == &g_olAboutTab) {
+		if (std::strcmp(name, "AbGitHubBtn") == 0) {
+			return &g_olAbGitHubBtn;
+		}
+		return nullptr;
+	}
+	if (widget == &g_olFooterBar) {
+		if (std::strcmp(name, "OlAcceptButton") == 0) {
+			return &g_olAcceptBtn;
+		}
+		return nullptr;
+	}
+	if (widget == &g_mainMenu) {
+		if (std::strcmp(name, "QuickPlayButton") == 0) {
+			return &g_quickPlayBtn;
+		}
+		if (std::strcmp(name, "Divider") == 0) {
+			return &g_mainMenuDivider;
+		}
+		if (std::strcmp(name, "SecondaryContextButton") == 0) {
+			return &g_secondaryCtxBtn;
+		}
+		return nullptr;
+	}
+	if (widget == &g_mpPanel) {
+		if (std::strcmp(name, "Frame") == 0) {
+			return &g_mpFrame;
+		}
+		return nullptr;
+	}
+	if (widget == &g_mpFrame) {
+		if (std::strcmp(name, "MpModeTabs") == 0) {
+			return &g_mpModeTabs;
+		}
+		if (std::strcmp(name, "HostTabContent") == 0) {
+			return &g_mpHostTab;
+		}
+		if (std::strcmp(name, "JoinTabContent") == 0) {
+			return &g_mpJoinTab;
+		}
+		if (std::strcmp(name, "MpStatusBanner") == 0) {
+			return &g_mpStatusBanner;
+		}
+		return nullptr;
+	}
+	if (widget == &g_mpHostTab) {
+		if (std::strcmp(name, "MpHostActionBtn") == 0) {
+			return &g_mpHostActionBtn;
+		}
+		return nullptr;
+	}
+	if (widget == &g_mpJoinTab) {
+		if (std::strcmp(name, "JoinIdleContent") == 0) {
+			return &g_mpJoinIdle;
+		}
+		if (std::strcmp(name, "JoinConnectingContent") == 0) {
+			return &g_mpJoinConn;
+		}
+		return nullptr;
+	}
+	if (widget == &g_mpJoinIdle) {
+		if (std::strcmp(name, "MpJoinActionBtn") == 0) {
+			return &g_mpJoinActionBtn;
 		}
 		return nullptr;
 	}
@@ -262,11 +485,55 @@ void Reset() {
 	g_convertBtn = {};
 	g_onlineSettings = {};
 	g_optionsTabs = {};
+	g_actionButtonsTable = {};
 	g_settingsBg = {};
 	g_onlineOptions = {};
+	g_olSettingsPanel = {};
+	g_olTabsBar = {};
+	g_olGeneralTab = {};
+	g_olGameplayTab = {};
+	g_olExtensionsTab = {};
+	g_olBackupTab = {};
+	g_olAboutTab = {};
+	g_olGenOpenModsBtn = {};
+	g_olGpGroundSockets = {};
+	g_olExtOpenModPluginsBtn = {};
+	g_olExtOpenGlobalPluginsBtn = {};
+	g_olBkAutoEnabled = {};
+	g_olAbGitHubBtn = {};
+	g_olFooterBar = {};
+	g_olAcceptBtn = {};
+	g_olStatusBanner = {};
+	g_mainMenu = {};
+	g_quickPlayBtn = {};
+	g_mainMenuDivider = {};
+	g_secondaryCtxBtn = {};
+	g_mpPanel = {};
+	g_mpFrame = {};
+	g_mpModeTabs = {};
+	g_mpHostTab = {};
+	g_mpJoinTab = {};
+	g_mpJoinIdle = {};
+	g_mpJoinConn = {};
+	g_mpHostActionBtn = {};
+	g_mpJoinActionBtn = {};
+	g_mpStatusBanner = {};
+	g_selectedChar = {};
+	std::memcpy(g_selectedChar.name, "Hero", 5);
+	g_selectedChar.classId = 1;
+	g_selectedChar.level   = 42;
+	g_selectedChar.mode    = 1;
 	g_charSelectPresent = false;
 	g_charSelectDirectTabs = false;
 	g_onlineSettingsPresent = false;
+	g_olSettingsPanelPresent = false;
+	g_mainMenuPresent = false;
+	g_mpPanelPresent = false;
+	g_selectedOfflineCharPresent = false;
+	g_textBoxTexts.clear();
+	g_tabBarSelectCalls.clear();
+	g_panelFocusCalls.clear();
+	g_widgetFocusCalls.clear();
 	g_rootPointer = &g_root;
 	g_vtable[1] = reinterpret_cast<uintptr_t>(&SetEnabled);
 	g_vtable[2] = reinterpret_cast<uintptr_t>(&SetVisible);
@@ -300,7 +567,7 @@ void Reset() {
 	g_onlineSettings.vtable     = g_vtable;
 	g_onlineSettings.name       = "OnlineGameSettingsPanel";
 	g_onlineSettings.children   = g_onlineSettingsChildren;
-	g_onlineSettings.childCount = 3;
+	g_onlineSettings.childCount = 4;
 	g_onlineSettings.rect       = {0, 0, 1440, 1800};
 	g_optionsTabs.vtable        = g_vtable;
 	g_optionsTabs.name          = "OptionsTabs";
@@ -308,6 +575,11 @@ void Reset() {
 	g_optionsTabs.rect          = {-700, 140, 1400, 90};
 	g_optionsTabs.visible       = 1;
 	g_optionsTabs.active        = 1;
+	g_actionButtonsTable.vtable = g_vtable;
+	g_actionButtonsTable.name   = "ActionButtonsTable";
+	g_actionButtonsTable.parent = &g_onlineSettings;
+	g_actionButtonsTable.visible = 1;
+	g_actionButtonsTable.active  = 1;
 	g_settingsBg.vtable         = g_vtable;
 	g_settingsBg.name           = "SettingsBackground";
 	g_settingsBg.parent         = &g_onlineSettings;
@@ -320,6 +592,78 @@ void Reset() {
 	g_onlineOptions.rect        = {-680, 270, 1360, 1560};
 	g_onlineOptions.visible     = 1;
 	g_onlineOptions.active      = 1;
+	g_olSettingsPanel.vtable    = g_vtable;
+	g_olSettingsPanel.name      = core::kSettingsPanelName;
+	g_olTabsBar.vtable          = g_vtable;
+	g_olTabsBar.parent          = &g_olSettingsPanel;
+	g_olTabsBar.visible         = 1;
+	g_olTabsBar.active          = 1;
+	for (Widget* w : {&g_olGeneralTab, &g_olGameplayTab, &g_olExtensionsTab, &g_olBackupTab, &g_olAboutTab,
+	                  &g_olFooterBar, &g_olStatusBanner}) {
+		w->vtable = g_vtable;
+		w->parent = &g_olSettingsPanel;
+	}
+	for (auto [w, parent] : std::initializer_list<std::pair<Widget*, Widget*>> {
+		     {&g_olGenOpenModsBtn, &g_olGeneralTab},
+		     {&g_olGpGroundSockets, &g_olGameplayTab},
+		     {&g_olExtOpenModPluginsBtn, &g_olExtensionsTab},
+		     {&g_olExtOpenGlobalPluginsBtn, &g_olExtensionsTab},
+		     {&g_olBkAutoEnabled, &g_olBackupTab},
+		     {&g_olAbGitHubBtn, &g_olAboutTab}}) {
+		w->vtable  = g_vtable;
+		w->parent  = parent;
+		w->visible = 1;
+		w->active  = 1;
+	}
+	g_olAcceptBtn.vtable = g_vtable;
+	g_olAcceptBtn.parent = &g_olFooterBar;
+	g_mainMenu.vtable    = g_vtable;
+	g_mainMenu.name      = "MainMenuPanel";
+	g_mainMenu.visible   = 1;
+	g_mainMenu.active    = 1;
+	g_quickPlayBtn.vtable                = g_vtable;
+	g_quickPlayBtn.parent                = &g_mainMenu;
+	g_quickPlayBtn.visible               = 1;
+	g_quickPlayBtn.active                = 1;
+	g_quickPlayBtn.rect                  = {-305, 1865, 300, 80};
+	g_quickPlayBtn.navRightPanelBoundary = 1;
+	g_mainMenuDivider.vtable             = g_vtable;
+	g_mainMenuDivider.parent             = &g_mainMenu;
+	g_secondaryCtxBtn.vtable             = g_vtable;
+	g_secondaryCtxBtn.parent             = &g_mainMenu;
+	g_secondaryCtxBtn.disabled           = 1;
+	g_mpPanel.vtable                     = g_vtable;
+	g_mpPanel.name                       = core::kMultiplayerPanelName;
+	g_mpFrame.vtable                     = g_vtable;
+	g_mpFrame.parent                     = &g_mpPanel;
+	g_mpFrame.visible                    = 1;
+	g_mpFrame.active                     = 1;
+	g_mpModeTabs.vtable                  = g_vtable;
+	g_mpModeTabs.parent                  = &g_mpFrame;
+	g_mpModeTabs.visible                 = 1;
+	g_mpModeTabs.active                  = 1;
+	g_mpHostTab.vtable                   = g_vtable;
+	g_mpHostTab.parent                   = &g_mpFrame;
+	g_mpHostTab.visible                  = 1;
+	g_mpHostTab.active                   = 1;
+	g_mpJoinTab.vtable                   = g_vtable;
+	g_mpJoinTab.parent                   = &g_mpFrame;
+	g_mpStatusBanner.vtable              = g_vtable;
+	g_mpStatusBanner.parent              = &g_mpFrame;
+	g_mpJoinIdle.vtable                  = g_vtable;
+	g_mpJoinIdle.parent                  = &g_mpJoinTab;
+	g_mpJoinIdle.visible                 = 1;
+	g_mpJoinIdle.active                  = 1;
+	g_mpJoinConn.vtable                  = g_vtable;
+	g_mpJoinConn.parent                  = &g_mpJoinTab;
+	g_mpHostActionBtn.vtable             = g_vtable;
+	g_mpHostActionBtn.parent             = &g_mpHostTab;
+	g_mpHostActionBtn.visible            = 1;
+	g_mpHostActionBtn.active             = 1;
+	g_mpJoinActionBtn.vtable             = g_vtable;
+	g_mpJoinActionBtn.parent             = &g_mpJoinIdle;
+	g_mpJoinActionBtn.visible            = 1;
+	g_mpJoinActionBtn.active             = 1;
 	g_pageRecord[0]     = 7;
 	g_pageRecord[2]     = 3;
 	g_posted            = {};
@@ -336,6 +680,14 @@ void Bind(std::map<std::string, uint64_t>& symbols) {
 	symbols["game.var.root_ui"]                       = address(&g_rootPointer);
 	symbols["game.fn.ui_find_panel"]                  = address(&FindPanel);
 	symbols["game.fn.widget_find_child"]              = address(&FindChild);
+	symbols["game.fn.textbox_set_text"]               = address(&SetTextBoxText);
+	symbols["game.fn.button_widget_enable"]           = address(&EnableButton);
+	symbols["game.fn.button_widget_disable"]          = address(&DisableButton);
+	symbols["game.fn.panel_focus"]                    = address(&PanelFocus);
+	symbols["game.fn.focusable_widget_focus"]         = address(&FocusableWidgetFocus);
+	symbols["game.fn.tab_bar_select_tab"]             = address(&TabBarSelectTab);
+	symbols["game.fn.frontend_get_selected"]          = address(&GetSelectedOfflineCharacter);
+	symbols["game.fn.frontend_character_at"]          = address(&CharacterAtRef);
 	symbols["game.fn.input_text_box_type"]            = address(&InputType);
 	symbols["game.fn.ui_message_make_key"]            = address(&MakeKey);
 	symbols["game.fn.ui_message_make"]                = address(&Make);
@@ -369,6 +721,8 @@ void Bind(std::map<std::string, uint64_t>& symbols) {
 	symbols["game.field.widget.parent"]               = offsetof(Widget, parent);
 	symbols["game.field.widget.width"]                = offsetof(Widget, width);
 	symbols["game.field.widget.height"]               = offsetof(Widget, height);
+	symbols["game.field.button_widget.text_box"]      = offsetof(Widget, textBoxPlaceholder);
+	symbols["game.field.button_widget.disabled"]      = offsetof(Widget, disabled);
 	symbols["game.field.controller_overlay.refresh_arg"] = offsetof(Widget, refreshState);
 	symbols["game.field.grid_widget.cell_width"]      = offsetof(Widget, cellWidth);
 	symbols["game.field.grid_widget.cell_height"]     = offsetof(Widget, cellHeight);
@@ -380,6 +734,23 @@ void Bind(std::map<std::string, uint64_t>& symbols) {
 	symbols["game.field.grid_widget.mode"]            = offsetof(Widget, mode);
 	symbols["game.field.grid_page.kind"]              = 0;
 	symbols["game.field.grid_page.index"]             = 2 * sizeof(int32_t);
+	symbols["game.field.root_ui.input_source"]        = offsetof(Widget, inputSource);
+	symbols["game.const.input_source_controller"]     = InputSourceController;
+	symbols["game.field.focusable_widget.nav_right_panel_boundary"] = offsetof(Widget, navRightPanelBoundary);
+	symbols["game.field.frontend_selection.valid"]    = offsetof(FrontendSelection, valid);
+	symbols["game.field.frontend_selection.ref"]      = offsetof(FrontendSelection, ref);
+	symbols["game.field.char_ref.kind"]               = offsetof(CharRef, kind);
+	symbols["game.field.frontend_character.name"]     = offsetof(FrontendCharacter, name);
+	symbols["game.field.frontend_character.class"]    = offsetof(FrontendCharacter, classId);
+	symbols["game.field.frontend_character.level"]    = offsetof(FrontendCharacter, level);
+	symbols["game.field.frontend_character.progress_flags"] = offsetof(FrontendCharacter, progressFlags);
+	symbols["game.field.frontend_character.mode"]     = offsetof(FrontendCharacter, mode);
+	symbols["game.const.char_ref_size"]               = sizeof(CharRef);
+	symbols["game.const.char_ref_kind_list"]          = CharRefKindList;
+	symbols["game.const.progress_difficulty_mask"]    = 0xFFu;
+	symbols["game.const.progress_difficulty_choice_classic"] = 4u;
+	symbols["game.const.progress_difficulty_choice_other"]   = 5u;
+	symbols["game.const.frontend_mode_classic"]       = 0u;
 }
 
 }
@@ -419,15 +790,6 @@ void Reset() {
 	g_pendingClickLabel.clear();
 	g_pendingClickWindow.clear();
 	ClearFrame();
-}
-
-void QueueButtonClick(std::string label, std::string window = "##ol_settings_tabs") {
-	g_pendingClickLabel  = std::move(label);
-	g_pendingClickWindow = std::move(window);
-}
-
-bool WasWindowBegun(std::string_view name) {
-	return std::find(g_begunWindows.begin(), g_begunWindows.end(), name) != g_begunWindows.end();
 }
 
 bool MatchesPendingClick(const char* label) {
@@ -706,6 +1068,12 @@ struct Session {
 	}
 
 	[[nodiscard]] core::HostSession& Host() const { return *static_cast<core::HostSession*>(plugins); }
+
+	void UiFrame(uint64_t i) {
+		for (auto* sink : hub.sinks) {
+			sink->onUiFrame(i);
+		}
+	}
 
 	[[nodiscard]] const D2RL::PluginContext* PluginContext() const {
 		const auto loaded = openloader::test::FindLoaded(Host().CoreRef().LoadedPlugins(), "fx.input");
@@ -1100,117 +1468,344 @@ void CharSelectTabsFaultLatch() {
 	CHECK_EQ(fake_game::g_setEnabled, 0);
 }
 
-void SettingsUiGearOpensGameCreation() {
-	Session s("settings_ui_gear_opens_game_creation", SessionOptions {.bindUi = true, .bindImGui = true});
-	s.Attach();
-	fake_game::g_charSelectPresent     = true;
-	fake_game::g_onlineSettingsPresent = true;
+std::string ReadVirtualLayout(const Session& s, const char* path) {
+	size_t layoutSize = 0;
+	CHECK_EQ(s.Host().readPluginResource(path, nullptr, 0, &layoutSize),
+	         static_cast<int32_t>(OL_ERR_BUFFER_TOO_SMALL));
+	CHECK(layoutSize > 0);
+	std::string layoutJson(layoutSize, '\0');
+	size_t      bytesRead = 0;
+	CHECK_EQ(s.Host().readPluginResource(path, layoutJson.data(), layoutJson.size(), &bytesRead),
+	         static_cast<int32_t>(OL_OK));
+	CHECK_EQ(bytesRead, layoutSize);
+	return layoutJson;
+}
 
-	fake_imgui::ClearFrame();
-	s.Host().Events().onOverlayFrame();
-	CHECK(!fake_imgui::WasWindowBegun("##ol_settings_tabs"));
-	CHECK(!fake_imgui::WasWindowBegun("##ol_settings_content"));
+void VerifyMultiplayerUiSync(Session& s, uint64_t nextFrame) {
+	fake_game::g_tabBarSelectCalls.clear();
+	fake_game::g_panelFocusCalls.clear();
+	fake_game::g_widgetFocusCalls.clear();
+
+	fake_game::g_mainMenuPresent             = true;
+	fake_game::g_selectedOfflineCharPresent  = true;
+	fake_game::g_quickPlayBtn.navRightPanelBoundary = 1;
+
+	s.UiFrame(nextFrame++);
+	CHECK_EQ(int {fake_game::g_secondaryCtxBtn.visible}, 1);
+	CHECK_EQ(int {fake_game::g_secondaryCtxBtn.active}, 1);
+	CHECK_EQ(int {fake_game::g_secondaryCtxBtn.disabled}, 0);
+	CHECK_EQ(int {fake_game::g_quickPlayBtn.navRightPanelBoundary}, 0);
+	CHECK_EQ(fake_game::g_textBoxTexts[&fake_game::g_secondaryCtxBtn.textBoxPlaceholder], std::string("MULTIPLAYER"));
+
+	auto toLobby = NativeMessage("FrontEndNavigation", "ToLobby", nullptr);
+	CHECK(s.Host().Events().onUiMessage(&toLobby));
+	s.UiFrame(nextFrame++);
+	CHECK(fake_game::g_posted.target == "PanelManager");
+	CHECK(fake_game::g_posted.command == "OpenPanel");
+	CHECK(fake_game::g_posted.hasText && fake_game::g_posted.text == core::kMultiplayerPanelName);
+	CHECK(core::multiplayer_ui::IsMultiplayerUiOpen());
+
+	fake_game::g_mpPanelPresent  = true;
+	fake_game::g_mpPanel.visible = 1;
+	fake_game::g_mpPanel.active  = 1;
+	s.UiFrame(nextFrame++);
+	CHECK_EQ(fake_game::g_tabBarSelectCalls.size(), size_t {1});
+	CHECK(fake_game::g_tabBarSelectCalls.back().tabBar == &fake_game::g_mpModeTabs);
+	CHECK_EQ(fake_game::g_tabBarSelectCalls.back().tabIndex, 0);
+	CHECK(!fake_game::g_tabBarSelectCalls.back().playSound);
+	CHECK_EQ(int {fake_game::g_mpHostTab.visible}, 1);
+	CHECK_EQ(int {fake_game::g_mpJoinTab.visible}, 0);
+	CHECK_EQ(fake_game::g_panelFocusCalls.size(), size_t {1});
+	CHECK(fake_game::g_panelFocusCalls.back() == &fake_game::g_mpPanel);
+	CHECK_EQ(fake_game::g_widgetFocusCalls.size(), size_t {1});
+	CHECK(fake_game::g_widgetFocusCalls.back() == &fake_game::g_mpHostActionBtn);
+
+	auto toJoin = NativeMessage("PanelManager", "OpenPanel", "OLMultiplayer:TabJoin");
+	CHECK(s.Host().Events().onUiMessage(&toJoin));
+	s.UiFrame(nextFrame++);
+	CHECK_EQ(fake_game::g_tabBarSelectCalls.size(), size_t {2});
+	CHECK(fake_game::g_tabBarSelectCalls.back().tabBar == &fake_game::g_mpModeTabs);
+	CHECK_EQ(fake_game::g_tabBarSelectCalls.back().tabIndex, 1);
+	CHECK(!fake_game::g_tabBarSelectCalls.back().playSound);
+	CHECK_EQ(int {fake_game::g_mpHostTab.visible}, 0);
+	CHECK_EQ(int {fake_game::g_mpJoinTab.visible}, 1);
+	CHECK_EQ(fake_game::g_panelFocusCalls.size(), size_t {2});
+	CHECK(fake_game::g_panelFocusCalls.back() == &fake_game::g_mpPanel);
+	CHECK_EQ(fake_game::g_widgetFocusCalls.size(), size_t {2});
+	CHECK(fake_game::g_widgetFocusCalls.back() == &fake_game::g_mpJoinActionBtn);
+
+	auto toHost = NativeMessage("PanelManager", "OpenPanel", "OLMultiplayer:TabHost");
+	CHECK(s.Host().Events().onUiMessage(&toHost));
+	s.UiFrame(nextFrame++);
+	CHECK_EQ(fake_game::g_tabBarSelectCalls.size(), size_t {3});
+	CHECK(fake_game::g_tabBarSelectCalls.back().tabBar == &fake_game::g_mpModeTabs);
+	CHECK_EQ(fake_game::g_tabBarSelectCalls.back().tabIndex, 0);
+	CHECK(!fake_game::g_tabBarSelectCalls.back().playSound);
+	CHECK_EQ(int {fake_game::g_mpHostTab.visible}, 1);
+	CHECK_EQ(int {fake_game::g_mpJoinTab.visible}, 0);
+	CHECK_EQ(fake_game::g_panelFocusCalls.size(), size_t {3});
+	CHECK(fake_game::g_panelFocusCalls.back() == &fake_game::g_mpPanel);
+	CHECK_EQ(fake_game::g_widgetFocusCalls.size(), size_t {3});
+	CHECK(fake_game::g_widgetFocusCalls.back() == &fake_game::g_mpHostActionBtn);
+
+	auto closeMp = NativeMessage("OpenLoaderMultiplayer", "Close", nullptr);
+	CHECK(s.Host().Events().onUiMessage(&closeMp));
+	CHECK(!core::multiplayer_ui::IsMultiplayerUiOpen());
+	fake_game::g_mpPanel.visible = 0;
+	fake_game::g_mpPanel.active  = 0;
+
+	auto toggleMpBtn = NativeMessage("OpenLoaderSettings", "Toggle_ShowMpBtn", nullptr);
+	auto applyCfg    = NativeMessage("OpenLoaderSettings", "Action_Apply", nullptr);
+	CHECK(s.Host().Events().onUiMessage(&toggleMpBtn));
+	CHECK(s.Host().Events().onUiMessage(&applyCfg));
+	s.UiFrame(nextFrame++);
+	CHECK_EQ(int {fake_game::g_secondaryCtxBtn.visible}, 0);
+	CHECK_EQ(int {fake_game::g_secondaryCtxBtn.active}, 0);
+	CHECK_EQ(int {fake_game::g_quickPlayBtn.navRightPanelBoundary}, 1);
+
+	CHECK(s.Host().Events().onUiMessage(&toggleMpBtn));
+	CHECK(s.Host().Events().onUiMessage(&applyCfg));
+	s.UiFrame(nextFrame++);
+	CHECK_EQ(int {fake_game::g_secondaryCtxBtn.visible}, 1);
+	CHECK_EQ(int {fake_game::g_secondaryCtxBtn.active}, 1);
+	CHECK_EQ(int {fake_game::g_quickPlayBtn.navRightPanelBoundary}, 0);
+
+	s.Stop();
+	CHECK_EQ(int {fake_game::g_secondaryCtxBtn.visible}, 0);
+	CHECK_EQ(int {fake_game::g_quickPlayBtn.navRightPanelBoundary}, 1);
+}
+
+void SettingsUiGearOpensGameCreation() {
+	Session s("settings_ui_gear_opens_game_creation", SessionOptions {.bindUi = true, .bindImGui = false});
+	s.Attach();
+
+	const std::string settingsPcJson = ReadVirtualLayout(s, core::kSettingsPanelVirtualPath);
+	CHECK(settingsPcJson.find(core::kSettingsPanelName) != std::string::npos);
+	CHECK(settingsPcJson.find("OlTabsBar") != std::string::npos);
+
+	const std::string settingsControllerJson = ReadVirtualLayout(s, core::kSettingsPanelControllerVirtualPath);
+	CHECK(settingsControllerJson.find(core::kSettingsPanelName) != std::string::npos);
+	CHECK(settingsControllerJson.find("OlTabsBar") != std::string::npos);
+	CHECK(settingsControllerJson.find("tabLeftIndicatorPosition") != std::string::npos);
+
+	const std::string mpPcJson = ReadVirtualLayout(s, core::kMultiplayerPanelVirtualPath);
+	CHECK(mpPcJson.find(core::kMultiplayerPanelName) != std::string::npos);
+	CHECK(mpPcJson.find("MpModeTabs") != std::string::npos);
+
+	const std::string mpControllerJson = ReadVirtualLayout(s, core::kMultiplayerPanelControllerVirtualPath);
+	CHECK(mpControllerJson.find(core::kMultiplayerPanelName) != std::string::npos);
+	CHECK(mpControllerJson.find("MpModeTabs") != std::string::npos);
+	CHECK(mpControllerJson.find("MainPanelBG_Options") != std::string::npos);
+
+	fake_game::g_charSelectPresent      = true;
+	fake_game::g_onlineSettingsPresent  = true;
+	fake_game::g_olSettingsPanelPresent = true;
+
+	s.UiFrame(1);
+	CHECK_EQ(fake_game::g_posted.count, 0);
+	CHECK(fake_game::g_tabBarSelectCalls.empty());
+	CHECK(fake_game::g_panelFocusCalls.empty());
+	CHECK(fake_game::g_widgetFocusCalls.empty());
 	CHECK_EQ(int {fake_game::g_optionsTabs.visible}, 1);
 	CHECK_EQ(int {fake_game::g_optionsTabs.active}, 1);
+	CHECK_EQ(int {fake_game::g_actionButtonsTable.visible}, 1);
 	CHECK_EQ(int {fake_game::g_onlineOptions.visible}, 1);
 	CHECK_EQ(int {fake_game::g_onlineOptions.active}, 1);
 
 	fake_game::g_onlineSettings.visible = 1;
 	fake_game::g_onlineSettings.active  = 1;
-	fake_imgui::ClearFrame();
-	s.Host().Events().onOverlayFrame();
-	CHECK(fake_imgui::WasWindowBegun("##ol_settings_tabs"));
-	CHECK(!fake_imgui::WasWindowBegun("##ol_settings_content"));
+	s.UiFrame(2);
+	CHECK_EQ(fake_game::g_posted.count, 1);
+	CHECK(fake_game::g_posted.target == "PanelManager");
+	CHECK(fake_game::g_posted.command == "OpenPanel");
+	CHECK(fake_game::g_posted.hasText && fake_game::g_posted.text == core::kSettingsPanelName);
+
+	fake_game::g_olSettingsPanel.visible = 1;
+	fake_game::g_olSettingsPanel.active  = 1;
+	s.UiFrame(3);
 	CHECK_EQ(int {fake_game::g_optionsTabs.visible}, 0);
 	CHECK_EQ(int {fake_game::g_optionsTabs.active}, 0);
+	CHECK_EQ(int {fake_game::g_actionButtonsTable.visible}, 1);
+	CHECK_EQ(int {fake_game::g_actionButtonsTable.active}, 1);
 	CHECK_EQ(int {fake_game::g_onlineOptions.visible}, 1);
 	CHECK_EQ(int {fake_game::g_onlineOptions.active}, 1);
+	CHECK_EQ(fake_game::g_tabBarSelectCalls.size(), size_t {1});
+	CHECK(fake_game::g_tabBarSelectCalls.back().tabBar == &fake_game::g_olTabsBar);
+	CHECK_EQ(fake_game::g_tabBarSelectCalls.back().tabIndex, 0);
+	CHECK(!fake_game::g_tabBarSelectCalls.back().playSound);
+	CHECK_EQ(fake_game::g_panelFocusCalls.size(), size_t {1});
+	CHECK(fake_game::g_panelFocusCalls.back() == &fake_game::g_onlineOptions);
+	CHECK(fake_game::g_widgetFocusCalls.empty());
+	CHECK_EQ(int {fake_game::g_olGeneralTab.visible}, 0);
+	CHECK_EQ(int {fake_game::g_olFooterBar.visible}, 0);
 
 	fake_game::g_onlineSettings.visible = 0;
 	fake_game::g_onlineSettings.active  = 0;
-	fake_imgui::ClearFrame();
-	s.Host().Events().onOverlayFrame();
-	CHECK(!fake_imgui::WasWindowBegun("##ol_settings_tabs"));
-	CHECK(!fake_imgui::WasWindowBegun("##ol_settings_content"));
+	s.UiFrame(4);
+	CHECK_EQ(fake_game::g_posted.count, 2);
+	CHECK(fake_game::g_posted.target == "PanelManager");
+	CHECK(fake_game::g_posted.command == "ClosePanel");
+	CHECK(fake_game::g_posted.hasText && fake_game::g_posted.text == core::kSettingsPanelName);
 	CHECK_EQ(int {fake_game::g_optionsTabs.visible}, 1);
 	CHECK_EQ(int {fake_game::g_optionsTabs.active}, 1);
+	CHECK_EQ(int {fake_game::g_actionButtonsTable.visible}, 1);
+	CHECK_EQ(int {fake_game::g_actionButtonsTable.active}, 1);
 	CHECK_EQ(int {fake_game::g_onlineOptions.visible}, 1);
 	CHECK_EQ(int {fake_game::g_onlineOptions.active}, 1);
+
+	fake_game::g_olSettingsPanel.visible = 0;
+	fake_game::g_olSettingsPanel.active  = 0;
+	VerifyMultiplayerUiSync(s, 5);
 }
 
 void SettingsUiTabSwitchHidesAndRestoresNative() {
-	Session s("settings_ui_tab_switch_hides_and_restores_native", SessionOptions {.bindUi = true, .bindImGui = true});
+	Session s("settings_ui_tab_switch_hides_and_restores_native", SessionOptions {.bindUi = true, .bindImGui = false});
 	s.Attach();
-	fake_game::g_charSelectPresent      = true;
-	fake_game::g_onlineSettingsPresent  = true;
-	fake_game::g_onlineSettings.visible = 1;
-	fake_game::g_onlineSettings.active  = 1;
+	fake_game::g_charSelectPresent       = true;
+	fake_game::g_onlineSettingsPresent   = true;
+	fake_game::g_olSettingsPanelPresent  = true;
+	fake_game::g_onlineSettings.visible  = 1;
+	fake_game::g_onlineSettings.active   = 1;
+	fake_game::g_olSettingsPanel.visible = 1;
+	fake_game::g_olSettingsPanel.active  = 1;
 
-	fake_imgui::ClearFrame();
-	s.Host().Events().onOverlayFrame();
-	CHECK(fake_imgui::WasWindowBegun("##ol_settings_tabs"));
-	CHECK(!fake_imgui::WasWindowBegun("##ol_settings_content"));
+	auto acceptChanges   = NativeMessage("OptionsPanelMessage", "AcceptChanges", nullptr);
+	auto resetToDefaults = NativeMessage("OptionsPanelMessage", "ResetToDefaults", nullptr);
+
+	s.UiFrame(1);
 	CHECK_EQ(int {fake_game::g_optionsTabs.visible}, 0);
+	CHECK_EQ(int {fake_game::g_actionButtonsTable.visible}, 1);
 	CHECK_EQ(int {fake_game::g_onlineOptions.visible}, 1);
 	CHECK_EQ(int {fake_game::g_onlineOptions.active}, 1);
+	CHECK_EQ(fake_game::g_tabBarSelectCalls.size(), size_t {1});
+	CHECK(fake_game::g_tabBarSelectCalls.back().tabBar == &fake_game::g_olTabsBar);
+	CHECK_EQ(fake_game::g_tabBarSelectCalls.back().tabIndex, 0);
+	CHECK(!fake_game::g_tabBarSelectCalls.back().playSound);
+	CHECK_EQ(fake_game::g_panelFocusCalls.size(), size_t {1});
+	CHECK(fake_game::g_panelFocusCalls.back() == &fake_game::g_onlineOptions);
+	CHECK(fake_game::g_widgetFocusCalls.empty());
+	CHECK_EQ(int {fake_game::g_olGeneralTab.visible}, 0);
+	CHECK_EQ(int {fake_game::g_olFooterBar.visible}, 0);
+	CHECK(!s.Host().Events().onUiMessage(&acceptChanges));
+	CHECK(!s.Host().Events().onUiMessage(&resetToDefaults));
 
-	fake_imgui::ClearFrame();
-	fake_imgui::QueueButtonClick("GENERAL", "##ol_settings_tabs");
-	s.Host().Events().onOverlayFrame();
-	CHECK_EQ(fake_imgui::g_clickedCount, 1);
-
-	fake_imgui::ClearFrame();
-	s.Host().Events().onOverlayFrame();
-	CHECK(fake_imgui::WasWindowBegun("##ol_settings_tabs"));
-	CHECK(fake_imgui::WasWindowBegun("##ol_settings_content"));
+	auto toGeneral = NativeMessage("OpenLoaderSettings", "Tab1", nullptr);
+	CHECK(s.Host().Events().onUiMessage(&toGeneral));
+	s.UiFrame(2);
 	CHECK_EQ(int {fake_game::g_optionsTabs.visible}, 0);
+	CHECK_EQ(int {fake_game::g_actionButtonsTable.visible}, 0);
+	CHECK_EQ(int {fake_game::g_actionButtonsTable.active}, 0);
 	CHECK_EQ(int {fake_game::g_onlineOptions.visible}, 0);
 	CHECK_EQ(int {fake_game::g_onlineOptions.active}, 0);
+	CHECK_EQ(fake_game::g_tabBarSelectCalls.size(), size_t {2});
+	CHECK(fake_game::g_tabBarSelectCalls.back().tabBar == &fake_game::g_olTabsBar);
+	CHECK_EQ(fake_game::g_tabBarSelectCalls.back().tabIndex, 1);
+	CHECK(!fake_game::g_tabBarSelectCalls.back().playSound);
+	CHECK_EQ(fake_game::g_panelFocusCalls.size(), size_t {2});
+	CHECK(fake_game::g_panelFocusCalls.back() == &fake_game::g_olSettingsPanel);
+	CHECK_EQ(fake_game::g_widgetFocusCalls.size(), size_t {1});
+	CHECK(fake_game::g_widgetFocusCalls.back() == &fake_game::g_olGenOpenModsBtn);
+	CHECK_EQ(int {fake_game::g_olGeneralTab.visible}, 1);
+	CHECK_EQ(int {fake_game::g_olFooterBar.visible}, 1);
+	CHECK_EQ(int {fake_game::g_olAcceptBtn.disabled}, 1);
 
-	fake_imgui::ClearFrame();
-	fake_imgui::QueueButtonClick("GAME CREATION", "##ol_settings_tabs");
-	s.Host().Events().onOverlayFrame();
-	CHECK_EQ(fake_imgui::g_clickedCount, 1);
+	fake_game::g_root.inputSource = fake_game::InputSourceController;
+	s.UiFrame(3);
+	CHECK_EQ(fake_game::g_panelFocusCalls.size(), size_t {3});
+	CHECK(fake_game::g_panelFocusCalls.back() == &fake_game::g_olSettingsPanel);
+	CHECK_EQ(fake_game::g_widgetFocusCalls.size(), size_t {2});
+	CHECK(fake_game::g_widgetFocusCalls.back() == &fake_game::g_olGenOpenModsBtn);
 
-	fake_imgui::ClearFrame();
-	s.Host().Events().onOverlayFrame();
-	CHECK(fake_imgui::WasWindowBegun("##ol_settings_tabs"));
-	CHECK(!fake_imgui::WasWindowBegun("##ol_settings_content"));
+	auto toggleNoDialogs = NativeMessage("OpenLoaderSettings", "Toggle_NoDialogs", nullptr);
+	CHECK(s.Host().Events().onUiMessage(&toggleNoDialogs));
+	s.UiFrame(4);
+	CHECK_EQ(int {fake_game::g_olAcceptBtn.disabled}, 0);
+	CHECK(s.Host().Events().onUiMessage(&resetToDefaults));
+	s.UiFrame(5);
+	CHECK_EQ(int {fake_game::g_olAcceptBtn.disabled}, 1);
+	CHECK(s.Host().Events().onUiMessage(&toggleNoDialogs));
+	s.UiFrame(6);
+	CHECK_EQ(int {fake_game::g_olAcceptBtn.disabled}, 0);
+	CHECK(s.Host().Events().onUiMessage(&acceptChanges));
+	s.UiFrame(7);
+	CHECK_EQ(int {fake_game::g_olAcceptBtn.disabled}, 1);
+
+	auto toGameCreation = NativeMessage("OpenLoaderSettings", "Tab", "0");
+	CHECK(s.Host().Events().onUiMessage(&toGameCreation));
+	s.UiFrame(8);
 	CHECK_EQ(int {fake_game::g_optionsTabs.visible}, 0);
+	CHECK_EQ(int {fake_game::g_actionButtonsTable.visible}, 1);
+	CHECK_EQ(int {fake_game::g_actionButtonsTable.active}, 1);
 	CHECK_EQ(int {fake_game::g_onlineOptions.visible}, 1);
 	CHECK_EQ(int {fake_game::g_onlineOptions.active}, 1);
+	CHECK_EQ(fake_game::g_tabBarSelectCalls.size(), size_t {3});
+	CHECK(fake_game::g_tabBarSelectCalls.back().tabBar == &fake_game::g_olTabsBar);
+	CHECK_EQ(fake_game::g_tabBarSelectCalls.back().tabIndex, 0);
+	CHECK(!fake_game::g_tabBarSelectCalls.back().playSound);
+	CHECK_EQ(fake_game::g_panelFocusCalls.size(), size_t {4});
+	CHECK(fake_game::g_panelFocusCalls.back() == &fake_game::g_onlineOptions);
+	CHECK_EQ(fake_game::g_widgetFocusCalls.size(), size_t {2});
+	CHECK_EQ(int {fake_game::g_olGeneralTab.visible}, 0);
+	CHECK_EQ(int {fake_game::g_olFooterBar.visible}, 0);
+	CHECK(!s.Host().Events().onUiMessage(&acceptChanges));
+	CHECK(!s.Host().Events().onUiMessage(&resetToDefaults));
 
-	fake_imgui::ClearFrame();
-	fake_imgui::QueueButtonClick("GENERAL", "##ol_settings_tabs");
-	s.Host().Events().onOverlayFrame();
-	CHECK_EQ(fake_imgui::g_clickedCount, 1);
-
-	fake_imgui::ClearFrame();
-	s.Host().Events().onOverlayFrame();
-	CHECK(fake_imgui::WasWindowBegun("##ol_settings_content"));
-	CHECK_EQ(int {fake_game::g_onlineOptions.visible}, 0);
+	uint64_t frame = 9;
+	for (int tab = 1; tab <= 5; ++tab) {
+		const std::string tabArg   = std::to_string(tab);
+		auto              toTabMsg = NativeMessage("OpenLoaderSettings", "Tab", tabArg.c_str());
+		const size_t      prevTabs = fake_game::g_tabBarSelectCalls.size();
+		const size_t      prevPF   = fake_game::g_panelFocusCalls.size();
+		const size_t      prevWF   = fake_game::g_widgetFocusCalls.size();
+		CHECK(s.Host().Events().onUiMessage(&toTabMsg));
+		s.UiFrame(frame++);
+		CHECK_EQ(fake_game::g_tabBarSelectCalls.size(), prevTabs + 1u);
+		CHECK(fake_game::g_tabBarSelectCalls.back().tabBar == &fake_game::g_olTabsBar);
+		CHECK_EQ(fake_game::g_tabBarSelectCalls.back().tabIndex, tab);
+		CHECK(!fake_game::g_tabBarSelectCalls.back().playSound);
+		CHECK_EQ(fake_game::g_panelFocusCalls.size(), prevPF + 1u);
+		CHECK(fake_game::g_panelFocusCalls.back() == &fake_game::g_olSettingsPanel);
+		CHECK_EQ(fake_game::g_widgetFocusCalls.size(), prevWF + 1u);
+		const void* expectedFocus = nullptr;
+		switch (tab) {
+		case 1: expectedFocus = &fake_game::g_olGenOpenModsBtn; break;
+		case 2: expectedFocus = &fake_game::g_olGpGroundSockets; break;
+		case 3:
+			expectedFocus = fake_game::g_olExtOpenModPluginsBtn.visible
+			                    ? static_cast<const void*>(&fake_game::g_olExtOpenModPluginsBtn)
+			                    : static_cast<const void*>(&fake_game::g_olExtOpenGlobalPluginsBtn);
+			break;
+		case 4: expectedFocus = &fake_game::g_olBkAutoEnabled; break;
+		case 5: expectedFocus = &fake_game::g_olAbGitHubBtn; break;
+		}
+		CHECK(fake_game::g_widgetFocusCalls.back() == expectedFocus);
+		CHECK(s.Host().Events().onUiMessage(&acceptChanges));
+		CHECK(s.Host().Events().onUiMessage(&resetToDefaults));
+	}
 
 	fake_game::g_onlineSettings.visible = 0;
 	fake_game::g_onlineSettings.active  = 0;
-	fake_imgui::ClearFrame();
-	s.Host().Events().onOverlayFrame();
-	CHECK(!fake_imgui::WasWindowBegun("##ol_settings_tabs"));
-	CHECK(!fake_imgui::WasWindowBegun("##ol_settings_content"));
+	s.UiFrame(frame++);
+	CHECK(fake_game::g_posted.target == "PanelManager");
+	CHECK(fake_game::g_posted.command == "ClosePanel");
+	CHECK(fake_game::g_posted.hasText && fake_game::g_posted.text == core::kSettingsPanelName);
 	CHECK_EQ(int {fake_game::g_onlineOptions.visible}, 1);
 	CHECK_EQ(int {fake_game::g_onlineOptions.active}, 1);
+	CHECK_EQ(int {fake_game::g_actionButtonsTable.visible}, 1);
+	CHECK_EQ(int {fake_game::g_actionButtonsTable.active}, 1);
 	CHECK_EQ(int {fake_game::g_optionsTabs.visible}, 1);
 	CHECK_EQ(int {fake_game::g_optionsTabs.active}, 1);
 }
 
 void SettingsUiF10CharSelectToggle() {
-	Session s("settings_ui_f10_charselect_toggle", SessionOptions {.bindUi = true, .bindImGui = true});
+	Session s("settings_ui_f10_charselect_toggle", SessionOptions {.bindUi = true, .bindImGui = false});
 	s.Attach();
-	fake_game::g_charSelectPresent     = true;
-	fake_game::g_onlineSettingsPresent = true;
+	fake_game::g_charSelectPresent      = true;
+	fake_game::g_onlineSettingsPresent  = true;
+	fake_game::g_olSettingsPanelPresent = true;
 
 	CHECK(s.Host().Events().onKeyEvent(VK_F10, true));
-	fake_imgui::ClearFrame();
-	s.Host().Events().onOverlayFrame();
+	s.UiFrame(1);
 	CHECK_EQ(fake_game::g_posted.count, 1);
 	CHECK(fake_game::g_posted.target == "PanelManager");
 	CHECK(fake_game::g_posted.command == "OpenPanel");
@@ -1218,48 +1813,72 @@ void SettingsUiF10CharSelectToggle() {
 
 	fake_game::g_onlineSettings.visible = 1;
 	fake_game::g_onlineSettings.active  = 1;
-	fake_imgui::ClearFrame();
-	s.Host().Events().onOverlayFrame();
-	CHECK(fake_imgui::WasWindowBegun("##ol_settings_tabs"));
-	CHECK(fake_imgui::WasWindowBegun("##ol_settings_content"));
+	s.UiFrame(2);
+	CHECK_EQ(fake_game::g_posted.count, 2);
+	CHECK(fake_game::g_posted.target == "PanelManager");
+	CHECK(fake_game::g_posted.command == "OpenPanel");
+	CHECK(fake_game::g_posted.hasText && fake_game::g_posted.text == core::kSettingsPanelName);
+
+	fake_game::g_olSettingsPanel.visible = 1;
+	fake_game::g_olSettingsPanel.active  = 1;
+	s.UiFrame(3);
 	CHECK_EQ(int {fake_game::g_optionsTabs.visible}, 0);
 	CHECK_EQ(int {fake_game::g_optionsTabs.active}, 0);
+	CHECK_EQ(int {fake_game::g_actionButtonsTable.visible}, 0);
+	CHECK_EQ(int {fake_game::g_actionButtonsTable.active}, 0);
 	CHECK_EQ(int {fake_game::g_onlineOptions.visible}, 0);
 	CHECK_EQ(int {fake_game::g_onlineOptions.active}, 0);
+	CHECK_EQ(fake_game::g_tabBarSelectCalls.size(), size_t {1});
+	CHECK(fake_game::g_tabBarSelectCalls.back().tabBar == &fake_game::g_olTabsBar);
+	CHECK_EQ(fake_game::g_tabBarSelectCalls.back().tabIndex, 1);
+	CHECK(!fake_game::g_tabBarSelectCalls.back().playSound);
+	CHECK_EQ(fake_game::g_panelFocusCalls.size(), size_t {1});
+	CHECK(fake_game::g_panelFocusCalls.back() == &fake_game::g_olSettingsPanel);
+	CHECK_EQ(fake_game::g_widgetFocusCalls.size(), size_t {1});
+	CHECK(fake_game::g_widgetFocusCalls.back() == &fake_game::g_olGenOpenModsBtn);
+	CHECK_EQ(int {fake_game::g_olGeneralTab.visible}, 1);
+	CHECK_EQ(int {fake_game::g_olFooterBar.visible}, 1);
 
 	CHECK(s.Host().Events().onKeyEvent(VK_F10, true));
-	fake_imgui::ClearFrame();
-	s.Host().Events().onOverlayFrame();
-	CHECK_EQ(fake_game::g_posted.count, 2);
+	s.UiFrame(4);
+	CHECK_EQ(fake_game::g_posted.count, 3);
 	CHECK(fake_game::g_posted.target == "PanelManager");
 	CHECK(fake_game::g_posted.command == "ClosePanel");
 	CHECK(fake_game::g_posted.hasText && fake_game::g_posted.text == "OnlineGameSettingsPanel");
 
 	fake_game::g_onlineSettings.visible = 0;
 	fake_game::g_onlineSettings.active  = 0;
-	fake_imgui::ClearFrame();
-	s.Host().Events().onOverlayFrame();
+	s.UiFrame(5);
+	CHECK_EQ(fake_game::g_posted.count, 4);
+	CHECK(fake_game::g_posted.target == "PanelManager");
+	CHECK(fake_game::g_posted.command == "ClosePanel");
+	CHECK(fake_game::g_posted.hasText && fake_game::g_posted.text == core::kSettingsPanelName);
 	CHECK_EQ(int {fake_game::g_optionsTabs.visible}, 1);
+	CHECK_EQ(int {fake_game::g_actionButtonsTable.visible}, 1);
 	CHECK_EQ(int {fake_game::g_onlineOptions.visible}, 1);
+
+	fake_game::g_olSettingsPanel.visible = 0;
+	fake_game::g_olSettingsPanel.active  = 0;
 
 	s.hub.gameCreate(1);
 	CHECK(!s.Host().Events().onKeyEvent(VK_F10, true));
-	fake_imgui::ClearFrame();
-	s.Host().Events().onOverlayFrame();
-	CHECK_EQ(fake_game::g_posted.count, 2);
+	s.UiFrame(6);
+	CHECK_EQ(fake_game::g_posted.count, 4);
 }
 
 void SettingsUiNativeFaultLatch() {
-	Session s("settings_ui_native_fault_latch", SessionOptions {.bindUi = true, .bindImGui = true});
+	Session s("settings_ui_native_fault_latch", SessionOptions {.bindUi = true, .bindImGui = false});
 	s.Attach();
-	fake_game::g_charSelectPresent      = true;
-	fake_game::g_onlineSettingsPresent  = true;
-	fake_game::g_onlineSettings.visible = 1;
-	fake_game::g_onlineSettings.active  = 1;
-	fake_game::g_optionsTabs.vtable     = reinterpret_cast<const uintptr_t*>(uintptr_t {0x1000});
+	fake_game::g_charSelectPresent       = true;
+	fake_game::g_onlineSettingsPresent   = true;
+	fake_game::g_olSettingsPanelPresent  = true;
+	fake_game::g_onlineSettings.visible  = 1;
+	fake_game::g_onlineSettings.active   = 1;
+	fake_game::g_olSettingsPanel.visible = 1;
+	fake_game::g_olSettingsPanel.active  = 1;
+	fake_game::g_optionsTabs.vtable      = reinterpret_cast<const uintptr_t*>(uintptr_t {0x1000});
 
-	fake_imgui::ClearFrame();
-	s.Host().Events().onOverlayFrame();
+	s.UiFrame(1);
 	CHECK_EQ(s.host.Count("native widget access faulted"), size_t {1});
 	CHECK_EQ(fake_game::g_optionsTabs.setVisibleCalls, 0);
 	CHECK_EQ(fake_game::g_optionsTabs.setEnabledCalls, 0);
@@ -1271,13 +1890,11 @@ void SettingsUiNativeFaultLatch() {
 	fake_game::g_onlineSettingsFindChildCalls = 0;
 	fake_game::g_onlineSettings.visible       = 0;
 	fake_game::g_onlineSettings.active        = 0;
-	fake_imgui::ClearFrame();
-	s.Host().Events().onOverlayFrame();
+	s.UiFrame(2);
 
 	fake_game::g_onlineSettings.visible = 1;
 	fake_game::g_onlineSettings.active  = 1;
-	fake_imgui::ClearFrame();
-	s.Host().Events().onOverlayFrame();
+	s.UiFrame(3);
 	CHECK_EQ(s.host.Count("native widget access faulted"), size_t {1});
 	CHECK_EQ(fake_game::g_onlineSettingsFindChildCalls, 0);
 	CHECK_EQ(fake_game::g_optionsTabs.setVisibleCalls, 0);
@@ -1286,8 +1903,827 @@ void SettingsUiNativeFaultLatch() {
 	CHECK_EQ(fake_game::g_onlineOptions.setEnabledCalls, 0);
 	CHECK_EQ(int {fake_game::g_optionsTabs.visible}, 1);
 	CHECK_EQ(int {fake_game::g_optionsTabs.active}, 1);
-	CHECK(!fake_imgui::WasWindowBegun("##ol_settings_tabs"));
-	CHECK(!fake_imgui::WasWindowBegun("##ol_settings_content"));
+
+	auto toGeneral = NativeMessage("OpenLoaderSettings", "Tab", "1");
+	CHECK(!s.Host().Events().onUiMessage(&toGeneral));
+}
+
+struct GuardedTextBuffer {
+	void* region = nullptr;
+	char* text   = nullptr;
+
+	GuardedTextBuffer(size_t count, char fill) {
+		SYSTEM_INFO info {};
+		GetSystemInfo(&info);
+		const size_t pageSize = static_cast<size_t>(info.dwPageSize);
+		CHECK(pageSize >= count && count > 0);
+		region = VirtualAlloc(nullptr, pageSize * 2u, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+		CHECK(region != nullptr);
+		auto* base       = static_cast<char*>(region);
+		DWORD oldProtect = 0;
+		CHECK(VirtualProtect(base + pageSize, pageSize, PAGE_NOACCESS, &oldProtect) != 0);
+		text = base + pageSize - count;
+		std::memset(text, fill, count);
+	}
+
+	GuardedTextBuffer(const GuardedTextBuffer&)            = delete;
+	GuardedTextBuffer& operator=(const GuardedTextBuffer&) = delete;
+
+	~GuardedTextBuffer() {
+		if (region != nullptr) {
+			VirtualFree(region, 0, MEM_RELEASE);
+		}
+	}
+};
+
+void UiMessageNonMatchingSkipsBogusText() {
+	Session s("ui_message_non_matching_skips_bogus_text", SessionOptions {.bindUi = true, .bindImGui = false});
+	s.Attach();
+	core::CoreEventHub& events    = s.Host().Events();
+	const auto*         bogusText = reinterpret_cast<const char*>(uintptr_t {0x189a});
+
+	auto other = NativeMessage("SomeOtherPanel", "Tick", bogusText);
+	CHECK(!events.onUiMessage(&other));
+	auto closePanel = NativeMessage("PanelManager", "ClosePanel", bogusText);
+	CHECK(!events.onUiMessage(&closePanel));
+	auto toLobby = NativeMessage("FrontEndNavigation", "ToLobby", bogusText);
+	CHECK(!events.onUiMessage(&toLobby));
+
+	fake_game::g_charSelectPresent = true;
+	CHECK(events.onUiMessage(&toLobby));
+	fake_game::g_charSelectPresent = false;
+
+	CHECK_EQ(s.host.Count("native widget access faulted"), size_t {0});
+	CHECK_EQ(s.host.Count("message filter faulted"), size_t {0});
+
+	auto settingsMsg = NativeMessage("OpenLoaderSettings", "Tab", "1");
+	CHECK(events.onUiMessage(&settingsMsg));
+	auto multiplayerMsg = NativeMessage("OpenLoaderMultiplayer", "Tab", "Join");
+	CHECK(events.onUiMessage(&multiplayerMsg));
+
+	const auto owner = s.Host().CoreRef().Owners().Find(s.PluginContext());
+	CHECK(owner.has_value());
+	CHECK(s.Host().CoreRef().Owners().QuiescePublished(owner->key));
+	auto inactiveOpen = NativeMessage("PanelManager", "OpenPanel", "fx.input/main");
+	CHECK(events.onUiMessage(&inactiveOpen));
+}
+
+void UiMessageBoundedTextRead() {
+	GuardedTextBuffer guarded(core::kNativeUiMaxMessageTextLength, 'A');
+	const std::string expectedGuarded(core::kNativeUiMaxMessageTextLength, 'A');
+
+	{
+		SymbolHost host;
+		fake_game::Reset();
+		fake_game::Bind(host.symbols);
+		const core::GameSymbols symbols(host);
+		std::string             missing;
+		auto                    backend = core::CreatePanelBackend(symbols, missing);
+		CHECK(backend.game && backend.messages && missing.empty());
+
+		auto            guardedMsg = NativeMessage("PanelManager", "OpenPanel", guarded.text);
+		core::UiMessage decoded {};
+		CHECK(backend.messages->Read(&guardedMsg, decoded));
+		CHECK(decoded.target == "PanelManager" && decoded.command == "OpenPanel");
+		CHECK(decoded.text.has_value());
+		CHECK_EQ(decoded.text->size(), core::kNativeUiMaxMessageTextLength);
+		CHECK(*decoded.text == expectedGuarded);
+
+		const std::string longBuf(core::kNativeUiMaxMessageTextLength + 176u, 'B');
+		auto              longMsg = NativeMessage("PanelManager", "OpenPanel", longBuf.c_str());
+		core::UiMessage   longDecoded {};
+		const auto        needText = [](std::string_view target, std::string_view command) noexcept {
+			return target == "PanelManager" && command == "OpenPanel";
+		};
+		CHECK(backend.messages->Read(&longMsg, longDecoded, needText));
+		CHECK(longDecoded.text.has_value());
+		CHECK_EQ(longDecoded.text->size(), core::kNativeUiMaxMessageTextLength);
+		CHECK(*longDecoded.text == std::string(core::kNativeUiMaxMessageTextLength, 'B'));
+	}
+
+	Session s("ui_message_bounded_text_read", SessionOptions {.bindUi = true, .bindImGui = false});
+	s.Attach();
+	core::CoreEventHub& events     = s.Host().Events();
+	auto                guardedMsg = NativeMessage("PanelManager", "OpenPanel", guarded.text);
+	CHECK(!events.onUiMessage(&guardedMsg));
+	CHECK_EQ(s.host.Count("native widget access faulted"), size_t {0});
+	CHECK_EQ(s.host.Count("message filter faulted"), size_t {0});
+
+	auto settingsMsg = NativeMessage("OpenLoaderSettings", "Tab", "1");
+	CHECK(events.onUiMessage(&settingsMsg));
+	auto multiplayerMsg = NativeMessage("OpenLoaderMultiplayer", "Tab", "Join");
+	CHECK(events.onUiMessage(&multiplayerMsg));
+
+	const auto owner = s.Host().CoreRef().Owners().Find(s.PluginContext());
+	CHECK(owner.has_value());
+	CHECK(s.Host().CoreRef().Owners().QuiescePublished(owner->key));
+	auto inactiveOpen = NativeMessage("PanelManager", "OpenPanel", "fx.input/main");
+	CHECK(events.onUiMessage(&inactiveOpen));
+}
+
+void UiMessageReaderSehFaultLatch() {
+	{
+		SymbolHost host;
+		fake_game::Reset();
+		fake_game::Bind(host.symbols);
+		const core::GameSymbols symbols(host);
+		std::string             missing;
+		auto                    backend = core::CreatePanelBackend(symbols, missing);
+		CHECK(backend.game && backend.messages && missing.empty());
+
+		auto            valid = NativeMessage("PanelManager", "OpenPanel", "fx.input/main");
+		core::UiMessage decoded {};
+		CHECK(backend.messages->Read(&valid, decoded));
+		CHECK(decoded.target == "PanelManager" && decoded.command == "OpenPanel");
+		CHECK(decoded.text.has_value() && *decoded.text == "fx.input/main");
+
+#if defined(_MSC_VER)
+		auto            bogus = NativeMessage("PanelManager", "OpenPanel", reinterpret_cast<const char*>(uintptr_t {0x189a}));
+		core::UiMessage faulted {};
+		CHECK(!backend.messages->Read(&bogus, faulted));
+
+		core::UiMessage afterFault {};
+		CHECK(!backend.messages->Read(&valid, afterFault));
+#endif
+	}
+
+	Session s("ui_message_reader_seh_fault_latch", SessionOptions {.bindUi = true, .bindImGui = false});
+	s.Attach();
+	const auto owner = s.Host().CoreRef().Owners().Find(s.PluginContext());
+	CHECK(owner.has_value());
+	CHECK(s.Host().CoreRef().Owners().QuiescePublished(owner->key));
+
+	core::CoreEventHub& events    = s.Host().Events();
+	auto                validOpen = NativeMessage("PanelManager", "OpenPanel", "fx.input/main");
+	CHECK(events.onUiMessage(&validOpen));
+
+#if defined(_MSC_VER)
+	auto bogusOpen = NativeMessage("PanelManager", "OpenPanel", reinterpret_cast<const char*>(uintptr_t {0x189a}));
+	CHECK(!events.onUiMessage(&bogusOpen));
+	CHECK(!events.onUiMessage(&validOpen));
+	CHECK_EQ(s.host.Count("native widget access faulted"), size_t {1});
+	CHECK_EQ(s.host.Count("message filter faulted"), size_t {1});
+	CHECK(!events.onUiMessage(&bogusOpen));
+	CHECK_EQ(s.host.Count("native widget access faulted"), size_t {1});
+	CHECK_EQ(s.host.Count("message filter faulted"), size_t {1});
+#endif
+}
+
+std::string       g_fakeActiveSaveDir;
+std::atomic<bool> g_fakeSavesIdle {true};
+
+const char* FakeActiveSaveDirectory() {
+	return g_fakeActiveSaveDir.c_str();
+}
+
+bool FakeAreSavesIdle() noexcept {
+	return g_fakeSavesIdle.load(std::memory_order_acquire);
+}
+
+void WriteLe16(std::vector<uint8_t>& buf, size_t offset, uint16_t value) {
+	buf[offset]     = static_cast<uint8_t>(value & 0xFFu);
+	buf[offset + 1] = static_cast<uint8_t>((value >> 8) & 0xFFu);
+}
+
+void WriteLe32(std::vector<uint8_t>& buf, size_t offset, uint32_t value) {
+	buf[offset]     = static_cast<uint8_t>(value & 0xFFu);
+	buf[offset + 1] = static_cast<uint8_t>((value >> 8) & 0xFFu);
+	buf[offset + 2] = static_cast<uint8_t>((value >> 16) & 0xFFu);
+	buf[offset + 3] = static_cast<uint8_t>((value >> 24) & 0xFFu);
+}
+
+std::vector<uint8_t> BuildValidD2s(uint32_t version, uint8_t payloadTag, size_t size = 0x200) {
+	std::vector<uint8_t> buf(size, payloadTag);
+	WriteLe32(buf, 0x00, 0xAA55AA55u);
+	WriteLe32(buf, 0x04, version);
+	WriteLe32(buf, 0x08, static_cast<uint32_t>(size));
+	WriteLe32(buf, 0x0C, 0u);
+	const uint32_t checksum = backup::ComputeD2sChecksum(buf.data(), buf.size());
+	WriteLe32(buf, 0x0C, checksum);
+	return buf;
+}
+
+std::vector<uint8_t> BuildValidStash(uint32_t version, uint8_t payloadTag, size_t size = 0x80) {
+	std::vector<uint8_t> buf(size, payloadTag);
+	WriteLe32(buf, 0x00, 0xAA55AA55u);
+	WriteLe32(buf, 0x04, 1u);
+	WriteLe32(buf, 0x08, version);
+	WriteLe32(buf, 0x0C, 50000u);
+	WriteLe16(buf, 0x10, static_cast<uint16_t>(size));
+	buf[0x14] = 1u;
+	return buf;
+}
+
+void WriteBinaryFile(const fs::path& path, const std::vector<uint8_t>& bytes) {
+	std::ofstream out(path, std::ios::binary | std::ios::trunc);
+	CHECK(static_cast<bool>(out));
+	if (!bytes.empty()) {
+		out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+	}
+	CHECK(static_cast<bool>(out));
+}
+
+std::vector<uint8_t> ReadBinaryFile(const fs::path& path) {
+	std::ifstream in(path, std::ios::binary | std::ios::ate);
+	CHECK(static_cast<bool>(in));
+	const std::streampos endPos = in.tellg();
+	CHECK(endPos >= 0);
+	const auto           size = static_cast<size_t>(endPos);
+	std::vector<uint8_t> buf(size);
+	in.seekg(0, std::ios::beg);
+	if (size > 0) {
+		in.read(reinterpret_cast<char*>(buf.data()), static_cast<std::streamsize>(size));
+	}
+	CHECK(static_cast<bool>(in));
+	return buf;
+}
+
+void WriteBackupConfig(const fs::path& tomlPath, bool enabled, uint32_t maxBackups, bool includeSharedStashes) {
+	std::ofstream cfg(tomlPath, std::ios::trunc);
+	CHECK(static_cast<bool>(cfg));
+	cfg << "[backup]\n"
+	    << "enabled = " << (enabled ? "true" : "false") << "\n"
+	    << "max_backups = " << maxBackups << "\n"
+	    << "include_shared_stashes = " << (includeSharedStashes ? "true" : "false") << "\n";
+	CHECK(static_cast<bool>(cfg));
+}
+
+void BindAutoBackupSymbols(Session& s, const fs::path& saveDir, bool initialIdle) {
+	g_fakeActiveSaveDir = core::Narrow(saveDir.wstring());
+	g_fakeSavesIdle.store(initialIdle, std::memory_order_release);
+	s.host.symbols["core.fn.active_save_directory"] =
+		static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&FakeActiveSaveDirectory));
+	s.host.symbols["compat.fn.are_saves_idle"] =
+		static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&FakeAreSavesIdle));
+}
+
+void SettingsUiAutoBackupWaitsForFrontendAndSavesIdle() {
+	Session s("settings_ui_auto_backup_idle", SessionOptions {.bindUi = true, .bindImGui = false});
+	const fs::path saveDir = s.root / L"saves";
+	fs::create_directories(saveDir);
+	WriteBackupConfig(s.root / L"OpenLoader.toml", true, 2u, true);
+
+	const auto preFlushD2s    = BuildValidD2s(0x63u, 0x11u);
+	const auto preFlushStash  = BuildValidStash(0x63u, 0x22u);
+	const auto postFlushD2s   = BuildValidD2s(0x63u, 0x33u);
+	const auto postFlushStash = BuildValidStash(0x63u, 0x44u);
+	CHECK(backup::ValidateD2sBuffer(preFlushD2s.data(), preFlushD2s.size()));
+	CHECK(backup::ValidateStashStreamBuffer(preFlushStash.data(), preFlushStash.size(), true));
+	CHECK(backup::ValidateD2sBuffer(postFlushD2s.data(), postFlushD2s.size()));
+	CHECK(backup::ValidateStashStreamBuffer(postFlushStash.data(), postFlushStash.size(), true));
+	WriteBinaryFile(saveDir / L"Hero.d2s", preFlushD2s);
+	WriteBinaryFile(saveDir / L"SharedStashSoftCoreV2.d2i", preFlushStash);
+	BindAutoBackupSymbols(s, saveDir, false);
+	s.Attach();
+
+	const backup::BackupManager mgr(saveDir);
+	s.hub.gameCreate(1);
+	s.hub.gameDestroy(1);
+	CHECK(mgr.ListSnapshots(backup::BackupTargetKind::Character, "Hero").empty());
+	CHECK(mgr.ListSnapshots(backup::BackupTargetKind::SharedStash, "SharedStashSoftCoreV2").empty());
+	CHECK_EQ(s.host.Count("[backup] Auto-backup complete:"), size_t {0});
+
+	WriteBinaryFile(saveDir / L"Hero.d2s", postFlushD2s);
+	WriteBinaryFile(saveDir / L"SharedStashSoftCoreV2.d2i", postFlushStash);
+
+	fake_game::g_charSelectPresent = false;
+	g_fakeSavesIdle.store(true, std::memory_order_release);
+	s.UiFrame(1);
+	CHECK(mgr.ListSnapshots(backup::BackupTargetKind::Character, "Hero").empty());
+	CHECK(mgr.ListSnapshots(backup::BackupTargetKind::SharedStash, "SharedStashSoftCoreV2").empty());
+
+	g_fakeSavesIdle.store(false, std::memory_order_release);
+	fake_game::g_charSelectPresent = true;
+	s.UiFrame(2);
+	CHECK(mgr.ListSnapshots(backup::BackupTargetKind::Character, "Hero").empty());
+	CHECK(mgr.ListSnapshots(backup::BackupTargetKind::SharedStash, "SharedStashSoftCoreV2").empty());
+
+	g_fakeSavesIdle.store(true, std::memory_order_release);
+	s.UiFrame(3);
+	const auto charSnaps  = mgr.ListSnapshots(backup::BackupTargetKind::Character, "Hero");
+	const auto stashSnaps = mgr.ListSnapshots(backup::BackupTargetKind::SharedStash, "SharedStashSoftCoreV2");
+	CHECK_EQ(charSnaps.size(), size_t {1});
+	CHECK_EQ(stashSnaps.size(), size_t {1});
+	if (!charSnaps.empty()) {
+		CHECK(ReadBinaryFile(charSnaps.front().snapshotDir / L"Hero.d2s") == postFlushD2s);
+	}
+	if (!stashSnaps.empty()) {
+		CHECK(ReadBinaryFile(stashSnaps.front().snapshotDir / L"SharedStashSoftCoreV2.d2i") == postFlushStash);
+	}
+	const std::string expectedLog =
+		"[backup] Auto-backup complete: characters=1 shared_stashes=1 skipped_unchanged=0 pruned=0 total_bytes="
+		+ std::to_string(postFlushD2s.size() + postFlushStash.size());
+	CHECK_EQ(s.host.Count(expectedLog), size_t {1});
+
+	WriteBinaryFile(saveDir / L"Hero.d2s", BuildValidD2s(0x63u, 0x55u));
+	s.UiFrame(4);
+	CHECK_EQ(mgr.ListSnapshots(backup::BackupTargetKind::Character, "Hero").size(), size_t {1});
+	CHECK_EQ(mgr.ListSnapshots(backup::BackupTargetKind::SharedStash, "SharedStashSoftCoreV2").size(), size_t {1});
+	CHECK_EQ(s.host.Count("[backup] Auto-backup complete:"), size_t {1});
+}
+
+void SettingsUiAutoBackupShutdownDrainAndReenterCancel() {
+	{
+		Session s("settings_ui_auto_backup_reenter_cancel", SessionOptions {.bindUi = true, .bindImGui = false});
+		const fs::path saveDir = s.root / L"saves";
+		fs::create_directories(saveDir);
+		WriteBackupConfig(s.root / L"OpenLoader.toml", true, 2u, true);
+		WriteBinaryFile(saveDir / L"Hero.d2s", BuildValidD2s(0x63u, 0x11u));
+		WriteBinaryFile(saveDir / L"SharedStashSoftCoreV2.d2i", BuildValidStash(0x63u, 0x22u));
+		BindAutoBackupSymbols(s, saveDir, false);
+		s.Attach();
+
+		const backup::BackupManager mgr(saveDir);
+		s.hub.gameCreate(1);
+		s.hub.gameDestroy(1);
+		s.hub.gameCreate(2);
+		fake_game::g_charSelectPresent = true;
+		g_fakeSavesIdle.store(true, std::memory_order_release);
+		s.UiFrame(1);
+		CHECK(mgr.ListSnapshots(backup::BackupTargetKind::Character, "Hero").empty());
+		CHECK(mgr.ListSnapshots(backup::BackupTargetKind::SharedStash, "SharedStashSoftCoreV2").empty());
+		s.Stop();
+		CHECK(mgr.ListSnapshots(backup::BackupTargetKind::Character, "Hero").empty());
+		CHECK(mgr.ListSnapshots(backup::BackupTargetKind::SharedStash, "SharedStashSoftCoreV2").empty());
+		CHECK_EQ(s.host.Count("[backup] Auto-backup complete:"), size_t {0});
+	}
+
+	{
+		Session s("settings_ui_auto_backup_shutdown_drain", SessionOptions {.bindUi = true, .bindImGui = false});
+		const fs::path saveDir = s.root / L"saves";
+		fs::create_directories(saveDir);
+		WriteBackupConfig(s.root / L"OpenLoader.toml", true, 2u, true);
+		const auto preFlushD2s    = BuildValidD2s(0x63u, 0x11u);
+		const auto preFlushStash  = BuildValidStash(0x63u, 0x22u);
+		const auto postFlushD2s   = BuildValidD2s(0x63u, 0x66u);
+		const auto postFlushStash = BuildValidStash(0x63u, 0x77u);
+		WriteBinaryFile(saveDir / L"Hero.d2s", preFlushD2s);
+		WriteBinaryFile(saveDir / L"SharedStashSoftCoreV2.d2i", preFlushStash);
+		BindAutoBackupSymbols(s, saveDir, false);
+		s.Attach();
+
+		const backup::BackupManager mgr(saveDir);
+		s.hub.gameCreate(1);
+		s.hub.gameDestroy(1);
+		CHECK(mgr.ListSnapshots(backup::BackupTargetKind::Character, "Hero").empty());
+		CHECK(mgr.ListSnapshots(backup::BackupTargetKind::SharedStash, "SharedStashSoftCoreV2").empty());
+
+		WriteBinaryFile(saveDir / L"Hero.d2s", postFlushD2s);
+		WriteBinaryFile(saveDir / L"SharedStashSoftCoreV2.d2i", postFlushStash);
+		s.Stop();
+
+		const auto charSnaps  = mgr.ListSnapshots(backup::BackupTargetKind::Character, "Hero");
+		const auto stashSnaps = mgr.ListSnapshots(backup::BackupTargetKind::SharedStash, "SharedStashSoftCoreV2");
+		CHECK_EQ(charSnaps.size(), size_t {1});
+		CHECK_EQ(stashSnaps.size(), size_t {1});
+		CHECK(ReadBinaryFile(charSnaps.front().snapshotDir / L"Hero.d2s") == postFlushD2s);
+		CHECK(ReadBinaryFile(stashSnaps.front().snapshotDir / L"SharedStashSoftCoreV2.d2i") == postFlushStash);
+		CHECK_EQ(s.host.Count("[backup] Auto-backup complete:"), size_t {1});
+	}
+
+	{
+		Session s("settings_ui_auto_backup_disabled", SessionOptions {.bindUi = true, .bindImGui = false});
+		const fs::path saveDir = s.root / L"saves";
+		fs::create_directories(saveDir);
+		WriteBackupConfig(s.root / L"OpenLoader.toml", false, 2u, true);
+		WriteBinaryFile(saveDir / L"Hero.d2s", BuildValidD2s(0x63u, 0x11u));
+		WriteBinaryFile(saveDir / L"SharedStashSoftCoreV2.d2i", BuildValidStash(0x63u, 0x22u));
+		BindAutoBackupSymbols(s, saveDir, true);
+		s.Attach();
+
+		const backup::BackupManager mgr(saveDir);
+		fake_game::g_charSelectPresent = true;
+		s.hub.gameCreate(1);
+		s.hub.gameDestroy(1);
+		s.UiFrame(1);
+		s.Stop();
+		CHECK(mgr.ListSnapshots(backup::BackupTargetKind::Character, "Hero").empty());
+		CHECK(mgr.ListSnapshots(backup::BackupTargetKind::SharedStash, "SharedStashSoftCoreV2").empty());
+		CHECK_EQ(s.host.Count("[backup] Auto-backup"), size_t {0});
+	}
+}
+
+// The launch and TCP/IP session calls behind the multiplayer modal.
+namespace fake_net {
+
+struct LaunchParams {
+	char     ip[core::tcpip::kLaunchIpBufferSize];
+	uint32_t gameMode;
+	uint32_t gameFlags;
+	uint16_t port;
+};
+
+struct Listener {
+	int32_t  state      = core::tcpip::kListenerIdle;
+	int32_t  error      = 0;
+	uint32_t generation = 0;
+};
+
+LaunchParams g_params {};
+uint32_t     g_launchGameType = 0;
+uint32_t     g_joinAttempts   = 0;
+int32_t      g_sessionStatus  = core::tcpip::kClientSessionFailed;
+Listener     g_listener {};
+int          g_launches    = 0;
+int          g_disconnects = 0;
+
+void* GetLaunchParams() { return &g_params; }
+void  LaunchCharacter(uint32_t, void*) { ++g_launches; }
+int32_t  SessionStatus() { return g_sessionStatus; }
+void     Disconnect() { ++g_disconnects; }
+uint32_t JoinAttempts() { return g_joinAttempts; }
+int32_t  ListenerState(uint16_t* port, int32_t* error, uint32_t* generation) {
+	*port       = 0;
+	*error      = g_listener.error;
+	*generation = g_listener.generation;
+	return g_listener.state;
+}
+bool PortFree(uint16_t, bool, int32_t*) noexcept { return true; }
+
+core::tcpip::JoinPreflightResult g_preflight {};
+core::tcpip::JoinPreflightResult Preflight(const char*, uint16_t) noexcept { return g_preflight; }
+
+void Bind(std::map<std::string, uint64_t>& symbols) {
+	const auto address = [](auto* target) { return static_cast<uint64_t>(reinterpret_cast<uintptr_t>(target)); };
+	symbols["game.fn.get_launch_parameters"]           = address(&GetLaunchParams);
+	symbols["game.fn.frontend_launch_character"]       = address(&LaunchCharacter);
+	symbols["game.fn.net_client_session_status"]       = address(&SessionStatus);
+	symbols["game.fn.net_client_session_disconnect"]   = address(&Disconnect);
+	symbols["core.fn.tcpip_join_attempts"]             = address(&JoinAttempts);
+	symbols["core.fn.tcpip_listener_state"]            = address(&ListenerState);
+	symbols["game.var.launch_game_type"]               = address(&g_launchGameType);
+	symbols["game.field.launch_params.ip_address"]     = offsetof(LaunchParams, ip);
+	symbols["game.field.launch_params.game_mode"]      = offsetof(LaunchParams, gameMode);
+	symbols["game.field.launch_params.game_flags"]     = offsetof(LaunchParams, gameFlags);
+	symbols["game.field.launch_params.port"]           = offsetof(LaunchParams, port);
+}
+
+} // namespace fake_net
+
+// A loopback TCP listener holding a port the system picked.
+struct PortHolder {
+	SOCKET   socket_ = INVALID_SOCKET;
+	uint16_t port    = 0;
+
+	explicit PortHolder(uint32_t address, uint16_t requested = 0) {
+		WSADATA data {};
+		CHECK_EQ(WSAStartup(MAKEWORD(2, 2), &data), 0);
+		socket_ = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+		CHECK(socket_ != INVALID_SOCKET);
+		sockaddr_in bound {};
+		bound.sin_family      = AF_INET;
+		bound.sin_port        = htons(requested);
+		bound.sin_addr.s_addr = htonl(address);
+		CHECK_EQ(bind(socket_, reinterpret_cast<const sockaddr*>(&bound), sizeof(bound)), 0);
+		CHECK_EQ(listen(socket_, 1), 0);
+		int length = sizeof(bound);
+		CHECK_EQ(getsockname(socket_, reinterpret_cast<sockaddr*>(&bound), &length), 0);
+		port = ntohs(bound.sin_port);
+	}
+	PortHolder(const PortHolder&)            = delete;
+	PortHolder& operator=(const PortHolder&) = delete;
+	~PortHolder() { Release(); }
+
+	void Release() {
+		if (socket_ != INVALID_SOCKET) {
+			closesocket(socket_);
+			socket_ = INVALID_SOCKET;
+			WSACleanup();
+		}
+	}
+};
+
+struct MultiplayerModal {
+	Session& s;
+	uint64_t frame = 1;
+
+	explicit MultiplayerModal(Session& session, uint16_t hostPort = 0, const std::string& recentIp = {}) : s(session) {
+		fake_net::g_params         = {};
+		fake_net::g_launchGameType = 0;
+		fake_net::g_joinAttempts   = 0;
+		fake_net::g_sessionStatus  = core::tcpip::kClientSessionFailed;
+		fake_net::g_listener       = {};
+		fake_net::g_launches       = 0;
+		fake_net::g_disconnects    = 0;
+		fake_net::g_preflight      = {core::tcpip::JoinPreflightState::Connected, 0};
+		core::tcpip::SetJoinPreflightOverride(&fake_net::Preflight);
+		fake_net::Bind(s.host.symbols);
+		if (hostPort != 0) {
+			std::ofstream(s.root / L"OpenLoader.toml", std::ios::trunc) << "[multiplayer]\nhost_port = " << hostPort << "\n";
+		}
+		if (!recentIp.empty()) {
+			std::ofstream(s.root / L"OpenLoader.toml", std::ios::trunc)
+				<< "[multiplayer]\nrecent_ips = \"" << recentIp << "\"\n";
+		}
+		s.Attach();
+		fake_game::g_selectedOfflineCharPresent = true;
+		ShowCharacterSelect(true);
+	}
+
+	void ShowCharacterSelect(bool shown) {
+		fake_game::g_charSelectPresent = shown;
+		fake_game::g_mainMenuPresent   = shown;
+		Frame();
+	}
+
+	void Frame() { s.UiFrame(frame++); }
+
+	void Open() {
+		auto toLobby = NativeMessage("FrontEndNavigation", "ToLobby", nullptr);
+		CHECK(s.Host().Events().onUiMessage(&toLobby));
+		Frame();
+		CHECK(IsOpen());
+		ShowPanel();
+		Frame();
+	}
+
+	void ShowPanel() {
+		fake_game::g_mpPanelPresent  = true;
+		fake_game::g_mpPanel.visible = 1;
+		fake_game::g_mpPanel.active  = 1;
+	}
+
+	void Send(const char* command) {
+		auto message = NativeMessage("OpenLoaderMultiplayer", command, nullptr);
+		CHECK(s.Host().Events().onUiMessage(&message));
+		Frame();
+	}
+
+	[[nodiscard]] static bool IsOpen() { return core::multiplayer_ui::IsMultiplayerUiOpen(); }
+	[[nodiscard]] static std::string Banner() {
+		return fake_game::g_textBoxTexts[&fake_game::g_mpStatusBanner];
+	}
+	static void CheckHostTab() {
+		CHECK_EQ(int {fake_game::g_mpHostTab.visible}, 1);
+		CHECK_EQ(int {fake_game::g_mpJoinTab.visible}, 0);
+	}
+	static void CheckJoinTab(bool connecting) {
+		CHECK_EQ(int {fake_game::g_mpJoinTab.visible}, 1);
+		CHECK_EQ(int {fake_game::g_mpJoinConn.visible}, connecting ? 1 : 0);
+		CHECK_EQ(int {fake_game::g_mpJoinIdle.visible}, connecting ? 0 : 1);
+	}
+};
+
+void MultiplayerHostPortOccupied() {
+	auto       holder = std::make_unique<PortHolder>(INADDR_LOOPBACK);
+	const auto port   = holder->port;
+
+	Session          s("multiplayer_host_port_occupied", SessionOptions {.bindUi = true});
+	MultiplayerModal modal(s, port);
+	modal.Open();
+	modal.Send("Host");
+
+	CHECK(modal.IsOpen());
+	modal.CheckHostTab();
+	CHECK_EQ(fake_net::g_launches, 0);
+	CHECK(modal.Banner().starts_with("Port " + std::to_string(port) + " is unavailable (error "));
+	CHECK(modal.Banner().find("(error 0)") == std::string::npos);
+	CHECK_EQ(s.host.Count("TCP/IP host not launched"), size_t {1});
+
+	holder.reset();
+	{
+		PortHolder wildcard(INADDR_ANY, port);
+		modal.Send("Host");
+		CHECK(modal.IsOpen());
+		CHECK_EQ(fake_net::g_launches, 0);
+		CHECK_EQ(s.host.Count("TCP/IP host not launched"), size_t {2});
+	}
+
+	modal.Send("Host");
+	CHECK(!modal.IsOpen());
+	CHECK_EQ(fake_net::g_launches, 1);
+	CHECK_EQ(fake_net::g_params.gameMode, core::tcpip::kLaunchModeTcpIpHost);
+	CHECK_EQ(fake_net::g_params.port, port);
+}
+
+void MultiplayerHostListenerFailed() {
+	core::tcpip::SetHostPortProbeOverride(&fake_net::PortFree);
+	Session          s("multiplayer_host_listener_failed", SessionOptions {.bindUi = true});
+	MultiplayerModal modal(s, 4321);
+	// An earlier launch's failure must not be reported against this one.
+	fake_net::g_listener = {core::tcpip::kListenerFailed, 1, 3};
+	modal.Open();
+	modal.Send("Host");
+	CHECK(!modal.IsOpen());
+	CHECK_EQ(fake_net::g_launches, 1);
+	modal.Frame();
+	CHECK(!modal.IsOpen());
+
+	modal.ShowCharacterSelect(false);
+	fake_net::g_listener = {core::tcpip::kListenerFailed, 10048, 4};
+	modal.Frame();
+	CHECK(!modal.IsOpen());
+
+	modal.ShowCharacterSelect(true);
+	CHECK(modal.IsOpen());
+	modal.CheckHostTab();
+	CHECK_EQ(modal.Banner(), std::string("Port 4321 unavailable (error 10048). Retry."));
+	CHECK_EQ(fake_net::g_launchGameType, core::tcpip::kLaunchGameTypeSinglePlayer);
+	CHECK_EQ(fake_net::g_params.gameMode, core::tcpip::kLaunchModeSinglePlayer);
+
+	// Retry, and a failure arriving while Character Select never hid.
+	modal.Send("Host");
+	CHECK(!modal.IsOpen());
+	CHECK_EQ(fake_net::g_launches, 2);
+	fake_net::g_listener = {core::tcpip::kListenerFailed, 10013, 5};
+	modal.Frame();
+	CHECK(modal.IsOpen());
+	CHECK_EQ(modal.Banner(), std::string("Port 4321 unavailable (error 10013). Retry."));
+
+	// Ready settles the attempt, so a later failure is not this launch's.
+	modal.Send("Host");
+	CHECK_EQ(fake_net::g_launches, 3);
+	fake_net::g_listener = {core::tcpip::kListenerReady, 0, 6};
+	modal.Frame();
+	fake_net::g_listener = {core::tcpip::kListenerFailed, 10048, 7};
+	modal.Frame();
+	CHECK(!modal.IsOpen());
+	core::tcpip::SetHostPortProbeOverride(nullptr);
+}
+
+void MultiplayerJoinRetry() {
+	const std::string failed = "Failed to connect to 127.0.0.1:4000.";
+	Session           s("multiplayer_join_retry", SessionOptions {.bindUi = true});
+	MultiplayerModal  modal(s);
+	fake_net::g_joinAttempts = 5;
+	modal.Open();
+	modal.Send("TabJoin");
+
+	modal.Send("Join");
+	CHECK_EQ(fake_net::g_launches, 1);
+	modal.CheckJoinTab(true);
+	Sleep(2100);
+	modal.Frame();
+	modal.CheckJoinTab(true);
+	CHECK_EQ(fake_net::g_disconnects, 0);
+
+	fake_net::g_joinAttempts = 6;
+	modal.Frame();
+	CHECK(modal.IsOpen());
+	modal.CheckJoinTab(false);
+	CHECK_EQ(fake_net::g_disconnects, 1);
+	CHECK_EQ(modal.Banner(), failed);
+	CHECK_EQ(fake_net::g_launchGameType, core::tcpip::kLaunchGameTypeSinglePlayer);
+
+	// Retry clears the banner; the Cancel button returns to an idle tab without one.
+	modal.Send("Join");
+	CHECK_EQ(fake_net::g_launches, 2);
+	modal.CheckJoinTab(true);
+	CHECK_EQ(modal.Banner(), std::string());
+	modal.Send("CancelConnect");
+	CHECK(modal.IsOpen());
+	modal.CheckJoinTab(false);
+	CHECK_EQ(fake_net::g_disconnects, 2);
+	CHECK_EQ(modal.Banner(), std::string());
+	CHECK_EQ(fake_net::g_launchGameType, core::tcpip::kLaunchGameTypeSinglePlayer);
+
+	modal.Send("Join");
+	CHECK_EQ(fake_net::g_launches, 3);
+	CHECK(s.Host().Events().onKeyEvent(VK_ESCAPE, true));
+	modal.Frame();
+	CHECK(modal.IsOpen());
+	modal.CheckJoinTab(false);
+	CHECK_EQ(fake_net::g_disconnects, 3);
+	CHECK_EQ(modal.Banner(), std::string());
+
+	// A session seen pending fails at once even without a new join attempt.
+	modal.Send("Join");
+	fake_net::g_sessionStatus = core::tcpip::kClientSessionPending;
+	modal.Frame();
+	fake_net::g_sessionStatus = core::tcpip::kClientSessionFailed;
+	modal.Frame();
+	modal.CheckJoinTab(false);
+	CHECK_EQ(fake_net::g_disconnects, 4);
+	CHECK_EQ(modal.Banner(), failed);
+
+	modal.Send("Join");
+	CHECK_EQ(fake_net::g_launches, 5);
+	fake_net::g_sessionStatus = core::tcpip::kClientSessionConnected;
+	modal.Frame();
+	CHECK(!modal.IsOpen());
+	CHECK_EQ(fake_net::g_disconnects, 4);
+
+	// In game, then back on Character Select: idle again.
+	modal.ShowCharacterSelect(false);
+	fake_net::g_sessionStatus = core::tcpip::kClientSessionFailed;
+	modal.ShowCharacterSelect(true);
+	modal.Open();
+	modal.CheckJoinTab(false);
+	CHECK_EQ(modal.Banner(), std::string());
+	CHECK_EQ(fake_net::g_launchGameType, core::tcpip::kLaunchGameTypeSinglePlayer);
+}
+
+void MultiplayerJoinPreflight() {
+	using State = core::tcpip::JoinPreflightState;
+	const std::string endpoint = "127.0.0.1:4000";
+	Session           s("multiplayer_join_preflight", SessionOptions {.bindUi = true});
+	MultiplayerModal  modal(s);
+	modal.Open();
+	modal.Send("TabJoin");
+
+	const auto checkIdle = [&](const std::string& banner) {
+		CHECK(modal.IsOpen());
+		modal.CheckJoinTab(false);
+		CHECK_EQ(modal.Banner(), banner);
+		CHECK_EQ(fake_net::g_launches, 0);
+		CHECK_EQ(fake_net::g_disconnects, 0);
+		CHECK_EQ(fake_net::g_launchGameType, core::tcpip::kLaunchGameTypeSinglePlayer);
+	};
+	const auto joinPending = [&] {
+		fake_net::g_preflight = {State::Pending, 0};
+		modal.Send("Join");
+		modal.Frame();
+		modal.CheckJoinTab(true);
+		CHECK_EQ(modal.Banner(), std::string());
+		CHECK_EQ(fake_net::g_launches, 0);
+	};
+
+	joinPending();
+	modal.Send("CancelConnect");
+	checkIdle({});
+	fake_net::g_preflight = {State::Connected, 0};
+	modal.Frame();
+	checkIdle({});
+
+	joinPending();
+	CHECK(s.Host().Events().onKeyEvent(VK_ESCAPE, true));
+	modal.Frame();
+	checkIdle({});
+
+	const std::string refused = "Failed to connect to " + endpoint + " (error 10061).";
+	joinPending();
+	fake_net::g_preflight = {State::Failed, 10061};
+	modal.Frame();
+	checkIdle(refused);
+
+	fake_net::g_preflight = {State::Failed, 10051};
+	modal.Send("Join");
+	checkIdle("Failed to connect to " + endpoint + " (error 10051).");
+
+	joinPending();
+	Sleep(2100);
+	modal.Frame();
+	modal.CheckJoinTab(true);
+	Sleep(8000);
+	modal.Frame();
+	checkIdle("Failed to connect to " + endpoint + " (timed out).");
+	CHECK_EQ(s.host.Count("Connection to " + endpoint + " timed out."), size_t {1});
+
+	// Leaving Character Select drops the attempt; a late answer must not launch it.
+	joinPending();
+	modal.ShowCharacterSelect(false);
+	fake_net::g_preflight = {State::Connected, 0};
+	modal.ShowCharacterSelect(true);
+	modal.Open();
+	checkIdle({});
+
+	joinPending();
+	fake_net::g_preflight = {State::Connected, 0};
+	modal.Frame();
+	modal.CheckJoinTab(true);
+	CHECK_EQ(fake_net::g_launches, 1);
+	CHECK_EQ(fake_net::g_params.gameMode, core::tcpip::kLaunchModeTcpIpClient);
+	CHECK_EQ(fake_net::g_params.port, uint16_t {4000});
+	CHECK_EQ(std::string(fake_net::g_params.ip), std::string("127.0.0.1"));
+	modal.Send("CancelConnect");
+	CHECK_EQ(fake_net::g_disconnects, 1);
+}
+
+// Real sockets: a port nobody listens on, then one that accepts.
+void MultiplayerJoinSocket() {
+	auto             holder = std::make_unique<PortHolder>(INADDR_LOOPBACK);
+	const uint16_t   port   = holder->port;
+	const std::string endpoint = "127.0.0.1:" + std::to_string(port);
+	holder.reset();
+
+	Session          s("multiplayer_join_socket", SessionOptions {.bindUi = true});
+	MultiplayerModal modal(s, 0, endpoint);
+	core::tcpip::SetJoinPreflightOverride(nullptr);
+	modal.Open();
+	modal.Send("TabJoin");
+
+	const auto pumpUntil = [&](const auto& done) {
+		for (int i = 0; i < 160 && !done(); ++i) {
+			Sleep(50);
+			modal.Frame();
+		}
+		CHECK(done());
+	};
+
+	modal.Send("Join");
+	pumpUntil([&] { return !modal.Banner().empty(); });
+	CHECK(modal.IsOpen());
+	modal.CheckJoinTab(false);
+	CHECK(modal.Banner().starts_with("Failed to connect to " + endpoint + " (error "));
+	CHECK(modal.Banner().find("(error 0)") == std::string::npos);
+	CHECK_EQ(fake_net::g_launches, 0);
+
+	PortHolder listener(INADDR_LOOPBACK, port);
+	modal.Send("Join");
+	pumpUntil([&] { return fake_net::g_launches != 0; });
+	CHECK_EQ(fake_net::g_launches, 1);
+	CHECK_EQ(fake_net::g_params.port, port);
+	CHECK_EQ(modal.Banner(), std::string());
 }
 
 }
@@ -1312,7 +2748,17 @@ int main(int argc, char** argv) {
 		{"settings_ui_gear_opens_game_creation", SettingsUiGearOpensGameCreation},
 		{"settings_ui_tab_switch_hides_and_restores_native", SettingsUiTabSwitchHidesAndRestoresNative},
 		{"settings_ui_f10_charselect_toggle", SettingsUiF10CharSelectToggle},
-		{"settings_ui_native_fault_latch", SettingsUiNativeFaultLatch}};
+		{"settings_ui_native_fault_latch", SettingsUiNativeFaultLatch},
+		{"settings_ui_auto_backup_waits_for_frontend_and_saves_idle", SettingsUiAutoBackupWaitsForFrontendAndSavesIdle},
+		{"settings_ui_auto_backup_shutdown_drain_and_reenter_cancel", SettingsUiAutoBackupShutdownDrainAndReenterCancel},
+		{"ui_message_non_matching_skips_bogus_text", UiMessageNonMatchingSkipsBogusText},
+		{"ui_message_bounded_text_read", UiMessageBoundedTextRead},
+		{"ui_message_reader_seh_fault_latch", UiMessageReaderSehFaultLatch},
+		{"multiplayer_host_port_occupied", MultiplayerHostPortOccupied},
+		{"multiplayer_host_listener_failed", MultiplayerHostListenerFailed},
+		{"multiplayer_join_retry", MultiplayerJoinRetry},
+		{"multiplayer_join_preflight", MultiplayerJoinPreflight},
+		{"multiplayer_join_socket", MultiplayerJoinSocket}};
 	const auto scenario = argc > 1 ? scenarios.find(argv[1]) : scenarios.end();
 	if (scenario == scenarios.end()) {
 		std::fprintf(stderr, "usage: ol_family_ui_contract_tests <scenario>\n");

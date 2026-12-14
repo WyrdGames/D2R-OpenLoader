@@ -21,6 +21,8 @@ ol_frontend_tests(input
         input_dispatch_order
         input_dispatch_modifier_exact
         input_callback_invalid_result
+        input_callback_raises
+        input_release_callback_raises
         input_owner_quiesce
         input_owner_finalize
         input_finalize_waits_for_callback
@@ -34,4 +36,8 @@ ol_frontend_tests(input
         input_bindings_save
         input_bindings_write_failure
         input_detach_clears_instance
-        plugin_input_scenario)
+        plugin_input_scenario
+        input_controls_enum_snapshot
+        input_controls_assign_and_persist
+        input_controls_clear_and_text
+        input_controls_panel_events)

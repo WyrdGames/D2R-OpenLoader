@@ -24,7 +24,7 @@ using D2RL::Items::ItemContainer;
 // The grids the private host dispatches an item activation from today; needs a live check.
 constexpr uint32_t HostDispatchedContainers = ContainerBit(ItemContainer::Inventory) | ContainerBit(ItemContainer::Cube) |
                                               ContainerBit(ItemContainer::PersonalStash) | ContainerBit(ItemContainer::SharedStash) |
-                                              ContainerBit(ItemContainer::Belt);
+                                              ContainerBit(ItemContainer::Belt) | ContainerBit(ItemContainer::CustomPage);
 
 // ItemInteraction (17), Inventory (5), and Item (15).
 class ItemFamily final : public ServiceFamily, private internal::GameEventSink {
@@ -65,7 +65,7 @@ public:
 			subscribed_ = context_.events != nullptr && context_.events->Subscribe(*this);
 		}
 		missing.clear();
-		inventory_ = CreateInventoryGame(*context_.symbols, missing);
+		inventory_ = CreateInventoryGame(*context_.symbols, services->Inventory(), context_.threads, missing);
 		if (inventory_ == nullptr) {
 			NotEnabled("Inventory (service 5)", missing);
 		} else {

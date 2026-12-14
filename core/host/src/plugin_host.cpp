@@ -6,7 +6,6 @@
 #include <openloader/api/ol_dispatch.h>
 #include <openloader/gamedata/gamedata.h>
 #include <openloader/runtime/runtime_services.h>
-#include <openloader/runtime/seam_sinks.h>
 
 #include <openloader_internal/hook_service.h>
 #include <openloader_internal/patch_api.h>
@@ -14,6 +13,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstring>
+#include <unordered_map>
 
 namespace openloader::core {
 
@@ -103,6 +103,10 @@ public:
 					wire.reserved   = 0;
 					wire.text       = entry.text.c_str();
 					wire.anchor     = TooltipAnchorName(entry.anchor);
+					wire.region     = static_cast<uint32_t>(entry.region);
+					wire.anchorId   = static_cast<uint32_t>(entry.anchor);
+					wire.fallback   = static_cast<uint32_t>(entry.fallback);
+					wire.slot       = entry.slot;
 					visitor(&wire, userData);
 				}
 			}
@@ -116,6 +120,96 @@ private:
 	CoreEventHub& events_;
 };
 
+struct HostVirtualResourceStore {
+	std::mutex                                  mutex;
+	std::unordered_map<std::string, std::string> entries;
+};
+
+HostVirtualResourceStore& VirtualResourceStore() noexcept {
+	static HostVirtualResourceStore store;
+	return store;
+}
+
+std::string NormalizeVirtualResourcePath(std::string_view raw) {
+	std::string out;
+	out.reserve(raw.size());
+	for (char c : raw) {
+		if (c == '\\') {
+			c = '/';
+		} else if (c >= 'A' && c <= 'Z') {
+			c = static_cast<char>(c - 'A' + 'a');
+		}
+		out.push_back(c);
+	}
+	const size_t first = out.find_first_not_of('/');
+	if (first == std::string::npos) {
+		return {};
+	}
+	if (first > 0) {
+		out.erase(0, first);
+	}
+	return out;
+}
+
+runtime::RuntimeServices* SessionRuntimeServices(const Core* core) noexcept {
+	runtime::RuntimeServices* services = runtime::ActiveRuntimeServices();
+	return services != nullptr && &services->Core() == core ? services : nullptr;
+}
+
+}
+
+void RegisterHostVirtualResource(std::string virtualPath, std::string content) {
+	std::string key = NormalizeVirtualResourcePath(virtualPath);
+	if (key.empty()) {
+		return;
+	}
+	auto& store = VirtualResourceStore();
+	std::lock_guard<std::mutex> lock(store.mutex);
+	store.entries.insert_or_assign(std::move(key), std::move(content));
+}
+
+void UnregisterHostVirtualResource(std::string_view virtualPath) {
+	const std::string key = NormalizeVirtualResourcePath(virtualPath);
+	if (key.empty()) {
+		return;
+	}
+	auto& store = VirtualResourceStore();
+	std::lock_guard<std::mutex> lock(store.mutex);
+	store.entries.erase(key);
+}
+
+int32_t TryReadHostVirtualResource(const char* virtualPath, void* buffer, size_t bufferCapacity,
+                                   size_t* outBytesRead) noexcept {
+	if (outBytesRead == nullptr) {
+		return OL_ERR_INVALID_ARG;
+	}
+	*outBytesRead = 0;
+	if (virtualPath == nullptr || (buffer == nullptr && bufferCapacity != 0)) {
+		return OL_ERR_INVALID_ARG;
+	}
+	try {
+		const std::string key = NormalizeVirtualResourcePath(virtualPath);
+		if (key.empty()) {
+			return OL_ERR_NOT_FOUND;
+		}
+		auto& store = VirtualResourceStore();
+		std::lock_guard<std::mutex> lock(store.mutex);
+		const auto it = store.entries.find(key);
+		if (it == store.entries.end()) {
+			return OL_ERR_NOT_FOUND;
+		}
+		const std::string& content = it->second;
+		*outBytesRead              = content.size();
+		if (content.size() > bufferCapacity) {
+			return OL_ERR_BUFFER_TOO_SMALL;
+		}
+		if (!content.empty()) {
+			std::memcpy(buffer, content.data(), content.size());
+		}
+		return OL_OK;
+	} catch (...) {
+		return OL_ERR_INTERNAL;
+	}
 }
 
 void HostLogSink::Write(LogLevel level, std::string_view message) noexcept {
@@ -159,11 +253,21 @@ HostSession::HostSession(internal::Registry& registry, const internal::AttachSna
 		return services != nullptr && services->lifecycle.InActiveGame();
 	};
 	options.enableCrashDumps = settings_.crashDumps;
+	options.hostConfigPath   = Utf8Path(attach.configPath);
 	core_                    = std::make_unique<Core>(std::move(options));
 	tables_.Bind(core_.get());
 	workers_.onStuck = [this](const std::string& name) {
 		const std::string line = "OL-WORKER-STUCK " + name;
 		host_.log(OL_LOG_ERROR, "plugin-host", line.c_str());
+	};
+	workers_.onFault = [this](uint64_t owner, const std::string& name, const api::FaultCapture& fault) {
+		try {
+			const std::string line = "OL-WORKER-FAULT " + name;
+			host_.log(OL_LOG_ERROR, "plugin-host", line.c_str());
+			const D2RL::PluginContext* context = core_->FindOwnerContext(owner);
+			core_->HandleRuntimeFault(context, "worker '" + name + "'", &fault);
+		} catch (...) {
+		}
 	};
 	for (const std::string& warning : settings_.warnings) {
 		log_.Write(LogLevel::Warn, "OpenLoader.toml: " + warning);
@@ -228,9 +332,8 @@ bool HostSession::Link() {
 		Unlink();
 		return false;
 	}
-	ownedSinks_.push_back(std::make_unique<ShutdownSink>(*this));
-	ownedSinks_.push_back(std::make_unique<runtime::LifecycleServiceSink>(services->lifecycle));
-	ownedSinks_.push_back(std::make_unique<runtime::ThreadServiceSink>(services->thread));
+	// Single coordinated sink brackets SDK and Open API callbacks inside runtime session and shutdown windows.
+	ownedSinks_.push_back(std::make_unique<OpenLifecycleSink>(*this));
 	for (const auto& sink : ownedSinks_) {
 		if (!hub_->addSink(*sink)) {
 			Unlink();
@@ -272,8 +375,67 @@ void HostSession::ReleaseFamilies() noexcept {
 	}
 }
 
-void HostSession::ShutdownSink::onShutdown() noexcept {
+void HostSession::OpenLifecycleSink::onFrame(uint64_t frameIndex) noexcept {
+	try {
+		if (session_.core_ != nullptr) {
+			session_.core_->OpenApi().Events().FireGameFrame(frameIndex);
+		}
+	} catch (...) {
+	}
+}
+
+void HostSession::OpenLifecycleSink::onUiFrame(uint64_t frameIndex) noexcept {
+	try {
+		if (session_.core_ != nullptr) {
+			session_.core_->RunOpenOverlayFrame(frameIndex);
+		}
+	} catch (...) {
+	}
+}
+
+void HostSession::OpenLifecycleSink::onGameCreate(uint32_t sessionId) noexcept {
+	if (runtime::RuntimeServices* services = SessionRuntimeServices(session_.core_.get())) {
+		services->lifecycle.BeginGameSession();
+		services->thread.BeginSession(sessionId);
+		services->lifecycle.DispatchGameJoined();
+	}
+	try {
+		if (session_.core_ != nullptr) {
+			session_.core_->OpenApi().Events().FireSessionCreate(sessionId);
+		}
+	} catch (...) {
+	}
+}
+
+void HostSession::OpenLifecycleSink::onGameDestroy(uint32_t sessionId) noexcept {
+	if (runtime::RuntimeServices* services = SessionRuntimeServices(session_.core_.get())) {
+		services->lifecycle.DispatchGameLeft();
+	}
+	try {
+		if (session_.core_ != nullptr) {
+			session_.core_->OpenApi().Events().FireSessionDestroy(sessionId);
+		}
+	} catch (...) {
+	}
+	if (runtime::RuntimeServices* services = SessionRuntimeServices(session_.core_.get())) {
+		services->lifecycle.EndGameSession();
+		services->thread.EndSession(sessionId);
+	}
+}
+
+void HostSession::OpenLifecycleSink::onShutdown() noexcept {
+	try {
+		if (session_.core_ != nullptr) {
+			session_.core_->OpenApi().SetPhase(OL_PHASE_SHUTDOWN);
+			session_.core_->OpenApi().Events().FireShutdown();
+		}
+	} catch (...) {
+	}
 	session_.workers_.StopAll();
+	if (runtime::RuntimeServices* services = SessionRuntimeServices(session_.core_.get())) {
+		services->lifecycle.Shutdown();
+		services->thread.Shutdown();
+	}
 }
 
 int32_t HostSession::loadAll() noexcept {
@@ -322,20 +484,37 @@ void HostSession::LoadScopes(const LaunchScope& launch) {
 	if (!attach_.pluginDir.empty()) {
 		log_.Write(LogLevel::Warn, "The supplied plugin directory is not used: plugins load from the game folder's scopes.");
 	}
-	if (!settings_.dependencies.empty()) {
-		log_.Write(LogLevel::Warn, "[plugins.requires] is not applied when plugins load from the game folder's scopes.");
-	}
 	report_ = core_->LoadStartupPlugins(startup.loader);
 }
 
 void HostSession::attachEnded() noexcept {
+	if (core_ == nullptr) {
+		return;
+	}
 	core_->OpenApi().SetPhase(OL_PHASE_RUNNING);
+	if (!readyFired_.exchange(true)) {
+		try {
+			core_->OpenApi().Events().FireReady();
+		} catch (...) {
+		}
+	}
 }
 
 void HostSession::unloadAll() noexcept {
 	try {
+		// Detach game string hooks before tearing down all plugins on host shutdown:
+		// during process exit the game's VFS/CASC may already be torn down, so
+		// RefreshStringsAfterRemoval must not call back into game file readers.
+		if (runtime::RuntimeServices* services = runtime::ActiveRuntimeServices()) {
+			services->SetGameHooks(nullptr);
+		}
 		if (core_ != nullptr) {
-			core_->UnloadLoadedPlugins(true);
+			// Run every plugin's unload export (joining managed threads such as
+			// d2rl-enemy-health-bars.dll's worker) without calling FreeLibrary:
+			// plugins without an unload export (e.g. statbook.dll) may still have
+			// live raw worker threads until ExitProcess terminates peer threads,
+			// so unmapping their code pages here would cause an execute AV.
+			core_->UnloadLoadedPlugins(/*freeLibrary=*/false);
 		}
 	} catch (...) {
 	}
@@ -349,6 +528,14 @@ size_t HostSession::loadedCount() const noexcept {
 	}
 }
 
+void HostSession::registerHostVirtualResource(std::string virtualPath, std::string content) {
+	RegisterHostVirtualResource(std::move(virtualPath), std::move(content));
+}
+
+void HostSession::unregisterHostVirtualResource(std::string_view virtualPath) {
+	UnregisterHostVirtualResource(virtualPath);
+}
+
 int32_t HostSession::readPluginResource(const char* virtualPath, void* buffer, size_t bufferCapacity,
                                         size_t* outBytesRead) noexcept {
 	if (outBytesRead == nullptr) {
@@ -359,6 +546,10 @@ int32_t HostSession::readPluginResource(const char* virtualPath, void* buffer, s
 		return OL_ERR_INVALID_ARG;
 	}
 	try {
+		const int32_t hostStatus = TryReadHostVirtualResource(virtualPath, buffer, bufferCapacity, outBytesRead);
+		if (hostStatus != OL_ERR_NOT_FOUND) {
+			return hostStatus;
+		}
 		runtime::RuntimeServices* services = runtime::ActiveRuntimeServices();
 		if (services == nullptr) {
 			return OL_ERR_UNAVAILABLE;

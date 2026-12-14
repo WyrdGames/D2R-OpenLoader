@@ -156,6 +156,23 @@ public:
 	[[nodiscard]] uint32_t ApplyGrid(void* widget, const PanelPageGrid& grid) noexcept;
 	[[nodiscard]] bool GridAcceptsPage(const void* widget, const PanelPageGrid& page) noexcept;
 	[[nodiscard]] bool PlayerPageOpenWithStockInventory() noexcept;
+	struct ControllerRouteSnapshot {
+		uint32_t    placement = 0;
+		uint32_t    flags     = 0;
+		std::string panelName;
+		std::string labelKey;
+		bool        dirty     = false;
+		bool        applied   = false;
+		bool        active    = false;
+	};
+
+	[[nodiscard]] bool VisitActiveChildLayouts(uint32_t stockPanel, bool controllerLayout,
+	                                           void (*visitor)(const char* fullName, void* userData),
+	                                           void* userData) const noexcept;
+	[[nodiscard]] bool VisitControllerRoutes(bool clearDirty,
+	                                         void (*visitor)(const ControllerRouteSnapshot& route, void* userData),
+	                                         void* userData) noexcept;
+	[[nodiscard]] bool SetControllerRouteActive(bool active) noexcept;
 
 	// Inspection for tests and diagnostics.
 	[[nodiscard]] size_t PanelCount() const;
@@ -183,11 +200,13 @@ public:
 	};
 	struct InspectedChild {
 		core::OwnerKey                  owner;
-		uint64_t                        handle = 0;
-		uint32_t                        thread = 0;
-		uint32_t                        flags  = 0;
-		D2RL::Panels::RegistrationState state  = D2RL::Panels::RegistrationState::Unknown;
+		uint64_t                        handle     = 0;
+		uint32_t                        thread     = 0;
+		uint32_t                        flags      = 0;
+		uint32_t                        stockPanel = 0;
+		D2RL::Panels::RegistrationState state      = D2RL::Panels::RegistrationState::Unknown;
 		std::string                     localId;
+		std::string                     fullName;
 	};
 	struct InspectedRoute {
 		core::OwnerKey                  owner;
@@ -230,21 +249,25 @@ private:
 
 	struct ChildRecord {
 		core::OwnerKey                  owner;
-		uint64_t                        handle = 0;
-		uint32_t                        thread = 0;
-		uint32_t                        flags  = 0;
-		D2RL::Panels::RegistrationState state  = D2RL::Panels::RegistrationState::Staged;
+		uint64_t                        handle     = 0;
+		uint32_t                        thread     = 0;
+		uint32_t                        flags      = 0;
+		uint32_t                        stockPanel = 0;
+		D2RL::Panels::RegistrationState state      = D2RL::Panels::RegistrationState::Staged;
 		std::string                     localId;
+		std::string                     fullName;
 	};
 
 	struct RouteRecord {
 		core::OwnerKey                  owner;
-		uint64_t                        handle  = 0;
-		uint32_t                        thread  = 0;
-		D2RL::Panels::RegistrationState state   = D2RL::Panels::RegistrationState::Staged;
+		uint64_t                        handle    = 0;
+		uint32_t                        thread    = 0;
+		uint32_t                        placement = 0;
+		uint32_t                        flags     = 0;
+		D2RL::Panels::RegistrationState state     = D2RL::Panels::RegistrationState::Staged;
 		std::shared_ptr<PanelRecord>    panel;
 		std::string                     label;
-		bool                            applied = false;
+		bool                            applied   = false;
 	};
 
 	std::shared_ptr<PanelRecord> FindPanelLocked(uint64_t handle) const;

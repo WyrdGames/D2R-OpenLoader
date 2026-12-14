@@ -14,36 +14,38 @@
 #include <sys/resource.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#if defined(__SANITIZE_ADDRESS__)
+#include <sanitizer/asan_interface.h>
+#endif
 
 namespace oracle {
 
 namespace {
 
-// Ordinals that touched an unbound game or loader-host variable; sized for the loader's ordinal range, and an ordinal past
-// it shares a slot, which only isolates a call that did not need it.
-constexpr size_t kGuardOrds = 16384;
+// Ordinals isolated into throwaway probes after hitting an unbound variable or faulting; modulo keeps the table bounded.
+constexpr size_t kIsolateOrds = 16384;
 
 struct Shared {
     volatile int64_t cur;
     volatile int64_t reported;
     volatile uint64_t fault_addr;
     volatile int fault_sig;
-    // A guard fault outside a throwaway process: the worker is left to die and the checkpoint isolates the ordinal.
+    // Set when a guard fault happens outside a throwaway process so the checkpoint isolates the ordinal.
     volatile int guard_hit;
-    volatile uint8_t guard_ord[kGuardOrds];
+    volatile uint8_t isolate_ord[kIsolateOrds];
     RawPointers raw;
     hook::Sink sink;
 };
 
 Shared *g_sh = nullptr;
-// Set only inside a throwaway process, after its fork, and never in shared memory: the live worker and every checkpoint keep 0,
-// so a guard fault there can never be retried, whatever a throwaway process did before it.
+// Per-call flags marking calls already reported with no worker state change so batch restarts never re-fork them.
+volatile uint8_t *g_skip_replay = nullptr;
+// Process-local retry gate: set only inside a throwaway child, never in the live worker or checkpoint.
 volatile sig_atomic_t g_retry_in_this_process = 0;
-// A guard fault was retried in this (throwaway) process.
 volatile sig_atomic_t g_retried = 0;
 constexpr size_t kAltStack = 256 * 1024;
-// Exit status of a throwaway process whose call went past a guard slot.
 constexpr int kExitRetried = 10;
+constexpr int kExitClean = 11;
 
 void on_fault(int sig, siginfo_t *info, void *) {
     const uint64_t addr = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(info->si_addr));
@@ -104,7 +106,30 @@ bool write_all(int fd, const std::string &s) {
     return true;
 }
 
-bool near(uint64_t fault, uint64_t base) { return fault + 0x1000 >= base && fault < base + 0x100000; }
+bool near_window(uint64_t fault, uint64_t base, uint64_t below, uint64_t above) {
+    return fault >= base ? (fault - base < above) : (base - fault <= below);
+}
+
+bool near_fault(uint64_t fault, uint64_t base) {
+    constexpr uint64_t kBelow = 0x1000;
+    constexpr uint64_t kAbove = 0x100000;
+    if (near_window(fault, base, kBelow, kAbove)) return true;
+#if defined(__SANITIZE_ADDRESS__)
+    size_t scale = 0, offset = 0;
+    __asan_get_shadow_mapping(&scale, &offset);
+    if (scale < 64) {
+        const uint64_t lo_raw = base > kBelow ? base - kBelow : 0;
+        const uint64_t hi_raw = base <= ~uint64_t{0} - kAbove ? base + kAbove - 1 : ~uint64_t{0};
+        const uint64_t lo_sh = lo_raw >> scale;
+        const uint64_t hi_sh = hi_raw >> scale;
+        const uint64_t off = static_cast<uint64_t>(offset);
+        if (lo_sh <= ~uint64_t{0} - off && hi_sh <= ~uint64_t{0} - off &&
+            fault >= lo_sh + off && fault <= hi_sh + off)
+            return true;
+    }
+#endif
+    return false;
+}
 
 std::string missed() { return std::string(g_sh->sink.names, g_sh->sink.len); }
 
@@ -152,10 +177,10 @@ Outcome crash_outcome(const Call &c, const Engine &engine, int status, unsigned 
         if (engine.opaque_handle(fault))
             return out(kUnreplayable, "dereferenced an opaque game handle returned by a passthrough slot");
         for (int k = 0; k < kArgSlots; ++k)
-            if ((g_sh->raw.mask >> k & 1u) && near(fault, g_sh->raw.value[static_cast<size_t>(k)]))
+            if ((g_sh->raw.mask >> k & 1u) && near_fault(fault, g_sh->raw.value[static_cast<size_t>(k)]))
                 return out(kUnreplayable, "ptr arg" + std::to_string(k) + " faulted (documented as a pointer; the capture typed it as an integer)");
         for (uint32_t k = 0; k < g_sh->raw.unrecorded; ++k)
-            if (near(fault, g_sh->raw.unrecorded_value[k]))
+            if (near_fault(fault, g_sh->raw.unrecorded_value[k]))
                 return out(kUnreplayable, std::string("read game memory the trace did not dump, through ") + g_sh->raw.unrecorded_name[k]);
         return out(kCrash, std::string(strsignal(sig)) + " at " + hex(fault));
     }
@@ -174,7 +199,7 @@ struct Chain {
         g_sh->reported = static_cast<int64_t>(i);
     }
 
-    static size_t guard_slot(const Call &c) { return c.ord % kGuardOrds; }
+    static size_t isolate_slot(const Call &c) { return c.ord % kIsolateOrds; }
 
     // Replays call i in this process and returns its verdict. A call that looked up an unbound binding is needs_game whatever it did.
     Outcome run_call(size_t i) {
@@ -193,12 +218,7 @@ struct Chain {
         return annotate_registration_miss(c, engine, std::move(o));
     }
 
-    // An ordinal that reached an unbound variable runs in a throwaway process: the retry past the guard (the variable reads as
-    // zeros) may take the core down a path the game would not, and whatever that path changes must not reach a later call.
-    // Only the throwaway process may retry. When it finishes without having reached an unbound variable, its effects are those
-    // of the real call, and the call runs again here, with no retry, and that live run's outcome is the call's verdict: the
-    // throwaway process's own run is only a probe and reports nothing. A fault in the rerun kills the worker, and the checkpoint
-    // reports that guard miss for the call.
+    // Probes an isolated ordinal in a throwaway child so faults and guard retries never kill or pollute the live worker; clean probes rerun live.
     void run_throwaway(size_t i) {
         const Call &c = trace.calls[i];
         pid_t pid = fork();
@@ -207,20 +227,29 @@ struct Chain {
             g_retry_in_this_process = 1;
             g_retried = 0;
             const Outcome o = run_call(i);
-            if (!g_retried) _exit(0);
+            if (!g_retried) _exit(kExitClean);
             emit(i, o);
             _exit(kExitRetried);
         }
         int status = 0;
         while (waitpid(pid, &status, 0) < 0)
             if (errno != EINTR) _exit(7);
-        if (WIFEXITED(status) && WEXITSTATUS(status) == kExitRetried) return;
-        if (WIFEXITED(status) && WEXITSTATUS(status) == 0) {
+        g_sh->sink.in_call = 0;
+        if (WIFEXITED(status) && WEXITSTATUS(status) == 5) _exit(5);
+        if (WIFEXITED(status) && WEXITSTATUS(status) == kExitRetried) {
+            if (g_skip_replay) g_skip_replay[i] = 1;
+            return;
+        }
+        if (WIFEXITED(status) && WEXITSTATUS(status) == kExitClean) {
             g_sh->sink.len = 0;
+            g_sh->fault_sig = 0;
+            g_sh->raw = RawPointers{};
+            hook::arm();
             emit(i, run_call(i));
             return;
         }
         emit(i, crash_outcome(c, engine, status, opt.timeout_s));
+        if (g_skip_replay) g_skip_replay[i] = 1;
     }
 
     size_t work(size_t begin, const std::set<size_t> &skip) {
@@ -229,7 +258,7 @@ struct Chain {
         const size_t n = trace.calls.size();
         for (size_t i = begin; i < n; ++i) {
             if (i > begin && (i - begin) % opt.batch == 0) return i;
-            if (skip.count(i)) continue;
+            if (skip.count(i) || (g_skip_replay && g_skip_replay[i])) continue;
             const Call &c = trace.calls[i];
             if (auto pre = engine.settle(c)) {
                 emit(i, *pre);
@@ -240,7 +269,7 @@ struct Chain {
             g_sh->raw = RawPointers{};
             hook::arm();
             dprintf(STDERR_FILENO, "== seq %llu ord %u\n", static_cast<unsigned long long>(c.seq), c.ord);
-            if (g_sh->guard_ord[guard_slot(c)]) {
+            if (g_sh->isolate_ord[isolate_slot(c)]) {
                 run_throwaway(i);
                 continue;
             }
@@ -276,19 +305,17 @@ struct Chain {
                 if (WIFEXITED(status) && WEXITSTATUS(status) == 0) _exit(0);
                 if (g_sh->cur < 0) _exit(8);
                 size_t j = static_cast<size_t>(g_sh->cur);
+                volatile uint8_t &known = g_sh->isolate_ord[isolate_slot(trace.calls[j])];
                 if (g_sh->guard_hit && WIFSIGNALED(status)) {
                     g_sh->guard_hit = 0;
-                    volatile uint8_t &known = g_sh->guard_ord[guard_slot(trace.calls[j])];
                     if (!known) {
-                        // The call reached an unbound variable outside a throwaway process. Its ordinal runs in throwaway processes
-                        // from here on; the batch starts again from the checkpoint without the call's effects.
                         known = 1;
                         continue;
                     }
-                    // An ordinal already known to reach one did so again where nothing may retry (a throwaway process saw a clean
-                    // run, and this one did not): the call's verdict was reported by that process, and it is not applied.
                 }
                 emit(j, crash_outcome(trace.calls[j], engine, status, opt.timeout_s));
+                known = 1;
+                if (g_skip_replay) g_skip_replay[j] = 1;
                 skip.insert(j);
             }
         }
@@ -331,8 +358,17 @@ bool run_isolated(const Trace &trace, Engine &engine, const RunOptions &opt, std
         close(err_fd);
         return *error = std::string("mmap: ") + std::strerror(errno), false;
     }
+    const size_t skip_bytes = trace.calls.empty() ? 1 : trace.calls.size();
+    void *skip_mem = mmap(nullptr, skip_bytes, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    if (skip_mem == MAP_FAILED) {
+        munmap(mem, sizeof(Shared));
+        close(fd);
+        close(err_fd);
+        return *error = std::string("mmap: ") + std::strerror(errno), false;
+    }
     g_sh = new (mem) Shared{};
     g_sh->reported = -1;
+    g_skip_replay = static_cast<volatile uint8_t *>(skip_mem);
     hook::set_sink(&g_sh->sink);
     prctl(PR_SET_CHILD_SUBREAPER, 1);
     // A core dump of a sanitizer-sized worker costs seconds per crash; forks inherit both settings.
@@ -370,6 +406,8 @@ bool run_isolated(const Trace &trace, Engine &engine, const RunOptions &opt, std
                  std::to_string(trace.calls.size()) + " calls";
     }
     hook::set_sink(nullptr);
+    munmap(skip_mem, skip_bytes);
+    g_skip_replay = nullptr;
     munmap(mem, sizeof(Shared));
     g_sh = nullptr;
     close(fd);

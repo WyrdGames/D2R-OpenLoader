@@ -2,6 +2,7 @@
 
 #include <openloader/backup/backup_manager.h>
 #include <openloader/core/mod_info.h>
+#include <openloader/core/native_ui_helpers.h>
 #include <openloader/core/settings.h>
 #include <openloader/core/toml_patch.h>
 
@@ -347,6 +348,26 @@ enum class SettingsTab : uint8_t {
 
 [[nodiscard]] constexpr bool IsOpenLoaderTab(SettingsTab tab) noexcept {
 	return tab != SettingsTab::GameCreation;
+}
+
+enum class OptionsPanelAction : uint8_t {
+	None = 0,
+	ApplyChanges,
+	ResetToDefaults,
+};
+
+[[nodiscard]] constexpr OptionsPanelAction RouteOptionsPanelMessage(
+	bool olPanelVisible, SettingsTab activeTab, std::string_view target, std::string_view command) noexcept {
+	if (!olPanelVisible || !IsOpenLoaderTab(activeTab) || target != "OptionsPanelMessage") {
+		return OptionsPanelAction::None;
+	}
+	if (command == "AcceptChanges") {
+		return OptionsPanelAction::ApplyChanges;
+	}
+	if (command == "ResetToDefaults") {
+		return OptionsPanelAction::ResetToDefaults;
+	}
+	return OptionsPanelAction::None;
 }
 
 struct SettingsPanelFrameActions {
@@ -881,13 +902,37 @@ struct ThemeScope {
 void                     PopOpenLoaderTheme(const SettingsUiImGui& ui, const ThemeScope& scope) noexcept;
 void                     DrawSectionHeader(const SettingsUiImGui& ui, const char* title) noexcept;
 
-void RenderGeneralTab(const SettingsUiImGui& ui, SettingsDraftState& state, const SettingsUiRuntimeContext& ctx) noexcept;
-void RenderGameplayTab(const SettingsUiImGui& ui, SettingsDraftState& state, const SettingsUiRuntimeContext& ctx) noexcept;
-void RenderExtensionsTab(const SettingsUiImGui& ui, const SettingsUiRuntimeContext& ctx) noexcept;
-void RenderBackupTab(const SettingsUiImGui& ui, SettingsDraftState& state, BackupBrowserState& browser,
-                     const std::filesystem::path& activeSaveDir, bool inActiveGame,
-                     std::function<bool()> inActiveGameFn);
-void RenderAboutTab(const SettingsUiImGui& ui, const SettingsUiRuntimeContext& ctx) noexcept;
+inline constexpr size_t kMaxExtensionSlots = 8;
+
+void SyncGeneralTabWidgets(const NativeUiWidgetBindings& b, void* tabContainer, const SettingsDraftState& state,
+                           const SettingsUiRuntimeContext& ctx) noexcept;
+[[nodiscard]] bool HandleGeneralToggle(SettingsDraftState& state, std::string_view key) noexcept;
+[[nodiscard]] bool HandleGeneralStep(SettingsDraftState& state, std::string_view key, int delta) noexcept;
+
+void SyncGameplayTabWidgets(const NativeUiWidgetBindings& b, void* tabContainer,
+                            const SettingsDraftState& state) noexcept;
+[[nodiscard]] bool HandleGameplayToggle(SettingsDraftState& state, std::string_view key) noexcept;
+[[nodiscard]] bool HandleGameplayStep(SettingsDraftState& state, std::string_view key, int delta) noexcept;
+
+void SyncExtensionsTabWidgets(const NativeUiWidgetBindings& b, void* tabContainer,
+                              const SettingsUiRuntimeContext& ctx) noexcept;
+[[nodiscard]] bool HandleExtensionsAction(const SettingsUiRuntimeContext& ctx, std::string_view action) noexcept;
+
+void RefreshBackupBrowserState(BackupBrowserState& browser, const std::filesystem::path& activeSaveDir,
+                               const std::function<bool()>& inActiveGameFn);
+void SyncBackupTabWidgets(const NativeUiWidgetBindings& b, void* tabContainer, const SettingsDraftState& state,
+                          const BackupBrowserState& browser, const std::filesystem::path& activeSaveDir,
+                          bool inActiveGame) noexcept;
+[[nodiscard]] bool HandleBackupToggle(SettingsDraftState& state, std::string_view key) noexcept;
+[[nodiscard]] bool HandleBackupStep(SettingsDraftState& state, BackupBrowserState& browser, std::string_view key,
+                                    int delta) noexcept;
+[[nodiscard]] bool HandleBackupAction(SettingsDraftState& state, BackupBrowserState& browser,
+                                      const std::filesystem::path& activeSaveDir, bool inActiveGame,
+                                      const std::function<bool()>& inActiveGameFn, std::string_view action) noexcept;
+
+void SyncAboutTabWidgets(const NativeUiWidgetBindings& b, void* tabContainer,
+                         const SettingsUiRuntimeContext& ctx) noexcept;
+[[nodiscard]] bool HandleAboutAction(const SettingsUiRuntimeContext& ctx, std::string_view action) noexcept;
 
 void                   OpenShellPath(const std::filesystem::path& path) noexcept;
 void                   OpenShellUrl(const char* url) noexcept;

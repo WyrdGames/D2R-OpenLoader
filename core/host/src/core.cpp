@@ -101,6 +101,37 @@ std::pair<std::string_view, std::string_view> SplitCommand(std::string_view inpu
 	return {input.substr(0, nameEnd), input.substr(argsStart)};
 }
 
+std::vector<OrderInput> BuildOrderInputs(const std::vector<PluginCandidate>& candidates,
+                                         const std::map<std::string, std::vector<std::string>>& dependencies) {
+	std::vector<OrderInput> inputs;
+	inputs.reserve(candidates.size());
+	for (const auto& candidate : candidates) {
+		OrderInput input;
+		input.id    = candidate.id;
+		input.scope = candidate.scope;
+		const auto appendUnique = [&](std::string_view dep) {
+			if (std::find(input.dependsOn.begin(), input.dependsOn.end(), dep) == input.dependsOn.end()) {
+				input.dependsOn.push_back(std::string(dep));
+			}
+		};
+		if (const auto found = dependencies.find(candidate.id); found != dependencies.end()) {
+			for (const std::string& dep : found->second) {
+				appendUnique(dep);
+			}
+		}
+		if (candidate.kind == PluginKind::OpenApi) {
+			const OpenManifestCopy& manifest = candidate.open.manifest;
+			for (uint32_t i = 0; i < manifest.dependencyCount; ++i) {
+				if (manifest.dependencies[i].kind == OL_DEP_REQUIRES) {
+					appendUnique(manifest.dependencies[i].id);
+				}
+			}
+		}
+		inputs.push_back(std::move(input));
+	}
+	return inputs;
+}
+
 }
 
 std::vector<OwnerKey> OrderOwnersForUnload(const std::vector<OwnerKey>&                      reverseLoadOrder,
@@ -178,12 +209,31 @@ Core::Core(CoreOptions options)
 		openApi_->onGetPath = [this](ol_plugin self, uint32_t kind, char* buffer, size_t capacity, size_t* outLength) {
 			return OpenPath(self, kind, buffer, capacity, outLength);
 		};
+		openApi_->onConfigGetBool = [this](ol_plugin self, uint32_t scope, const char* key, int32_t* outValue) {
+			return OpenConfigGetBool(self, scope, key, outValue);
+		};
+		openApi_->onConfigGetInt = [this](ol_plugin self, uint32_t scope, const char* key, int64_t* outValue) {
+			return OpenConfigGetInt(self, scope, key, outValue);
+		};
+		openApi_->onConfigGetFloat = [this](ol_plugin self, uint32_t scope, const char* key, double* outValue) {
+			return OpenConfigGetFloat(self, scope, key, outValue);
+		};
+		openApi_->onConfigGetString = [this](ol_plugin self, uint32_t scope, const char* key, char* buffer, size_t capacity,
+		                                     size_t* outLength) {
+			return OpenConfigGetString(self, scope, key, buffer, capacity, outLength);
+		};
 		openServices_ = std::make_unique<OpenServices>(openApi_->Table(), openApi_->Phase());
 		openServices_->Connect(*openApi_);
+		openServices_->SetOverlayCallbackGuard(
+		    [](ol_draw_fn callback, const ol_draw_context* dc, void* userData, api::FaultCapture* fault) noexcept {
+			    return detail::GuardedOverlayDraw(callback, dc, userData, fault) == detail::CallStatus::Ok;
+		    },
+		    [this](ol_plugin owner, const api::FaultCapture& fault) { HandleOpenOverlayFault(owner, fault); });
 		openApi_->onPhaseChanged = [this](uint32_t phase) { openServices_->SetPhase(phase); };
 		openApi_->onQueryService = [this](ol_plugin, uint32_t id, uint32_t minVersion, const void** table) {
 			return openServices_->Query(id, minVersion, table);
 		};
+		SyncOpenCapabilities();
 		runtime::register_runtime_services(*this);
 		if (options_.optionalServices) {
 			frontend::register_frontend_services(*this);
@@ -244,16 +294,8 @@ LoadReport Core::LoadStartupPlugins(const LoaderSettings& settings) {
 			                         Format("Skipping %s plugins", ScopeName(scope)), DescribeScopeGate(gate, scope)));
 		}
 	}
-	if (HasExplicitPluginIds(settings.loadOrder)) {
-		LoadWithExplicitOrder(settings, enabled, report);
-	} else {
-		for (const auto scope : {D2RL::LoadScope::Mod, D2RL::LoadScope::Global}) {
-			if (std::find(enabled.begin(), enabled.end(), scope) != enabled.end()) {
-				LoadScopeDirect(settings, scope, report);
-			}
-		}
-	}
-	FinishLoadRound(report);
+	const size_t excluded = LoadEnabledScopes(settings, enabled, report);
+	FinishLoadRound(report, excluded);
 	return report;
 }
 
@@ -283,37 +325,7 @@ void Core::FinishLoadRound(const LoadReport& report, size_t excluded) {
 	openApi_->Events().FireAllLoaded(static_cast<uint32_t>(report.Count(LoadEventKind::Loaded)), static_cast<uint32_t>(notLoaded));
 }
 
-void Core::LoadScopeDirect(const LoaderSettings& settings, D2RL::LoadScope scope, LoadReport& report) {
-	const ScopeLayout       layout = ResolveScope(settings, scope);
-	const EnumerationResult files  = EnumeratePluginDlls(layout.pluginDirectory);
-	if (!files.ok) {
-		Report(report, MakeEvent(LoadEventKind::ScopeError, layout.pluginDirectory.wstring(), scope, {},
-		                         Format("Could not check %s plugins: Windows error %lu", ScopeName(scope), files.windowsError), {}));
-		return;
-	}
-	const LoadedScopeLookup lookup = [this](std::string_view id) { return FindLoadedScope(id); };
-	for (size_t i = 0; i < files.files.size(); ++i) {
-		const std::wstring path  = files.files[i].wstring();
-		ProbeResult        probe = ProbePluginCandidate(path, scope, i, lookup);
-		switch (probe.outcome) {
-		case ProbeOutcome::Accepted:
-			ActivateCandidate(*probe.candidate, MakeEnv(settings, scope), report);
-			break;
-		case ProbeOutcome::Rejected:
-			Report(report, MakeEvent(LoadEventKind::Rejected, path, scope, {}, probe.title, probe.detail));
-			break;
-		case ProbeOutcome::Failed:
-			Report(report, MakeEvent(LoadEventKind::Failed, path, scope, {}, probe.title, probe.detail));
-			break;
-		case ProbeOutcome::Skipped:
-			Report(report, MakeEvent(LoadEventKind::Skipped, path, scope, {}, probe.title, probe.detail));
-			break;
-		}
-	}
-}
-
-void Core::LoadWithExplicitOrder(const LoaderSettings& settings, const std::vector<D2RL::LoadScope>& scopes, LoadReport& report) {
-	// CollectPluginCandidates: probe every enabled scope first.
+size_t Core::LoadEnabledScopes(const LoaderSettings& settings, const std::vector<D2RL::LoadScope>& scopes, LoadReport& report) {
 	std::vector<PluginCandidate> candidates;
 	const LoadedScopeLookup      lookup = [this](std::string_view id) { return FindLoadedScope(id); };
 	for (const auto scope : scopes) {
@@ -328,6 +340,14 @@ void Core::LoadWithExplicitOrder(const LoaderSettings& settings, const std::vect
 			const std::wstring path  = files.files[i].wstring();
 			ProbeResult        probe = ProbePluginCandidate(path, scope, i, lookup);
 			if (probe.outcome == ProbeOutcome::Accepted) {
+				if (HeldFromEarlierLoad(*probe.candidate)) {
+					Report(report, MakeEvent(LoadEventKind::Rejected, probe.candidate->path, probe.candidate->scope,
+					                         probe.candidate->id, "Plugin is still held from an earlier load",
+					                         Format("Plugin '%s' still has an active service lease from an earlier load",
+					                                probe.candidate->id.c_str())));
+					probe.candidate->module.Reset();
+					continue;
+				}
 				candidates.push_back(std::move(*probe.candidate));
 				continue;
 			}
@@ -338,14 +358,9 @@ void Core::LoadWithExplicitOrder(const LoaderSettings& settings, const std::vect
 		}
 	}
 
-	std::vector<OrderCandidate> order;
-	order.reserve(candidates.size());
-	for (const auto& candidate : candidates) {
-		order.push_back(OrderCandidate {candidate.id, candidate.scope});
-	}
-	const CandidateSelection selection = SelectAndOrderCandidates(order, settings.loadOrder);
-
-	for (const auto& [index, reason] : selection.dropped) {
+	const std::vector<OrderInput> inputs = BuildOrderInputs(candidates, settings.dependencies);
+	const OrderResult             order  = OrderPlugins(inputs, settings.loadOrder);
+	for (const auto& [index, reason] : order.dropped) {
 		PluginCandidate& candidate = candidates[index];
 		if (reason == DropReason::SameScopeDuplicate) {
 			Report(report, MakeEvent(LoadEventKind::Discarded, candidate.path, candidate.scope, candidate.id,
@@ -358,13 +373,34 @@ void Core::LoadWithExplicitOrder(const LoaderSettings& settings, const std::vect
 		}
 		candidate.module.Reset();
 	}
-	for (const auto& entry : selection.unmatched) {
-		Report(report, MakeEvent(LoadEventKind::OrderEntryUnmatched, {}, std::nullopt, entry, "Plugin load order",
-		                         Format("Plugin load order entry '%s' does not match an enabled plugin", entry.c_str())));
+	for (const OrderIssue& issue : order.issues) {
+		if (issue.kind == OrderIssueKind::UnmatchedOrderEntry) {
+			Report(report, MakeEvent(LoadEventKind::OrderEntryUnmatched, {}, std::nullopt, issue.id, "Plugin load order",
+			                         Format("Plugin load order entry '%s' does not match an enabled plugin", issue.id.c_str())));
+		} else if (issue.kind != OrderIssueKind::DuplicateId) {
+			Report(report, MakeEvent(LoadEventKind::DependencyIssue, {}, std::nullopt, issue.id, issue.text, {}));
+		}
 	}
-	for (const size_t index : selection.ordered) {
-		ActivateCandidate(candidates[index], MakeEnv(settings, candidates[index].scope), report);
+	for (const size_t index : order.excluded) {
+		candidates[index].module.Reset();
 	}
+	std::set<std::string> loadedIds;
+	for (const size_t index : order.ordered) {
+		PluginCandidate& candidate = candidates[index];
+		// A dependency that failed to load keeps its dependents out as well.
+		const auto missing = std::find_if(inputs[index].dependsOn.begin(), inputs[index].dependsOn.end(),
+		                                  [&](const std::string& id) { return !loadedIds.contains(id); });
+		if (missing != inputs[index].dependsOn.end()) {
+			Report(report, MakeEvent(LoadEventKind::DependencyIssue, candidate.path, candidate.scope, candidate.id,
+			                         "OL-ORDER-BLOCKED " + candidate.id + " requires " + *missing, {}));
+			candidate.module.Reset();
+			continue;
+		}
+		if (ActivateCandidate(candidate, MakeEnv(settings, candidate.scope), report)) {
+			loadedIds.insert(candidate.id);
+		}
+	}
+	return order.excluded.size();
 }
 
 Core::ActivationEnv Core::MakeEnv(const LoaderSettings& settings, D2RL::LoadScope scope) {
@@ -703,17 +739,31 @@ void Core::InvokeUnload(PluginRuntime& runtime) {
 		status = detail::GuardedUnload(runtime.unload);
 	}
 	if (status != detail::CallStatus::Ok) {
+		runtime.keepModuleLoaded.store(true);
 		log_->Write(LogLevel::Error, Format("Plugin '%s' crashed during shutdown (exception 0x%08lx)", runtime.id.c_str(),
 		                                    detail::LastFaultCode()));
 	}
 }
 
+void Core::SyncOpenCapabilities() noexcept {
+	openApi_->SetCapabilities(OL_CAP_CONSOLE | openServices_->Capabilities());
+}
+
 void Core::BindOpenUi(const ol_ui_backend* backend, void* userData, const UiThread& ui) {
 	openServices_->BindUi(backend, userData, ui);
+	SyncOpenCapabilities();
 }
 
 ol_result Core::BindOpenUiExt(const ol_ui_ext_backend* backend, void* userData, const UiThread& ui) noexcept {
-	return openServices_->BindUiExt(backend, userData, ui);
+	const ol_result result = openServices_->BindUiExt(backend, userData, ui);
+	SyncOpenCapabilities();
+	return result;
+}
+
+void Core::RunOpenOverlayFrame(uint64_t frameIndex, int32_t viewportWidth, int32_t viewportHeight) {
+	if (openServices_ != nullptr) {
+		openServices_->RunOverlayFrame(frameIndex, viewportWidth, viewportHeight);
+	}
 }
 
 bool Core::QuiesceOpenPlugin(PluginRuntime& runtime) {
@@ -763,10 +813,136 @@ ol_result Core::OpenPath(ol_plugin self, uint32_t kind, char* buffer, size_t cap
 	case OL_PATH_GAME_DIR:
 		return OL_ERR_UNAVAILABLE;
 	case OL_PATH_CONFIG_FILE:
-		return OL_ERR_NOT_FOUND;
+		return options_.hostConfigPath.empty() ? OL_ERR_NOT_FOUND
+		                                       : CopyOut(Narrow(options_.hostConfigPath.wstring()), buffer, capacity, outLength);
 	default:
 		return OL_ERR_INVALID_ARG;
 	}
+}
+
+ol_result Core::ResolveOpenConfig(ol_plugin self, uint32_t scope, const char* key, ConfigDocument& outDoc) const {
+	if (key == nullptr || key[0] == '\0') {
+		return OL_ERR_INVALID_ARG;
+	}
+	const auto runtime = ResolveOpenRuntime(self);
+	if (!runtime) {
+		return OL_ERR_STALE_HANDLE;
+	}
+	if (scope == OL_CONFIG_LOADER) {
+		if (options_.hostConfigPath.empty()) {
+			return OL_ERR_NOT_FOUND;
+		}
+		const ConfigDocument host = ConfigDocument::ReadFile(options_.hostConfigPath);
+		if (!host.ok()) {
+			return OL_ERR_INTERNAL;
+		}
+		if (host.fileMissing()) {
+			return OL_ERR_NOT_FOUND;
+		}
+		outDoc = host;
+		return OL_OK;
+	}
+	if (scope != OL_CONFIG_PLUGIN) {
+		return OL_ERR_INVALID_ARG;
+	}
+	if (!runtime->configPath.empty()) {
+		std::lock_guard lock(runtime->configMutex);
+		const ConfigDocument pluginDoc = ConfigDocument::ReadFile(std::filesystem::path(runtime->configPath));
+		if (!pluginDoc.ok()) {
+			return OL_ERR_INTERNAL;
+		}
+		if (!pluginDoc.fileMissing() && pluginDoc.Has(key)) {
+			outDoc = pluginDoc;
+			return OL_OK;
+		}
+	}
+	if (!options_.hostConfigPath.empty()) {
+		const ConfigDocument host = ConfigDocument::ReadFile(options_.hostConfigPath);
+		if (!host.ok()) {
+			return OL_ERR_INTERNAL;
+		}
+		if (!host.fileMissing()) {
+			const ConfigDocument direct = host.Subtable(runtime->id);
+			if (!direct.fileMissing() && direct.Has(key)) {
+				outDoc = direct;
+				return OL_OK;
+			}
+			const ConfigDocument underPlugins = host.Subtable("plugins").Subtable(runtime->id);
+			if (!underPlugins.fileMissing() && underPlugins.Has(key)) {
+				outDoc = underPlugins;
+				return OL_OK;
+			}
+		}
+	}
+	return OL_ERR_NOT_FOUND;
+}
+
+ol_result Core::OpenConfigGetBool(ol_plugin self, uint32_t scope, const char* key, int32_t* outValue) const {
+	if (outValue == nullptr) {
+		return OL_ERR_INVALID_ARG;
+	}
+	ConfigDocument doc;
+	const ol_result rc = ResolveOpenConfig(self, scope, key, doc);
+	if (OL_FAILED(rc)) {
+		return rc;
+	}
+	const auto val = doc.GetBool(key);
+	if (val.ok()) {
+		*outValue = val.value ? 1 : 0;
+		return OL_OK;
+	}
+	return val.status == ConfigStatus::Missing ? OL_ERR_NOT_FOUND : OL_ERR_TYPE_MISMATCH;
+}
+
+ol_result Core::OpenConfigGetInt(ol_plugin self, uint32_t scope, const char* key, int64_t* outValue) const {
+	if (outValue == nullptr) {
+		return OL_ERR_INVALID_ARG;
+	}
+	ConfigDocument doc;
+	const ol_result rc = ResolveOpenConfig(self, scope, key, doc);
+	if (OL_FAILED(rc)) {
+		return rc;
+	}
+	const auto val = doc.GetInt(key);
+	if (val.ok()) {
+		*outValue = val.value;
+		return OL_OK;
+	}
+	return val.status == ConfigStatus::Missing ? OL_ERR_NOT_FOUND : OL_ERR_TYPE_MISMATCH;
+}
+
+ol_result Core::OpenConfigGetFloat(ol_plugin self, uint32_t scope, const char* key, double* outValue) const {
+	if (outValue == nullptr) {
+		return OL_ERR_INVALID_ARG;
+	}
+	ConfigDocument doc;
+	const ol_result rc = ResolveOpenConfig(self, scope, key, doc);
+	if (OL_FAILED(rc)) {
+		return rc;
+	}
+	const auto val = doc.GetDouble(key);
+	if (val.ok()) {
+		*outValue = val.value;
+		return OL_OK;
+	}
+	return val.status == ConfigStatus::Missing ? OL_ERR_NOT_FOUND : OL_ERR_TYPE_MISMATCH;
+}
+
+ol_result Core::OpenConfigGetString(ol_plugin self, uint32_t scope, const char* key, char* buffer, size_t capacity,
+                                    size_t* outLength) const {
+	if (outLength == nullptr) {
+		return OL_ERR_INVALID_ARG;
+	}
+	ConfigDocument doc;
+	const ol_result rc = ResolveOpenConfig(self, scope, key, doc);
+	if (OL_FAILED(rc)) {
+		return rc;
+	}
+	const auto val = doc.GetString(key);
+	if (val.ok()) {
+		return CopyOut(val.value, buffer, capacity, outLength);
+	}
+	return val.status == ConfigStatus::Missing ? OL_ERR_NOT_FOUND : OL_ERR_TYPE_MISMATCH;
 }
 
 LoadReport Core::LoadPluginDirectory(const DirectoryLoadRequest& request) {
@@ -795,6 +971,14 @@ LoadReport Core::LoadPluginDirectory(const DirectoryLoadRequest& request) {
 		const std::wstring path  = files.files[i].wstring();
 		ProbeResult        probe = ProbePluginCandidate(path, D2RL::LoadScope::Global, i, lookup);
 		if (probe.outcome == ProbeOutcome::Accepted) {
+			if (HeldFromEarlierLoad(*probe.candidate)) {
+				Report(report, MakeEvent(LoadEventKind::Rejected, probe.candidate->path, probe.candidate->scope,
+				                         probe.candidate->id, "Plugin is still held from an earlier load",
+				                         Format("Plugin '%s' still has an active service lease from an earlier load",
+				                                probe.candidate->id.c_str())));
+				probe.candidate->module.Reset();
+				continue;
+			}
 			candidates.push_back(std::move(*probe.candidate));
 			continue;
 		}
@@ -804,25 +988,8 @@ LoadReport Core::LoadPluginDirectory(const DirectoryLoadRequest& request) {
 		Report(report, MakeEvent(kind, path, D2RL::LoadScope::Global, {}, probe.title, probe.detail));
 	}
 
-	std::vector<OrderInput> inputs;
-	inputs.reserve(candidates.size());
-	for (const auto& candidate : candidates) {
-		OrderInput input;
-		input.id = candidate.id;
-		if (const auto found = request.dependencies.find(candidate.id); found != request.dependencies.end()) {
-			input.dependsOn = found->second;
-		}
-		if (candidate.kind == PluginKind::OpenApi) {
-			const OpenManifestCopy& manifest = candidate.open.manifest;
-			for (uint32_t i = 0; i < manifest.dependencyCount; ++i) {
-				if (manifest.dependencies[i].kind == OL_DEP_REQUIRES) {
-					input.dependsOn.emplace_back(manifest.dependencies[i].id);
-				}
-			}
-		}
-		inputs.push_back(std::move(input));
-	}
-	const OrderResult order = OrderPlugins(inputs, request.loadOrder);
+	const std::vector<OrderInput> inputs = BuildOrderInputs(candidates, request.dependencies);
+	const OrderResult             order  = OrderPlugins(inputs, request.loadOrder);
 	for (const auto& [index, reason] : order.dropped) {
 		(void)reason;
 		PluginCandidate& candidate = candidates[index];
@@ -983,7 +1150,10 @@ void Core::UnloadLoadedPlugins(bool freeLibrary) {
 		PluginRuntime& runtime = **record;
 		TeardownOwner(runtime);
 		if (freeLibrary && runtime.module != nullptr && !runtime.keepModuleLoaded.load()) {
-			FreeLibrary(static_cast<HMODULE>(runtime.module));
+			if (detail::GuardedFreeLibrary(runtime.module) != detail::CallStatus::Ok) {
+				log_->Write(LogLevel::Error, Format("Plugin '%s' crashed during FreeLibrary (exception 0x%08lx)",
+				                                    runtime.id.c_str(), detail::LastFaultCode()));
+			}
 			runtime.module = nullptr;
 		}
 	}
@@ -1110,10 +1280,48 @@ void Core::HandleOpenEventFault(ol_plugin owner, uint32_t eventId, const api::Fa
 	}
 }
 
+void Core::HandleOpenOverlayFault(ol_plugin owner, const api::FaultCapture& fault) noexcept {
+	const unsigned long code = fault.code;
+	try {
+		openApi_->ClosePlugin(owner);
+		const auto runtime = ResolveOpenRuntime(owner);
+		if (runtime) {
+			runtime->faultCode = code;
+			runtime->faulted   = true;
+		}
+		const std::string id = runtime ? runtime->id : Format("#%llu", static_cast<unsigned long long>(owner.value));
+		log_->Write(LogLevel::Error, Format("Plugin '%s' crashed in an overlay callback (exception 0x%08lx); its overlays were removed.",
+		                                    id.c_str(), code));
+		if (RunFatalPathInGameplay(id.c_str(), "an overlay callback", &fault)) {
+			return;
+		}
+		if (!runtime) {
+			return;
+		}
+		DisableFaultedPlugin(&runtime->context, runtime, "an overlay callback");
+		openApi_->DetachPlugin(runtime->openHandle);
+		openApi_->SetPluginState(runtime->openHandle, OL_PLUGIN_STATE_FAULTED);
+	} catch (...) {
+	}
+}
+
 std::shared_ptr<PluginRuntime> Core::ResolveRuntime(const D2RL::PluginContext* context) const {
 	std::lock_guard lock(mutex_);
 	const auto      it = runtimes_.find(context);
 	return it != runtimes_.end() ? it->second : nullptr;
+}
+
+const D2RL::PluginContext* Core::FindOwnerContext(uint64_t ownerGeneration) const {
+	if (ownerGeneration == 0) {
+		return nullptr;
+	}
+	std::lock_guard lock(mutex_);
+	for (const auto& [context, runtime] : runtimes_) {
+		if (runtime && runtime->owner.generation == ownerGeneration) {
+			return context;
+		}
+	}
+	return nullptr;
 }
 
 std::vector<LoadedPlugin> Core::LoadedPlugins() const {

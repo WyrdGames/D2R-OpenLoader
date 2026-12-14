@@ -6,6 +6,7 @@
 
 #include "cr_harness.hpp"
 #include "frontend.h"
+#include "openloader/compat/d2rcore_compose.h"
 #include "tables_internal.h"
 #include "ui_exports.h"
 
@@ -66,15 +67,18 @@ struct FakeSelection {
 };
 
 struct FakeHandle {
-    void* container;
-    void* control;
     void* lock;
+    void* control;
+    void* container;
+    uint8_t engaged;
+    uint8_t pad[7];
 };
+static_assert(sizeof(FakeHandle) == 0x20);
 
 struct FakeFile {
     const uint8_t* data;
     uint64_t size;
-    const char16_t* name;
+    const char* name;
     uint64_t name_len;
     uint32_t kept;
     uint64_t tag;
@@ -82,7 +86,7 @@ struct FakeFile {
 
 struct CachedFile {
     FakeFile f;
-    std::u16string name;
+    std::string name;
     std::vector<uint8_t> bytes;
 };
 
@@ -125,16 +129,37 @@ FakeSlot g_slots[2];
 std::vector<std::unique_ptr<CachedRecord>> g_records;
 std::vector<void*> g_record_ptrs;
 int g_container = 0;
+int g_lock_obj = 0;
+int g_control_obj = 0;
 bool g_system_ok = true;
+bool g_lock_ok = true;
 bool g_container_ok = true;
+bool g_clear_container_on_wait = false;
 bool g_wait_ok = true;
 int g_open_calls = 0;
 uint32_t g_open_index = 99;
+int g_wait_calls = 0;
+int g_unlock_calls = 0;
 int g_release_calls = 0;
+int g_release_noop_calls = 0;
 int g_write_calls = 0;
+int g_lock_depth = 0;
+int g_ref_count = 0;
+int g_max_lock_depth = 0;
+int g_max_ref_count = 0;
+uint8_t g_last_engaged_before_release = 0;
+uint8_t g_last_engaged_after_release = 0xFF;
+std::vector<std::string> g_handle_events;
+std::vector<std::string> g_opened_names;
+std::vector<std::string> g_written_files;
+std::string g_fail_open_name;
+std::string g_fail_write_file;
 std::string g_dir;
 bool g_corrupt_write = false;
 bool g_short_write = false;
+bool g_wait_throws = false;
+bool g_write_throws = false;
+bool g_unlock_throws = false;
 
 int g_prepare_calls = 0;
 FakeRef g_prepare_ref;
@@ -255,25 +280,71 @@ void fake_log(const char* level, const char* text) {
 
 void* fake_system_get() { return g_system_ok ? g_slots : nullptr; }
 
-void* fake_open(void*, void* handle, uint32_t index, const char*) {
+void* fake_open(void*, void* handle, uint32_t index, const char* name) {
     ++g_open_calls;
     g_open_index = index;
-    static_cast<FakeHandle*>(handle)->container = g_container_ok ? &g_container : nullptr;
+    g_handle_events.push_back("open");
+    g_opened_names.push_back(name ? name : "");
+    const bool fail_this = !g_fail_open_name.empty() && name && std::strcmp(name, g_fail_open_name.c_str()) == 0;
+    auto* h = static_cast<FakeHandle*>(handle);
+    h->lock = g_lock_ok ? &g_lock_obj : nullptr;
+    h->control = &g_control_obj;
+    h->container = (g_container_ok && !fail_this) ? &g_container : nullptr;
+    h->engaged = 0;
+    ++g_ref_count;
+    if (g_ref_count > g_max_ref_count) g_max_ref_count = g_ref_count;
     return handle;
 }
 
-bool fake_wait(void*, void*) { return g_wait_ok; }
+bool fake_wait(void* handle, void*) {
+    ++g_wait_calls;
+    g_handle_events.push_back("wait");
+    auto* h = static_cast<FakeHandle*>(handle);
+    CR_CHECK(h->lock != nullptr);
+    CR_CHECK_EQ(h->engaged, 1);
+    if (g_wait_throws) throw std::bad_alloc();
+    if (!g_wait_ok) return false;
+    ++g_lock_depth;
+    if (g_lock_depth > g_max_lock_depth) g_max_lock_depth = g_lock_depth;
+    if (g_clear_container_on_wait) h->container = nullptr;
+    return true;
+}
 
-void fake_release(void*) {
+void fake_leave_cs(void* lock) {
+    ++g_unlock_calls;
+    g_handle_events.push_back("unlock");
+    CR_CHECK(lock == &g_lock_obj);
+    CR_CHECK(g_lock_depth > 0);
+    --g_lock_depth;
+    if (g_unlock_throws) throw std::bad_alloc();
+}
+
+void fake_release(void* handle) {
     ++g_release_calls;
+    g_handle_events.push_back("release");
+    auto* h = static_cast<FakeHandle*>(handle);
+    g_last_engaged_before_release = h->engaged;
+    if (h->engaged == 0) {
+        ++g_release_noop_calls;
+        g_last_engaged_after_release = h->engaged;
+        return;
+    }
+    CR_CHECK_EQ(g_lock_depth, 0);
+    h->engaged = 0;
+    g_last_engaged_after_release = h->engaged;
+    --g_ref_count;
     if (g_release_throws) throw std::bad_alloc();
 }
 
 size_t fake_write(void* file, const uint8_t* bytes, size_t n) {
     ++g_write_calls;
+    g_handle_events.push_back("write");
+    if (g_write_throws) throw std::bad_alloc();
     auto* c = reinterpret_cast<CachedFile*>(file);
+    g_written_files.push_back(c->name);
     c->bytes.assign(bytes, bytes + n);
-    if (g_corrupt_write) c->bytes[0] ^= 0xFF;
+    const bool fail_this = !g_fail_write_file.empty() && c->name == g_fail_write_file;
+    if ((g_corrupt_write || fail_this) && !c->bytes.empty()) c->bytes[0] ^= 0xFF;
     c->f.data = c->bytes.data();
     c->f.size = n;
     c->f.kept = 0xDEAD;
@@ -383,7 +454,10 @@ void bind_refresh(ol::cr::Bindings& b) {
     b.set_fn("game.fn.save_handle_release", reinterpret_cast<V>(fake_release));
     b.set_fn("game.fn.savefile_write", reinterpret_cast<V>(fake_write));
     b.set_fn("core.fn.active_save_directory", reinterpret_cast<V>(fake_save_dir));
+    b.set_fn("core.fn.leave_critical_section", reinterpret_cast<V>(fake_leave_cs));
+    b.set_field("game.field.save_handle.lock", offsetof(FakeHandle, lock));
     b.set_field("game.field.save_handle.container", offsetof(FakeHandle, container));
+    b.set_field("game.field.save_handle.engaged", offsetof(FakeHandle, engaged));
     b.set_field("game.field.save_system.records", offsetof(FakeSlot, records));
     b.set_field("game.field.save_system.record_count", offsetof(FakeSlot, count));
     b.set_field("game.field.save_record.name", offsetof(FakeRecord, name));
@@ -461,9 +535,64 @@ std::vector<uint8_t> make_d2s(const char* name, const D2sSpec& spec = {}) {
     return d;
 }
 
+std::filesystem::path u8_path(const std::string& s) {
+    return std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(s.data()), s.size()));
+}
+
 void write_d2s(const char* name, const std::vector<uint8_t>& d) {
-    std::ofstream out(std::filesystem::path(g_dir) / (std::string(name) + ".d2s"), std::ios::binary);
+    std::ofstream out(u8_path(g_dir) / u8_path(std::string(name) + ".d2s"), std::ios::binary);
     out.write(reinterpret_cast<const char*>(d.data()), static_cast<std::streamsize>(d.size()));
+}
+
+struct D2iPageSpec {
+    uint32_t magic = 0xAA55AA55u;
+    uint32_t format = 2u;
+    uint32_t version = 0x69u;
+    uint32_t gold = 0u;
+    uint16_t page_len = 68u;
+    uint8_t kind = 0u;
+    uint8_t fill = 0u;
+};
+
+std::vector<uint8_t> make_d2i_page(const D2iPageSpec& spec = {}) {
+    std::vector<uint8_t> p(spec.page_len, spec.fill);
+    if (p.size() >= 0x40u) {
+        std::memset(p.data(), 0, 0x40u);
+        std::memcpy(p.data() + 0x00, &spec.magic, 4);
+        std::memcpy(p.data() + 0x04, &spec.format, 4);
+        std::memcpy(p.data() + 0x08, &spec.version, 4);
+        std::memcpy(p.data() + 0x0C, &spec.gold, 4);
+        std::memcpy(p.data() + 0x10, &spec.page_len, 2);
+        p[0x14] = spec.kind;
+    }
+    if (p.size() >= 68u) {
+        p[64] = 'J';
+        p[65] = 'M';
+        p[66] = 0;
+        p[67] = 0;
+    }
+    return p;
+}
+
+std::vector<uint8_t> make_d2i(const std::vector<D2iPageSpec>& pages) {
+    std::vector<uint8_t> out;
+    for (const D2iPageSpec& spec : pages) {
+        const std::vector<uint8_t> page = make_d2i_page(spec);
+        out.insert(out.end(), page.begin(), page.end());
+    }
+    return out;
+}
+
+void write_raw_file(const char* filename, const std::vector<uint8_t>& d) {
+    std::ofstream out(u8_path(g_dir) / u8_path(filename), std::ios::binary);
+    if (!d.empty()) out.write(reinterpret_cast<const char*>(d.data()), static_cast<std::streamsize>(d.size()));
+}
+
+void set_cached_bytes(CachedFile* c, const std::vector<uint8_t>& d, uint32_t kept = 0x1234u) {
+    c->bytes = d;
+    c->f.data = c->bytes.data();
+    c->f.size = c->bytes.size();
+    c->f.kept = kept;
 }
 
 void sync_cache() {
@@ -487,7 +616,7 @@ CachedFile* add_cached(const char* record, const char* file, uint64_t tag) {
         rec->name = record;
     }
     auto c = std::make_unique<CachedFile>();
-    for (const char* p = file; *p; ++p) c->name += static_cast<char16_t>(*p);
+    c->name = file;
     c->bytes.assign(16, 0xCC);
     c->f = {c->bytes.data(), c->bytes.size(), c->name.c_str(), c->name.size(), 0x1234, tag};
     rec->files.push_back(std::move(c));
@@ -526,14 +655,24 @@ void reset_world() {
     g_selection = {};
     g_records.clear();
     sync_cache();
-    g_system_ok = g_container_ok = g_wait_ok = true;
-    g_open_calls = g_release_calls = g_write_calls = 0;
+    g_system_ok = g_lock_ok = g_container_ok = g_wait_ok = true;
+    g_clear_container_on_wait = false;
+    g_open_calls = g_wait_calls = g_unlock_calls = g_release_calls = g_release_noop_calls = g_write_calls = 0;
+    g_lock_depth = g_ref_count = 0;
+    g_max_lock_depth = g_max_ref_count = 0;
+    g_last_engaged_before_release = 0;
+    g_last_engaged_after_release = 0xFF;
+    g_handle_events.clear();
+    g_opened_names.clear();
+    g_written_files.clear();
+    g_fail_open_name.clear();
+    g_fail_write_file.clear();
     g_open_index = 99;
     g_corrupt_write = g_short_write = false;
     g_prepare_calls = g_launch_calls = g_selected_calls = g_select_calls = 0;
     g_prepare_opens_modal = false;
     g_original_throws = false;
-    g_log_throws = g_release_throws = g_dialog_removes_other = false;
+    g_log_throws = g_wait_throws = g_write_throws = g_unlock_throws = g_release_throws = g_dialog_removes_other = false;
     g_select_index = -1;
     g_logs.clear();
     g_enable_calls = 0;
@@ -584,6 +723,13 @@ CachedFile* seed_ann(uint16_t progress = 0, uint8_t mode = 2) {
     set_entry(0, "Ann", progress, mode, 0x111);
     g_list.count = 1;
     write_d2s("Ann", make_d2s("Ann"));
+    return add_cached("Ann", "Ann.d2s", 0x111);
+}
+
+CachedFile* seed_ann_spec(const D2sSpec& spec) {
+    set_entry(0, "Ann", 0, spec.edition, 0x111);
+    g_list.count = 1;
+    write_d2s("Ann", make_d2s("Ann", spec));
     return add_cached("Ann", "Ann.d2s", 0x111);
 }
 
@@ -867,15 +1013,25 @@ void test_V18_summary_name_differs() {
 
 void test_V19_save_container_unavailable() {
     FakeRef ref{1, 0, 0};
-    for (int mode = 0; mode < 3; ++mode) {
+    for (int mode = 0; mode < 5; ++mode) {
         Fixture f(true);
         seed_ann();
         if (mode == 0) g_system_ok = false;
         if (mode == 1) g_container_ok = false;
         if (mode == 2) g_wait_ok = false;
+        if (mode == 3) g_lock_ok = false;
+        if (mode == 4) g_clear_container_on_wait = true;
         f.prepare(&ref);
         CR_CHECK(cancelled(kCancelPrepare, "save-container-unavailable"));
         CR_CHECK_EQ(g_release_calls, mode == 0 ? 0 : 1);
+        CR_CHECK_EQ(g_unlock_calls, mode == 4 ? 1 : 0);
+        CR_CHECK_EQ(g_wait_calls, (mode == 2 || mode == 4) ? 1 : 0);
+        CR_CHECK_EQ(g_lock_depth, 0);
+        CR_CHECK_EQ(g_ref_count, 0);
+        if (mode == 0) CR_CHECK(g_handle_events.empty());
+        if (mode == 1 || mode == 3) CR_CHECK(g_handle_events == (std::vector<std::string>{"open", "release"}));
+        if (mode == 2) CR_CHECK(g_handle_events == (std::vector<std::string>{"open", "wait", "release"}));
+        if (mode == 4) CR_CHECK(g_handle_events == (std::vector<std::string>{"open", "wait", "unlock", "release"}));
     }
 }
 
@@ -950,7 +1106,7 @@ void test_V23_any_missing_binding_launches_untouched() {
         CR_CHECK(std::memcmp(&before, &g_entries[0], sizeof(before)) == 0);
         CR_CHECK_EQ(count_prefix(std::string("WARN pre-launch re-read unavailable: unbound ") + r->name), 1u);
     }
-    CR_CHECK_EQ(listed, 60u);
+    CR_CHECK_EQ(listed, 62u);
 }
 
 void test_V28_cancel_shows_load_failed_modal() {
@@ -1084,7 +1240,7 @@ void test_V27_v71_has_no_size_or_checksum_field() {
 
 void test_V26_cached_name_must_be_plain() {
     FakeRef ref{1, 0, 0};
-    for (const char* name : {"..Ann.d2s", "sub/Ann.d2s"}) {
+    for (const char* name : {"..Ann.d2s", "sub/Ann.d2s", "sub\\Ann.d2s", "C:Ann.d2s"}) {
         Fixture f(true);
         set_entry(0, "Ann", 0, 2, 0x111);
         g_list.count = 1;
@@ -1256,6 +1412,732 @@ void test_V39_throwing_logger_never_changes_the_launch() {
     CR_CHECK_EQ(g_dialog_calls, 1);
 }
 
+void test_V40_widget_vtable_update_enables_reread() {
+    {
+        Fixture f(true, true, "game.fn.widget_update");
+        f.b.set_const("game.const.widget_vtable_update", static_cast<intptr_t>(2 * sizeof(void*)));
+        seed_ann();
+        std::filesystem::remove(std::filesystem::path(g_dir) / "Ann.d2s");
+        FakeRef ref{1, 0, 0};
+        f.prepare(&ref);
+        CR_CHECK_EQ(g_prepare_calls, 0);
+        CR_CHECK(ol_cr_frontend_load_failed());
+    }
+    {
+        Fixture f(true, true, "game.fn.widget_update");
+        f.b.set_const("game.const.widget_vtable_update", static_cast<intptr_t>(2 * sizeof(void*)));
+        seed_ann();
+        D2sSpec spec;
+        spec.level = 77;
+        write_d2s("Ann", make_d2s("Ann", spec));
+        FakeRef ref{1, 0, 0};
+        f.prepare(&ref);
+        CR_CHECK_EQ(g_prepare_calls, 1);
+        CR_CHECK_EQ(g_entries[0].level, 77u);
+    }
+    {
+        Fixture f(true, true, "game.fn.widget_update");
+        f.b.set_const("game.const.widget_vtable_update", 3);
+        seed_ann();
+        std::filesystem::remove(std::filesystem::path(g_dir) / "Ann.d2s");
+        FakeRef ref{1, 0, 0};
+        f.prepare(&ref);
+        CR_CHECK_EQ(g_prepare_calls, 1);
+        CR_CHECK(!ol_cr_frontend_load_failed());
+    }
+}
+
+void test_V41_utf8_cached_filename() {
+    FakeRef ref{1, 0, 0};
+    for (const char* name : {"\xC3\x89" "clair", "\xE5\x8B\x87\xE8\x80\x85"}) {
+        Fixture f(true);
+        set_entry(0, name, 0, 2, 0x333);
+        g_list.count = 1;
+        write_d2s(name, make_d2s(name));
+        const std::string d2s_name = std::string(name) + ".d2s";
+        CachedFile* c = add_cached(name, d2s_name.c_str(), 0x333);
+        f.prepare(&ref);
+        CR_CHECK_EQ(g_prepare_calls, 1);
+        CR_CHECK_EQ(g_write_calls, 1);
+        CR_CHECK_EQ(c->bytes.size(), 0x400u);
+        CR_CHECK_EQ(g_entries[0].level, 42);
+    }
+    // Boundary rejections: null pointer, zero length, overlong length (>256), and embedded NUL byte.
+    const std::string long_d2s(260, 'a');
+    const std::string long_name = long_d2s + ".d2s";
+    const char nul_name[] = {'A', 'n', 'n', '\0', '.', 'd', '2', 's'};
+    struct BadCase {
+        const char* ptr;
+        uint64_t len;
+    };
+    const BadCase bad_cases[] = {
+        {nullptr, 7},
+        {"Ann.d2s", 0},
+        {long_name.c_str(), static_cast<uint64_t>(long_name.size())},
+        {nul_name, sizeof(nul_name)},
+    };
+    for (const auto& bc : bad_cases) {
+        Fixture f(true);
+        set_entry(0, "Ann", 0, 2, 0x333);
+        g_list.count = 1;
+        write_d2s("Ann", make_d2s("Ann"));
+        CachedFile* c = add_cached("Ann", "Ann.d2s", 0x333);
+        c->f.name = bc.ptr;
+        c->f.name_len = bc.len;
+        f.prepare(&ref);
+        CR_CHECK_EQ(g_prepare_calls, 0);
+        CR_CHECK(ol_cr_frontend_load_failed());
+    }
+    // Direct ol_cr_frontend_tick exception barrier: throwing logger never unwinds out of tick.
+    {
+        Fixture f(true);
+        set_entry(0, "Ann", 0, 2, 0x333);
+        g_list.count = 1;
+        f.prepare(&ref);
+        CR_CHECK(ol_cr_frontend_load_failed());
+        g_log_throws = true;
+        ol_cr_frontend_tick(&g_main_menu);
+        g_log_throws = false;
+        CR_CHECK(!ol_cr_frontend_load_failed());
+    }
+}
+
+void test_V42_save_handle_lock_and_release_lifecycle() {
+    FakeRef ref{1, 0, 0};
+    const std::vector<std::string> kFullCycle{"open", "wait", "write", "unlock", "release"};
+    const std::vector<std::string> kEarlyCycle{"open", "wait", "unlock", "release"};
+    {
+        Fixture f(true);
+        seed_ann();
+        f.prepare(&ref);
+        CR_CHECK_EQ(g_prepare_calls, 1);
+        CR_CHECK(g_handle_events == kFullCycle);
+        CR_CHECK_EQ(g_last_engaged_before_release, 1);
+        CR_CHECK_EQ(g_last_engaged_after_release, 0);
+        CR_CHECK_EQ(g_release_noop_calls, 0);
+        CR_CHECK_EQ(g_unlock_calls, 1);
+        CR_CHECK_EQ(g_release_calls, 1);
+        CR_CHECK_EQ(g_lock_depth, 0);
+        CR_CHECK_EQ(g_ref_count, 0);
+    }
+    for (int mode = 0; mode < 4; ++mode) {
+        Fixture f(true);
+        seed_ann();
+        if (mode == 0) std::filesystem::remove(std::filesystem::path(g_dir) / "Ann.d2s");
+        if (mode == 1) {
+            g_records.clear();
+            sync_cache();
+        }
+        if (mode == 2) write_d2s("Ann", make_d2s("Zed"));
+        if (mode == 3) g_corrupt_write = true;
+        f.prepare(&ref);
+        CR_CHECK_EQ(g_prepare_calls, 0);
+        CR_CHECK(cancelled(kCancelPrepare, (mode == 1 || mode == 3) ? "cache-file-not-found" : "disk-read-failed"));
+        CR_CHECK(g_handle_events == (mode == 3 ? kFullCycle : kEarlyCycle));
+        CR_CHECK_EQ(g_last_engaged_before_release, 1);
+        CR_CHECK_EQ(g_last_engaged_after_release, 0);
+        CR_CHECK_EQ(g_release_noop_calls, 0);
+        CR_CHECK_EQ(g_unlock_calls, 1);
+        CR_CHECK_EQ(g_release_calls, 1);
+        CR_CHECK_EQ(g_lock_depth, 0);
+        CR_CHECK_EQ(g_ref_count, 0);
+    }
+    {
+        Fixture f(true);
+        seed_ann();
+        g_wait_throws = true;
+        f.prepare(&ref);
+        CR_CHECK_EQ(g_prepare_calls, 0);
+        CR_CHECK(g_handle_events == (std::vector<std::string>{"open", "wait", "release"}));
+        CR_CHECK_EQ(g_unlock_calls, 0);
+        CR_CHECK_EQ(g_release_calls, 1);
+        CR_CHECK_EQ(g_release_noop_calls, 0);
+        CR_CHECK_EQ(g_lock_depth, 0);
+        CR_CHECK_EQ(g_ref_count, 0);
+        CR_CHECK_EQ(count_prefix("ERROR Offline character launch failed: an internal exception was caught."), 1u);
+    }
+    {
+        Fixture f(true);
+        seed_ann();
+        g_write_throws = true;
+        f.prepare(&ref);
+        CR_CHECK_EQ(g_prepare_calls, 0);
+        CR_CHECK(g_handle_events == kFullCycle);
+        CR_CHECK_EQ(g_unlock_calls, 1);
+        CR_CHECK_EQ(g_release_calls, 1);
+        CR_CHECK_EQ(g_release_noop_calls, 0);
+        CR_CHECK_EQ(g_lock_depth, 0);
+        CR_CHECK_EQ(g_ref_count, 0);
+        CR_CHECK_EQ(count_prefix("ERROR Offline character launch failed: an internal exception was caught."), 1u);
+    }
+    {
+        Fixture f(true);
+        seed_ann();
+        g_unlock_throws = true;
+        f.prepare(&ref);
+        CR_CHECK_EQ(g_prepare_calls, 1);
+        CR_CHECK(g_handle_events == kFullCycle);
+        CR_CHECK_EQ(g_unlock_calls, 1);
+        CR_CHECK_EQ(g_release_calls, 1);
+        CR_CHECK_EQ(g_release_noop_calls, 0);
+        CR_CHECK_EQ(g_lock_depth, 0);
+        CR_CHECK_EQ(g_ref_count, 0);
+        CR_CHECK_EQ(count_prefix("ERROR Offline character load: unlocking the save container threw."), 1u);
+    }
+    {
+        Fixture f(true);
+        seed_ann();
+        g_release_throws = true;
+        f.prepare(&ref);
+        CR_CHECK_EQ(g_prepare_calls, 1);
+        CR_CHECK(g_handle_events == kFullCycle);
+        CR_CHECK_EQ(g_unlock_calls, 1);
+        CR_CHECK_EQ(g_release_calls, 1);
+        CR_CHECK_EQ(g_release_noop_calls, 0);
+        CR_CHECK_EQ(g_lock_depth, 0);
+        CR_CHECK_EQ(g_ref_count, 0);
+        CR_CHECK_EQ(count_prefix("ERROR Offline character load: releasing the save handle threw."), 1u);
+    }
+    {
+        Fixture f(true);
+        seed_ann();
+        g_selection = {{1, 0, 0}, true};
+        f.prepare(&ref);
+        CR_CHECK(f.launch(1, &ref));
+        f.launch_selected(7, 2);
+        CR_CHECK_EQ(g_prepare_calls, 1);
+        CR_CHECK_EQ(g_launch_calls, 1);
+        CR_CHECK_EQ(g_selected_calls, 1);
+        CR_CHECK_EQ(g_open_calls, 3);
+        CR_CHECK_EQ(g_wait_calls, 3);
+        CR_CHECK_EQ(g_write_calls, 3);
+        CR_CHECK_EQ(g_unlock_calls, 3);
+        CR_CHECK_EQ(g_release_calls, 3);
+        CR_CHECK_EQ(g_release_noop_calls, 0);
+        CR_CHECK_EQ(g_lock_depth, 0);
+        CR_CHECK_EQ(g_ref_count, 0);
+        std::vector<std::string> expected;
+        for (int i = 0; i < 3; ++i) expected.insert(expected.end(), kFullCycle.begin(), kFullCycle.end());
+        CR_CHECK(g_handle_events == expected);
+    }
+    {
+        Fixture f(true);
+        set_entry(0, "Ann", 0, 2, 0x111);
+        set_entry(1, "Bob", 0, 2, 0x222);
+        g_list.count = 2;
+        D2sSpec ann_spec;
+        ann_spec.level = 42;
+        D2sSpec bob_spec;
+        bob_spec.level = 77;
+        write_d2s("Ann", make_d2s("Ann", ann_spec));
+        write_d2s("Bob", make_d2s("Bob", bob_spec));
+        add_cached("Ann", "Ann.d2s", 0x111);
+        add_cached("Bob", "Bob.d2s", 0x222);
+        FakeRef ref_ann{1, 0, 0};
+        FakeRef ref_bob{1, 0, 1};
+        f.prepare(&ref_ann);
+        CR_CHECK(f.launch(1, &ref_bob));
+        CR_CHECK_EQ(g_prepare_calls, 1);
+        CR_CHECK_EQ(g_launch_calls, 1);
+        CR_CHECK_EQ(g_entries[0].level, 42);
+        CR_CHECK_EQ(g_entries[1].level, 77);
+        CR_CHECK_EQ(g_open_calls, 2);
+        CR_CHECK_EQ(g_unlock_calls, 2);
+        CR_CHECK_EQ(g_release_calls, 2);
+        CR_CHECK_EQ(g_release_noop_calls, 0);
+        CR_CHECK_EQ(g_lock_depth, 0);
+        CR_CHECK_EQ(g_ref_count, 0);
+        std::vector<std::string> expected;
+        for (int i = 0; i < 2; ++i) expected.insert(expected.end(), kFullCycle.begin(), kFullCycle.end());
+        CR_CHECK(g_handle_events == expected);
+    }
+}
+
+void test_V43_unusable_handle_layout_disables_reread() {
+    constexpr auto kPtr = static_cast<intptr_t>(sizeof(void*));
+    constexpr auto kSize = static_cast<intptr_t>(sizeof(FakeHandle));
+    constexpr auto kLock = static_cast<intptr_t>(offsetof(FakeHandle, lock));
+    constexpr auto kContainer = static_cast<intptr_t>(offsetof(FakeHandle, container));
+    constexpr auto kEngaged = static_cast<intptr_t>(offsetof(FakeHandle, engaged));
+    struct BadLayout {
+        intptr_t size;
+        intptr_t lock;
+        intptr_t container;
+        intptr_t engaged;
+    };
+    const BadLayout cases[] = {
+        {0, kLock, kContainer, kEngaged},
+        {-8, kLock, kContainer, kEngaged},
+        {65, kLock, kContainer, kEngaged},
+        {0x100, kLock, kContainer, kEngaged},
+        {kSize, -1, kContainer, kEngaged},
+        {kSize, kSize - kPtr + 1, kContainer, kEngaged},
+        {kSize, kLock, -1, kEngaged},
+        {kSize, kLock, kSize - kPtr + 1, kEngaged},
+        {kSize, kLock, kContainer, -1},
+        {kSize, kLock, kContainer, kSize},
+        {kSize, kLock, kContainer, kLock},
+        {kSize, kLock, kContainer, kLock + kPtr - 1},
+        {kSize, kLock, kContainer, kContainer},
+        {kSize, kLock, kContainer, kContainer + kPtr - 1},
+    };
+    FakeRef ref{1, 0, 0};
+    for (const BadLayout& c : cases) {
+        Fixture f(true);
+        f.b.set_const("game.const.save_handle_size", c.size);
+        f.b.set_field("game.field.save_handle.lock", c.lock);
+        f.b.set_field("game.field.save_handle.container", c.container);
+        f.b.set_field("game.field.save_handle.engaged", c.engaged);
+        seed_ann();
+        std::filesystem::remove(std::filesystem::path(g_dir) / "Ann.d2s");
+        g_selection = {{1, 0, 0}, true};
+        f.prepare(&ref);
+        CR_CHECK(f.launch(2, &ref));
+        f.launch_selected(7, 2);
+        f.update_widget(&g_main_menu);
+        CR_CHECK_EQ(g_prepare_calls, 1);
+        CR_CHECK_EQ(g_launch_calls, 1);
+        CR_CHECK_EQ(g_selected_calls, 1);
+        CR_CHECK_EQ(g_open_calls, 0);
+        CR_CHECK_EQ(g_unlock_calls, 0);
+        CR_CHECK_EQ(g_release_calls, 0);
+        CR_CHECK_EQ(g_dialog_calls, 0);
+        CR_CHECK(!ol_cr_frontend_load_failed());
+        CR_CHECK_EQ(count_prefix("WARN pre-launch re-read unavailable: the bound save handle layout does not fit"), 1u);
+    }
+}
+
+void test_V44_cached_shared_stash_reloads_on_play() {
+    Fixture f(true);
+    D2sSpec ann_spec;
+    ann_spec.edition = 3;
+    ann_spec.status = 0x20;
+    seed_ann_spec(ann_spec);
+    CachedFile* stash = add_cached("ModernSharedStashSoftCoreV2", "ModernSharedStashSoftCoreV2.d2i", 0);
+    stash->f.kept = 0x5678u;
+
+    D2iPageSpec p1;
+    p1.version = 0x44520006u;
+    p1.gold = 1000u;
+    p1.page_len = 80u;
+    p1.kind = 0u;
+    p1.fill = 0x2Au;
+    D2iPageSpec p2;
+    p2.version = 0x44520005u;
+    p2.gold = 0u;
+    p2.page_len = 96u;
+    p2.kind = 1u;
+    p2.fill = 0x3Bu;
+    const std::vector<uint8_t> disk_big = make_d2i({p1, p2});
+    write_raw_file("ModernSharedStashSoftCoreV2.d2i", disk_big);
+
+    const std::vector<std::string> kTwoCycles{"open", "wait", "write", "unlock", "release",
+                                              "open", "wait", "write", "unlock", "release"};
+    FakeRef ref{1, 0, 0};
+    f.prepare(&ref);
+    CR_CHECK_EQ(g_prepare_calls, 1);
+    CR_CHECK(!ol_cr_frontend_load_failed());
+    CR_CHECK_EQ(g_open_calls, 2);
+    CR_CHECK_EQ(g_wait_calls, 2);
+    CR_CHECK_EQ(g_write_calls, 2);
+    CR_CHECK_EQ(g_unlock_calls, 2);
+    CR_CHECK_EQ(g_release_calls, 2);
+    CR_CHECK_EQ(g_lock_depth, 0);
+    CR_CHECK_EQ(g_ref_count, 0);
+    CR_CHECK_EQ(g_max_lock_depth, 1);
+    CR_CHECK_EQ(g_max_ref_count, 1);
+    CR_CHECK(g_opened_names == (std::vector<std::string>{"Ann", "ModernSharedStashSoftCoreV2"}));
+    CR_CHECK(g_handle_events == kTwoCycles);
+    CR_CHECK(stash->bytes == disk_big);
+    CR_CHECK_EQ(stash->bytes.size(), 176u);
+    CR_CHECK_EQ(stash->f.kept, 0x5678u);
+    CR_CHECK(logged("INFO Offline shared stash reloaded from disk: file=\"ModernSharedStashSoftCoreV2.d2i\" bytes=176."));
+
+    D2iPageSpec p_small;
+    p_small.version = 0x69u;
+    p_small.gold = 500u;
+    p_small.page_len = 68u;
+    p_small.kind = 0u;
+    const std::vector<uint8_t> disk_small = make_d2i({p_small});
+    write_raw_file("ModernSharedStashSoftCoreV2.d2i", disk_small);
+
+    g_handle_events.clear();
+    g_opened_names.clear();
+    g_logs.clear();
+    CR_CHECK(f.launch(1, &ref));
+    CR_CHECK_EQ(g_launch_calls, 1);
+    CR_CHECK(g_opened_names == (std::vector<std::string>{"Ann", "ModernSharedStashSoftCoreV2"}));
+    CR_CHECK(g_handle_events == kTwoCycles);
+    CR_CHECK(stash->bytes == disk_small);
+    CR_CHECK_EQ(stash->bytes.size(), 68u);
+    CR_CHECK_EQ(stash->f.kept, 0x5678u);
+    CR_CHECK_EQ(g_lock_depth, 0);
+    CR_CHECK_EQ(g_ref_count, 0);
+    CR_CHECK_EQ(g_max_lock_depth, 1);
+    CR_CHECK_EQ(g_max_ref_count, 1);
+    CR_CHECK(logged("INFO Offline shared stash reloaded from disk: file=\"ModernSharedStashSoftCoreV2.d2i\" bytes=68."));
+}
+
+void test_V45_identical_shared_stash_skips_write() {
+    Fixture f(true);
+    D2sSpec ann_spec;
+    ann_spec.edition = 3;
+    ann_spec.status = 0x20;
+    seed_ann_spec(ann_spec);
+    const std::vector<uint8_t> disk_d2i = make_d2i({D2iPageSpec{}});
+    write_raw_file("ModernSharedStashSoftCoreV2.d2i", disk_d2i);
+    CachedFile* stash = add_cached("ModernSharedStashSoftCoreV2", "ModernSharedStashSoftCoreV2.d2i", 0);
+    set_cached_bytes(stash, disk_d2i, 3u);
+
+    FakeRef ref{1, 0, 0};
+    f.prepare(&ref);
+    CR_CHECK_EQ(g_prepare_calls, 1);
+    CR_CHECK(!ol_cr_frontend_load_failed());
+    CR_CHECK_EQ(g_open_calls, 2);
+    CR_CHECK_EQ(g_write_calls, 1);
+    CR_CHECK(g_written_files == (std::vector<std::string>{"Ann.d2s"}));
+    CR_CHECK(g_handle_events == (std::vector<std::string>{"open", "wait", "write", "unlock", "release",
+                                                          "open", "wait", "unlock", "release"}));
+    CR_CHECK_EQ(stash->f.kept, 3u);
+    CR_CHECK_EQ(count_prefix("INFO Offline shared stash reloaded from disk:"), 0u);
+    CR_CHECK_EQ(g_lock_depth, 0);
+    CR_CHECK_EQ(g_ref_count, 0);
+}
+
+void test_V46_uncached_shared_stash_never_opened() {
+    Fixture f(true);
+    D2sSpec ann_spec;
+    ann_spec.edition = 3;
+    ann_spec.status = 0x20;
+    seed_ann_spec(ann_spec);
+    write_raw_file("ModernSharedStashSoftCoreV2.d2i", std::vector<uint8_t>{1, 2, 3});
+    write_raw_file("ModernSharedStashHardCoreV2.d2i", make_d2i({D2iPageSpec{}}));
+    write_raw_file("SharedStashSoftCoreV2.d2i", make_d2i({D2iPageSpec{}}));
+    write_raw_file("SharedStashHardCoreV2.d2i", make_d2i({D2iPageSpec{}}));
+
+    FakeRef ref{1, 0, 0};
+    f.prepare(&ref);
+    CR_CHECK_EQ(g_prepare_calls, 1);
+    CR_CHECK(!ol_cr_frontend_load_failed());
+    CR_CHECK_EQ(g_open_calls, 1);
+    CR_CHECK(g_opened_names == (std::vector<std::string>{"Ann"}));
+    CR_CHECK_EQ(g_write_calls, 1);
+    CR_CHECK_EQ(g_lock_depth, 0);
+    CR_CHECK_EQ(g_ref_count, 0);
+}
+
+void test_V47_all_four_stash_names_and_classic() {
+    struct StashCase {
+        uint8_t edition;
+        uint16_t status;
+        const char* file_stem;
+        const char* record_name;
+    };
+    const StashCase cases[] = {
+        {3, 0x20, "ModernSharedStashSoftCoreV2", "modernsharedstashsoftcorev2"},
+        {3, 0x24, "ModernSharedStashHardCoreV2", "ModernSharedStashHardCoreV2"},
+        {2, 0x20, "SharedStashSoftCoreV2", "SHAREDSTASHSOFTCOREV2"},
+        {2, 0x24, "SharedStashHardCoreV2", "SharedStashHardCoreV2"},
+    };
+    FakeRef ref{1, 0, 0};
+    for (const StashCase& sc : cases) {
+        const std::string fname = std::string(sc.file_stem) + ".d2i";
+        const std::vector<uint8_t> valid_d2i = make_d2i({D2iPageSpec{}});
+        {
+            Fixture f(true);
+            D2sSpec spec;
+            spec.edition = sc.edition;
+            spec.status = sc.status;
+            seed_ann_spec(spec);
+            CachedFile* stash = add_cached(sc.record_name, fname.c_str(), 0);
+            write_raw_file(fname.c_str(), valid_d2i);
+            f.prepare(&ref);
+            CR_CHECK_EQ(g_prepare_calls, 1);
+            CR_CHECK(!ol_cr_frontend_load_failed());
+            CR_CHECK_EQ(g_write_calls, 2);
+            CR_CHECK(stash->bytes == valid_d2i);
+            CR_CHECK_EQ(g_lock_depth, 0);
+            CR_CHECK_EQ(g_ref_count, 0);
+        }
+        {
+            Fixture f(true);
+            D2sSpec spec;
+            spec.edition = sc.edition;
+            spec.status = sc.status;
+            seed_ann_spec(spec);
+            add_cached(sc.record_name, fname.c_str(), 0);
+            write_raw_file(fname.c_str(), std::vector<uint8_t>{0xDE, 0xAD, 0xBE, 0xEF});
+            f.prepare(&ref);
+            CR_CHECK_EQ(g_prepare_calls, 0);
+            CR_CHECK(cancelled(kCancelPrepare, "disk-read-failed"));
+            CR_CHECK(ol_cr_frontend_load_failed());
+            CR_CHECK_EQ(g_lock_depth, 0);
+            CR_CHECK_EQ(g_ref_count, 0);
+        }
+    }
+    for (const uint16_t status : {uint16_t{0x00}, uint16_t{0x04}}) {
+        Fixture f(true);
+        D2sSpec spec;
+        spec.edition = 1;
+        spec.status = status;
+        seed_ann_spec(spec);
+        for (const StashCase& sc : cases) {
+            const std::string fname = std::string(sc.file_stem) + ".d2i";
+            add_cached(sc.file_stem, fname.c_str(), 0);
+            write_raw_file(fname.c_str(), std::vector<uint8_t>{0x00, 0x11, 0x22});
+        }
+        f.prepare(&ref);
+        CR_CHECK_EQ(g_prepare_calls, 1);
+        CR_CHECK(!ol_cr_frontend_load_failed());
+        CR_CHECK_EQ(g_entries[0].mode, 1);
+        CR_CHECK_EQ(g_lock_depth, 0);
+        CR_CHECK_EQ(g_ref_count, 0);
+    }
+}
+
+void test_V48_corrupt_and_missing_shared_stash_handling() {
+    FakeRef ref{1, 0, 0};
+    D2sSpec sc_spec;
+    sc_spec.edition = 3;
+    sc_spec.status = 0x20;
+    sc_spec.level = 77;
+
+    std::vector<std::vector<uint8_t>> corrupt_payloads;
+    corrupt_payloads.push_back({});
+    corrupt_payloads.push_back(std::vector<uint8_t>(0x3Fu, 0));
+    {
+        D2iPageSpec bad;
+        bad.magic = 0x11223344u;
+        corrupt_payloads.push_back(make_d2i({bad}));
+    }
+    {
+        D2iPageSpec bad;
+        bad.format = 3u;
+        corrupt_payloads.push_back(make_d2i({bad}));
+    }
+    {
+        D2iPageSpec bad;
+        bad.version = 0x44520007u;
+        corrupt_payloads.push_back(make_d2i({bad}));
+    }
+    {
+        D2iPageSpec bad;
+        bad.gold = 0x80000000u;
+        corrupt_payloads.push_back(make_d2i({bad}));
+    }
+    {
+        std::vector<uint8_t> bad = make_d2i({D2iPageSpec{}});
+        const uint16_t too_short = 0x3Fu;
+        std::memcpy(bad.data() + 0x10, &too_short, 2);
+        corrupt_payloads.push_back(bad);
+    }
+    {
+        std::vector<uint8_t> bad = make_d2i({D2iPageSpec{}});
+        const uint16_t too_long = 100u;
+        std::memcpy(bad.data() + 0x10, &too_long, 2);
+        corrupt_payloads.push_back(bad);
+    }
+    {
+        D2iPageSpec bad;
+        bad.kind = 3u;
+        corrupt_payloads.push_back(make_d2i({bad}));
+    }
+    {
+        std::vector<uint8_t> trailing = make_d2i({D2iPageSpec{}});
+        trailing.insert(trailing.end(), 10u, 0xFFu);
+        corrupt_payloads.push_back(trailing);
+    }
+
+    for (const auto& payload : corrupt_payloads) {
+        Fixture f(true);
+        seed_ann_spec(sc_spec);
+        add_cached("ModernSharedStashSoftCoreV2", "ModernSharedStashSoftCoreV2.d2i", 0);
+        write_raw_file("ModernSharedStashSoftCoreV2.d2i", payload);
+        f.prepare(&ref);
+        CR_CHECK_EQ(g_prepare_calls, 0);
+        CR_CHECK(cancelled(kCancelPrepare, "disk-read-failed"));
+        CR_CHECK(ol_cr_frontend_load_failed());
+        CR_CHECK_EQ(count_prefix("WARN Offline shared stash load failed:"), 1u);
+        CR_CHECK_EQ(g_entries[0].level, 0);
+        CR_CHECK_EQ(g_lock_depth, 0);
+        CR_CHECK_EQ(g_ref_count, 0);
+    }
+
+    {
+        Fixture f(true);
+        seed_ann_spec(sc_spec);
+        const std::vector<uint8_t> valid_sc = make_d2i({D2iPageSpec{}});
+        CachedFile* sc_stash = add_cached("ModernSharedStashSoftCoreV2", "ModernSharedStashSoftCoreV2.d2i", 0);
+        CachedFile* hc_stash = add_cached("ModernSharedStashHardCoreV2", "ModernSharedStashHardCoreV2.d2i", 0);
+        write_raw_file("ModernSharedStashSoftCoreV2.d2i", valid_sc);
+        write_raw_file("ModernSharedStashHardCoreV2.d2i", std::vector<uint8_t>{0xBA, 0xAD});
+        f.prepare(&ref);
+        CR_CHECK_EQ(g_prepare_calls, 1);
+        CR_CHECK(!ol_cr_frontend_load_failed());
+        CR_CHECK(sc_stash->bytes == valid_sc);
+        CR_CHECK_EQ(hc_stash->bytes.size(), 16u);
+        CR_CHECK_EQ(count_prefix("WARN Offline shared stash load failed:"), 1u);
+        CR_CHECK_EQ(g_entries[0].level, 77);
+        CR_CHECK_EQ(g_lock_depth, 0);
+        CR_CHECK_EQ(g_ref_count, 0);
+    }
+
+    {
+        Fixture f(true);
+        seed_ann_spec(sc_spec);
+        CachedFile* sc_stash = add_cached("ModernSharedStashSoftCoreV2", "ModernSharedStashSoftCoreV2.d2i", 0);
+        f.prepare(&ref);
+        CR_CHECK_EQ(g_prepare_calls, 1);
+        CR_CHECK(!ol_cr_frontend_load_failed());
+        CR_CHECK_EQ(g_write_calls, 1);
+        CR_CHECK_EQ(sc_stash->bytes.size(), 16u);
+        CR_CHECK_EQ(g_lock_depth, 0);
+        CR_CHECK_EQ(g_ref_count, 0);
+    }
+
+    {
+        Fixture f(true);
+        seed_ann_spec(sc_spec);
+        add_cached("ModernSharedStashSoftCoreV2", "ModernSharedStashSoftCoreV2.d2i", 0);
+        write_raw_file("ModernSharedStashSoftCoreV2.d2i", make_d2i({D2iPageSpec{}}));
+        g_fail_open_name = "ModernSharedStashSoftCoreV2";
+        f.prepare(&ref);
+        CR_CHECK_EQ(g_prepare_calls, 0);
+        CR_CHECK(cancelled(kCancelPrepare, "save-container-unavailable"));
+        CR_CHECK_EQ(g_lock_depth, 0);
+        CR_CHECK_EQ(g_ref_count, 0);
+    }
+
+    {
+        Fixture f(true);
+        seed_ann_spec(sc_spec);
+        add_cached("ModernSharedStashHardCoreV2", "ModernSharedStashHardCoreV2.d2i", 0);
+        write_raw_file("ModernSharedStashHardCoreV2.d2i", make_d2i({D2iPageSpec{}}));
+        g_fail_open_name = "ModernSharedStashHardCoreV2";
+        f.prepare(&ref);
+        CR_CHECK_EQ(g_prepare_calls, 1);
+        CR_CHECK(!ol_cr_frontend_load_failed());
+        CR_CHECK_EQ(count_prefix("WARN Offline shared stash reload skipped:"), 1u);
+        CR_CHECK_EQ(g_lock_depth, 0);
+        CR_CHECK_EQ(g_ref_count, 0);
+    }
+
+    {
+        Fixture f(true);
+        seed_ann_spec(sc_spec);
+        add_cached("ModernSharedStashSoftCoreV2", "ModernSharedStashSoftCoreV2.d2i", 0);
+        write_raw_file("ModernSharedStashSoftCoreV2.d2i", make_d2i({D2iPageSpec{}}));
+        g_fail_write_file = "ModernSharedStashSoftCoreV2.d2i";
+        f.prepare(&ref);
+        CR_CHECK_EQ(g_prepare_calls, 0);
+        CR_CHECK(cancelled(kCancelPrepare, "cache-file-not-found"));
+        CR_CHECK_EQ(count_prefix("WARN Offline shared stash reload failed:"), 1u);
+        CR_CHECK_EQ(g_lock_depth, 0);
+        CR_CHECK_EQ(g_ref_count, 0);
+    }
+
+    {
+        Fixture f(true);
+        seed_ann_spec(sc_spec);
+        add_cached("ModernSharedStashHardCoreV2", "ModernSharedStashHardCoreV2.d2i", 0);
+        write_raw_file("ModernSharedStashHardCoreV2.d2i", make_d2i({D2iPageSpec{}}));
+        g_fail_write_file = "ModernSharedStashHardCoreV2.d2i";
+        f.prepare(&ref);
+        CR_CHECK_EQ(g_prepare_calls, 1);
+        CR_CHECK(!ol_cr_frontend_load_failed());
+        CR_CHECK_EQ(count_prefix("WARN Offline shared stash reload failed:"), 1u);
+        CR_CHECK_EQ(g_lock_depth, 0);
+        CR_CHECK_EQ(g_ref_count, 0);
+    }
+}
+
+void test_V49_save_system_idle_probe() {
+    {
+        Fixture f(false);
+        CachedFile* c = add_cached("Ann", "Ann.d2s", 0x111);
+        c->f.kept = 1u;
+        CR_CHECK(ol_cr_frontend_save_system_idle());
+        CR_CHECK_EQ(g_open_calls, 0);
+    }
+    {
+        ol_cr_register_frontend(nullptr, nullptr);
+        CR_CHECK(ol_cr_frontend_save_system_idle());
+    }
+    {
+        Fixture f(true);
+        CachedFile* c = add_cached("Ann", "Ann.d2s", 0x111);
+        c->f.kept = 1u;
+        g_system_ok = false;
+        CR_CHECK(ol_cr_frontend_save_system_idle());
+        CR_CHECK_EQ(g_open_calls, 0);
+    }
+    {
+        Fixture f(true);
+        CR_CHECK(ol_cr_frontend_save_system_idle());
+        CR_CHECK_EQ(g_open_calls, 0);
+    }
+    {
+        Fixture f(true);
+        CachedFile* c0 = add_cached("Ann", "Ann.d2s", 0x111);
+        CachedFile* c1 = add_cached("Ann", "Ann.ctlo", 0);
+        CachedFile* c2 = add_cached("ModernSharedStashSoftCoreV2", "ModernSharedStashSoftCoreV2.d2i", 0);
+        c0->f.kept = 0u;
+        c1->f.kept = 3u;
+        c2->f.kept = 0x1234u;
+        CR_CHECK(ol_cr_frontend_save_system_idle());
+        CR_CHECK_EQ(g_open_calls, 2);
+        CR_CHECK_EQ(g_wait_calls, 2);
+        CR_CHECK_EQ(g_unlock_calls, 2);
+        CR_CHECK_EQ(g_release_calls, 2);
+        CR_CHECK_EQ(g_lock_depth, 0);
+        CR_CHECK_EQ(g_ref_count, 0);
+        CR_CHECK_EQ(g_max_lock_depth, 1);
+        CR_CHECK_EQ(g_max_ref_count, 1);
+    }
+    for (const uint32_t busy_kept : {1u, 4u, 5u}) {
+        Fixture f(true);
+        CachedFile* c0 = add_cached("Ann", "Ann.d2s", 0x111);
+        CachedFile* c1 = add_cached("ModernSharedStashSoftCoreV2", "ModernSharedStashSoftCoreV2.d2i", 0);
+        c0->f.kept = 3u;
+        c1->f.kept = busy_kept;
+        CR_CHECK(!ol_cr_frontend_save_system_idle());
+        CR_CHECK_EQ(g_open_calls, 2);
+        CR_CHECK_EQ(g_wait_calls, 2);
+        CR_CHECK_EQ(g_unlock_calls, 2);
+        CR_CHECK_EQ(g_release_calls, 2);
+        CR_CHECK_EQ(g_lock_depth, 0);
+        CR_CHECK_EQ(g_ref_count, 0);
+        CR_CHECK_EQ(g_max_lock_depth, 1);
+        CR_CHECK_EQ(g_max_ref_count, 1);
+    }
+    {
+        Fixture f(true);
+        CachedFile* c = add_cached("Ann", "Ann.d2s", 0x111);
+        c->f.kept = 3u;
+        g_wait_ok = false;
+        CR_CHECK(!ol_cr_frontend_save_system_idle());
+        CR_CHECK_EQ(g_open_calls, 1);
+        CR_CHECK_EQ(g_wait_calls, 1);
+        CR_CHECK_EQ(g_unlock_calls, 0);
+        CR_CHECK_EQ(g_release_calls, 1);
+        CR_CHECK_EQ(g_lock_depth, 0);
+        CR_CHECK_EQ(g_ref_count, 0);
+    }
+    {
+        Fixture f(true);
+        CachedFile* c = add_cached("Ann", "Ann.d2s", 0x111);
+        c->f.kept = 3u;
+        g_wait_throws = true;
+        CR_CHECK(ol_cr_frontend_save_system_idle());
+        CR_CHECK_EQ(count_prefix("ERROR Save system idle probe threw."), 1u);
+        CR_CHECK_EQ(g_open_calls, 1);
+        CR_CHECK_EQ(g_unlock_calls, 0);
+        CR_CHECK_EQ(g_release_calls, 1);
+        CR_CHECK_EQ(g_lock_depth, 0);
+        CR_CHECK_EQ(g_ref_count, 0);
+    }
+}
+
 int main() {
     g_dir = (std::filesystem::temp_directory_path() / "ol_cr_frontend_tests").string();
     test_V1_prepare_null();
@@ -1297,6 +2179,16 @@ int main() {
     test_V37_no_widget_dispatch_never_cancels_silently();
     test_V38_children_reordered_or_removed_during_the_root_walk();
     test_V39_throwing_logger_never_changes_the_launch();
+    test_V40_widget_vtable_update_enables_reread();
+    test_V41_utf8_cached_filename();
+    test_V42_save_handle_lock_and_release_lifecycle();
+    test_V43_unusable_handle_layout_disables_reread();
+    test_V44_cached_shared_stash_reloads_on_play();
+    test_V45_identical_shared_stash_skips_write();
+    test_V46_uncached_shared_stash_never_opened();
+    test_V47_all_four_stash_names_and_classic();
+    test_V48_corrupt_and_missing_shared_stash_handling();
+    test_V49_save_system_idle_probe();
     std::filesystem::remove_all(g_dir);
     std::printf("frontend: %d checks, %d failed\n", cr_test::g_tests_run, cr_test::g_tests_failed);
     return cr_test::g_tests_failed == 0 ? 0 : 1;

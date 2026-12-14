@@ -89,7 +89,7 @@ int32_t send_item_stat(void* client, void* item, uint8_t flag, uint32_t statId,
 }
 
 static void* current_client() {
-    return g_ws.var_CurrentClient ? *g_ws.var_CurrentClient : nullptr;
+    return g_ws.fn_PlayerByIndex(g_ws.fn_LocalPlayerIndex());
 }
 
 /* 1333 */ static void ReceiveWideItemStatPacket(const uint8_t* pkt) {
@@ -128,14 +128,14 @@ static void* current_client() {
 
     if (statId == 72) {
         if (flag && list && (eff_read(list, 72, 0) < 1) != wasBroken)
-            g_ws.fn_ItemAppearanceChanged(item);
+            g_ws.fn_ItemAppearanceChanged(client);
     } else if (statId == 70) {
         void* idata = fld<void*>(item, g_ws.f_unit_itemData);
         if (value > 0 && idata &&
             (fld<uint32_t>(idata, g_ws.f_idata_flags) & g_ws.c_ItemStackNotifyFlag))
             g_ws.fn_ItemNotify(item, g_ws.c_ItemNotifyStackRefresh, 0);
     } else {
-        g_ws.fn_ItemAppearanceChanged(item);
+        g_ws.fn_ItemAppearanceChanged(client);
     }
 }
 

@@ -54,6 +54,34 @@ public:
 		return false;
 	}
 
+	uint32_t onKeybindEnumActions(ol_keybind_action_visitor_fn visitor, void* visitorUserData) noexcept override {
+		return provider_.EnumControlsActions(visitor, visitorUserData);
+	}
+
+	bool onKeybindAssign(int32_t actionId, int32_t slot, uint32_t encodedKey, const char** errOut) noexcept override {
+		return provider_.AssignControlsBinding(actionId, slot, encodedKey, errOut);
+	}
+
+	bool onKeybindClear(int32_t actionId, int32_t slot) noexcept override {
+		return provider_.ClearControlsBinding(actionId, slot);
+	}
+
+	const char* onKeybindActionName(int32_t actionId) noexcept override {
+		return provider_.GetControlsActionName(actionId);
+	}
+
+	const char* onKeybindKeyText(int32_t actionId, int32_t slot) noexcept override {
+		return provider_.GetControlsKeyText(actionId, slot);
+	}
+
+	bool onKeybindIsBound(int32_t actionId, int32_t slot) noexcept override {
+		return provider_.IsControlsBound(actionId, slot);
+	}
+
+	void onKeybindPanelEvent(uint32_t eventKind, uint32_t arg) noexcept override {
+		provider_.HandleControlsPanelEvent(eventKind, arg);
+	}
+
 private:
 	frontend::InputProvider& provider_;
 };

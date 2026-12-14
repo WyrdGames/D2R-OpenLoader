@@ -232,16 +232,20 @@ restart:
 
 /* 1260 */ static void VisitWideUnitStats(void* u, void* visitor) {
     if (!u || !visitor) return;
+    auto tag = *static_cast<const uintptr_t*>(visitor);
+    void* obj = (tag & 1u) ? reinterpret_cast<void*>(tag & ~uintptr_t{1}) : visitor;
+    if (!obj) return;
+    void** vtable = *static_cast<void***>(obj);
+    if (!vtable) return;
     void* list = unit_statList(u);
-    if (!list) return;
-    bool autoRelease = (reinterpret_cast<uintptr_t>(visitor) & 1) != 0;
-    if (autoRelease)
-        visitor = reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(visitor) & ~uintptr_t(1));
-    WideVec& arr = is_extended(list) ? sl_full(list) : sl_base(list);
-    for (int64_t i = 0; i < arr.count; ++i)
-        g_ws.fn_VisitorVisit(visitor, &arr.data[i]);
-    if (autoRelease)
-        g_ws.fn_ReleaseVisitor(visitor);
+    if (list) {
+        auto visit = reinterpret_cast<void (*)(void*, const WideEntry*)>(vtable[1]);
+        WideVec& arr = is_extended(list) ? sl_full(list) : sl_base(list);
+        for (int64_t i = 0; i < arr.count; ++i)
+            visit(obj, &arr.data[i]);
+    }
+    auto release = reinterpret_cast<void (*)(void*, int32_t)>(vtable[0]);
+    release(obj, 0);
 }
 
 // Keys of the list's effective array (full when extended, else base) whose row recomputes on change.

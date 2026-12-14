@@ -65,6 +65,7 @@ public:
 	// The keys of the table at `path` ("" = the root), in document order.
 	// Missing when there is no such table, WrongType when it is not a table.
 	[[nodiscard]] ConfigValue<std::vector<std::string>> Keys(std::string_view path) const;
+	[[nodiscard]] ConfigDocument Subtable(std::string_view key) const;
 
 private:
 	struct Tree;

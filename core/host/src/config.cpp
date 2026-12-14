@@ -237,4 +237,19 @@ ConfigValue<std::vector<std::string>> ConfigDocument::Keys(std::string_view path
 	return result;
 }
 
+ConfigDocument ConfigDocument::Subtable(std::string_view key) const {
+	ConfigDocument result;
+	result.fileMissing_      = true;
+	const toml::node*  node  = tree_->root.get(key);
+	const toml::table* table = node != nullptr ? node->as_table() : nullptr;
+	if (table == nullptr) {
+		return result;
+	}
+	auto tree           = std::make_shared<Tree>();
+	tree->root          = *table;
+	result.tree_        = std::move(tree);
+	result.fileMissing_ = false;
+	return result;
+}
+
 }

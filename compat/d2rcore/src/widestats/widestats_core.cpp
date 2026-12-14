@@ -49,11 +49,12 @@ int32_t apply_fmin(void* list, uint32_t s, int32_t value, uint8_t dataCtx) {
 
 int32_t read_with_fmin(void* list, uint32_t s, uint32_t l, uint8_t dataCtx,
                        bool useEff) {
-    if (s >= 32768) return 0;
-    if (!list) return 0;
-    if (!g_ws.fn_ItemStatCostRow(dataCtx, s)) return 0;
-    int32_t v = useEff ? eff_read(list, s, l) : base_read(list, s, l);
-    return apply_fmin(list, s, v, dataCtx);
+    if (s >= 32768 || !list) return 0;
+    const void* row = g_ws.fn_ItemStatCostRow(dataCtx, s);
+    if (!row) return 0;
+    const WideVec& arr = (useEff && is_extended(list)) ? sl_full(list) : sl_base(list);
+    const WideEntry* e = arr.lookup(make_key(s, l));
+    return e ? fmin_adjust(row, list, e->value) : 0;
 }
 
 static void record_poison(void* player, void* from, uint64_t key) {

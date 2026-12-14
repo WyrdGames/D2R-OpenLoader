@@ -11,6 +11,9 @@
 #ifndef OPENLOADER_COMPAT_D2RCORE_COMPOSE_H
 #define OPENLOADER_COMPAT_D2RCORE_COMPOSE_H
 
+#ifndef __cplusplus
+#include <stdbool.h>
+#endif
 #include <stddef.h>
 #include <stdint.h>
 
@@ -60,6 +63,13 @@ struct ol_plugin_string_source;
 
 int32_t ol_cr_set_plugin_string_sources(const struct ol_plugin_string_source *sources,
                                         size_t count);
+
+const char *ol_cr_string_lookup_by_key(const char *ns, const char *key, bool platform);
+void ol_cr_sync_display_item_levels(void);
+void ol_cr_items_tick_controller_legend(void);
+void ol_cr_noname_set_overlay_tick(void (*tick)(void));
+bool ol_cr_frontend_save_system_idle(void);
+bool ol_cr_saves_has_inflight_writes(void);
 
 #ifdef __cplusplus
 }

@@ -323,7 +323,10 @@ std::vector<SharedEventServiceProvider::TooltipContribution> SharedEventServiceP
 			contribution.slot     = registration->slot;
 			contribution.priority = registration->priority;
 			contribution.order    = registration->order;
-			contribution.text.assign(shared_events::NeutralWhite);
+			// The native footer draws color codes literally.
+			if (registration->region != S::ItemTooltipRegion::ActionFooter) {
+				contribution.text.assign(shared_events::NeutralWhite);
+			}
 			contribution.text.append(buffer.data(), event.length);
 			contributions.push_back(std::move(contribution));
 		}

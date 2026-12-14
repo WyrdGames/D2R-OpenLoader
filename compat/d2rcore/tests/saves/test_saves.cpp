@@ -13,6 +13,7 @@
 #include "other.hpp"
 #include "saves_internal.hpp"
 #include "openloader/compat/d2rcore_bindings.hpp"
+#include "openloader/compat/d2rcore_compose.h"
 #include "openloader/compat/d2rcore_seam.h"
 
 #include <cstddef>
@@ -384,6 +385,8 @@ std::string g_orig_name;
 const void* g_orig_ptr = nullptr;
 int32_t g_orig_cap = 0;
 uint32_t g_written = 0;
+bool g_write_d2s_saw_inflight = false;
+bool g_close_d2s_saw_inflight = false;
 void* g_cache_hit = nullptr;
 std::vector<uint8_t> g_save_image;
 
@@ -407,6 +410,8 @@ void reset_file_fakes() {
     g_orig_name.clear();
     g_orig_ptr = nullptr;
     g_orig_cap = 0;
+    g_write_d2s_saw_inflight = false;
+    g_close_d2s_saw_inflight = false;
     g_cache_hit = nullptr;
     g_save_image.clear();
 }
@@ -525,10 +530,14 @@ const uint8_t* g_write_d2s_data = nullptr;
 int32_t orig_write_d2s(void*, const uint8_t* data, uint32_t, uint32_t* written) {
     ++g_orig_calls;
     g_write_d2s_data = data;
+    g_write_d2s_saw_inflight = ol_cr_saves_has_inflight_writes();
     if (written) *written = g_written;
     return g_orig_ret;
 }
-void orig_close_d2s(void*) { ++g_orig_calls; }
+void orig_close_d2s(void*) {
+    ++g_orig_calls;
+    g_close_d2s_saw_inflight = ol_cr_saves_has_inflight_writes();
+}
 uint8_t* g_section_page = nullptr;
 uint32_t g_section_gold = 0;
 uint8_t g_section_kind = 0;
@@ -4444,6 +4453,738 @@ void test_V292_set_unique_r14_contract() {
     }
 }
 
+std::string g_fake_handle_path;
+void* g_fake_handle_holder = nullptr;
+bool fake_handle_path(void* holder, char* buf, size_t cap) {
+    if (!holder || holder != g_fake_handle_holder || g_fake_handle_path.empty() || !buf || cap == 0)
+        return false;
+    if (g_fake_handle_path.size() + 1 > cap) return false;
+    std::memcpy(buf, g_fake_handle_path.c_str(), g_fake_handle_path.size() + 1);
+    return true;
+}
+
+std::string g_fake_save_dir;
+const char* fake_active_save_dir() {
+    return g_fake_save_dir.empty() ? nullptr : g_fake_save_dir.c_str();
+}
+
+void write_bytes_file(const std::filesystem::path& p, const std::string& content) {
+    std::ofstream out(p, std::ios::binary | std::ios::trunc);
+    out.write(content.data(), static_cast<std::streamsize>(content.size()));
+}
+
+std::string read_bytes_file(const std::filesystem::path& p) {
+    std::ifstream in(p, std::ios::binary);
+    return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+}
+
+// V293: stale .d2rl sidecar cleanup on 1061+1062 rewrite and 1360 delete.
+void test_V293_sidecar_cleanup() {
+    REQUIRE_EXPORT(wr, WriteD2sFn, 1061);
+    REQUIRE_EXPORT(cl, int32_t(void*), 1062);
+    REQUIRE_EXPORT(del, int32_t(const char*), 1360);
+
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "ol_saves_sidecar_cleanup_test";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+    CR_CHECK(!ec);
+
+    struct DirGuard {
+        fs::path p;
+        ~DirGuard() {
+            std::error_code e;
+            fs::remove_all(p, e);
+            g_fake_handle_path.clear();
+            g_fake_handle_holder = nullptr;
+            g_fake_save_dir.clear();
+            resolve_bindings(g_bindings->get(), g_exports);
+        }
+    } guard{dir};
+
+    ol::cr::Bindings b;
+    setup_bindings(b);
+    Binder binder{b};
+    bind_fn(binder, "core.fs.handle_path", &fake_handle_path);
+    resolve_bindings(b.get(), g_exports);
+
+    auto path_utf8 = [](const fs::path& p) -> std::string {
+        const auto u = p.u8string();
+        return std::string(reinterpret_cast<const char*>(u.data()), u.size());
+    };
+
+    auto img = d2s_header(0x69, "Hero", 1);
+    uint32_t written = 0;
+    int holder = 0;
+
+    // 1. Known-good (.d2s, .d2rl) pair rewritten via 1061+1062 removes sibling .d2rl.
+    {
+        reset_file_fakes();
+        const fs::path d2s = dir / "Hero.d2s";
+        const fs::path d2rl = dir / "Hero.d2rl";
+        write_bytes_file(d2s, "d2s-bytes");
+        write_bytes_file(d2rl, "valid-d2rl-sidecar");
+        g_fake_handle_holder = &holder;
+        g_fake_handle_path = path_utf8(d2s);
+        g_orig_ret = 0;
+        g_written = static_cast<uint32_t>(img.size());
+        CR_CHECK_EQ(wr(&holder, img.data(), static_cast<uint32_t>(img.size()), &written), 0);
+        CR_CHECK(fs::exists(d2rl));
+        CR_CHECK_EQ(cl(&holder), 0);
+        CR_CHECK(!fs::exists(d2rl));
+        CR_CHECK(fs::exists(d2s));
+        CR_CHECK(log_has('I', "Removed stale .d2rl sidecar"));
+    }
+
+    // 2. Failed write in 1061 (Windows error or short write) followed by 1062 preserves .d2rl.
+    {
+        reset_file_fakes();
+        const fs::path d2s = dir / "Hero.d2s";
+        const fs::path d2rl = dir / "Hero.d2rl";
+        write_bytes_file(d2s, "d2s-bytes");
+        write_bytes_file(d2rl, "keep-me");
+        g_fake_handle_holder = &holder;
+        g_fake_handle_path = path_utf8(d2s);
+        g_orig_ret = 112;
+        g_written = 0;
+        CR_CHECK_EQ(wr(&holder, img.data(), static_cast<uint32_t>(img.size()), &written), 112);
+        CR_CHECK_EQ(cl(&holder), 0);
+        CR_CHECK(fs::exists(d2rl));
+        CR_CHECK_EQ(read_bytes_file(d2rl), std::string("keep-me"));
+
+        g_log.clear();
+        g_orig_ret = 0;
+        g_written = 100;
+        CR_CHECK_EQ(wr(&holder, img.data(), static_cast<uint32_t>(img.size()), &written), 0);
+        CR_CHECK_EQ(cl(&holder), 0);
+        CR_CHECK(fs::exists(d2rl));
+        CR_CHECK_EQ(read_bytes_file(d2rl), std::string("keep-me"));
+
+        // Handle reuse after a failed 1061+1062 removes .d2rl once a new write succeeds.
+        g_log.clear();
+        g_orig_ret = 0;
+        g_written = static_cast<uint32_t>(img.size());
+        CR_CHECK_EQ(wr(&holder, img.data(), static_cast<uint32_t>(img.size()), &written), 0);
+        CR_CHECK_EQ(cl(&holder), 0);
+        CR_CHECK(!fs::exists(d2rl));
+    }
+
+    // 3. Missing .d2rl (fresh create) rewritten via 1061+1062 succeeds cleanly with no sidecar log.
+    {
+        reset_file_fakes();
+        const fs::path d2s = dir / "Fresh.d2s";
+        const fs::path d2rl = dir / "Fresh.d2rl";
+        write_bytes_file(d2s, "fresh-d2s");
+        fs::remove(d2rl, ec);
+        g_fake_handle_holder = &holder;
+        g_fake_handle_path = path_utf8(d2s);
+        g_orig_ret = 0;
+        g_written = static_cast<uint32_t>(img.size());
+        CR_CHECK_EQ(wr(&holder, img.data(), static_cast<uint32_t>(img.size()), &written), 0);
+        CR_CHECK_EQ(cl(&holder), 0);
+        CR_CHECK(!fs::exists(d2rl));
+        CR_CHECK(g_log.empty());
+    }
+
+    // 4. Mismatched / junk .d2rl (including uppercase .D2S path) rewritten via 1061+1062 is removed.
+    {
+        reset_file_fakes();
+        const fs::path d2s = dir / "Junk.D2S";
+        const fs::path d2rl = dir / "Junk.d2rl";
+        write_bytes_file(d2s, "new-d2s");
+        write_bytes_file(d2rl, "\xDE\xAD\xBE\xEFjunk");
+        g_fake_handle_holder = &holder;
+        g_fake_handle_path = path_utf8(d2s);
+        g_orig_ret = 0;
+        g_written = static_cast<uint32_t>(img.size());
+        CR_CHECK_EQ(wr(&holder, img.data(), static_cast<uint32_t>(img.size()), &written), 0);
+        CR_CHECK_EQ(cl(&holder), 0);
+        CR_CHECK(!fs::exists(d2rl));
+        CR_CHECK(log_has('I', "Removed stale .d2rl sidecar"));
+    }
+
+    // 5. Fallback via core.fn.active_save_directory when core.fs.handle_path is unbound.
+    {
+        ol::cr::Bindings fallbackBindings;
+        setup_bindings(fallbackBindings);
+        Binder fb{fallbackBindings};
+        bind_fn(fb, "core.fn.active_save_directory", &fake_active_save_dir);
+        resolve_bindings(fallbackBindings.get(), g_exports);
+
+        reset_file_fakes();
+        g_fake_save_dir = path_utf8(dir);
+        const fs::path d2rl = dir / "Hero.d2rl";
+        write_bytes_file(d2rl, "stale-via-savedir");
+        g_orig_ret = 0;
+        g_written = static_cast<uint32_t>(img.size());
+        CR_CHECK_EQ(wr(&holder, img.data(), static_cast<uint32_t>(img.size()), &written), 0);
+        CR_CHECK_EQ(cl(&holder), 0);
+        CR_CHECK(!fs::exists(d2rl));
+        CR_CHECK(log_has('I', "Removed stale .d2rl sidecar"));
+
+        resolve_bindings(b.get(), g_exports);
+    }
+
+    // 6. Symlink .d2rl is never followed or removed.
+    {
+        reset_file_fakes();
+        const fs::path target = dir / "symlink_target.txt";
+        const fs::path d2s = dir / "LinkChar.d2s";
+        const fs::path d2rl = dir / "LinkChar.d2rl";
+        write_bytes_file(target, "do-not-delete");
+        write_bytes_file(d2s, "d2s");
+        fs::create_symlink(target, d2rl, ec);
+        if (!ec) {
+            g_fake_handle_holder = &holder;
+            g_fake_handle_path = path_utf8(d2s);
+            g_orig_ret = 0;
+            g_written = static_cast<uint32_t>(img.size());
+            CR_CHECK_EQ(wr(&holder, img.data(), static_cast<uint32_t>(img.size()), &written), 0);
+            CR_CHECK_EQ(cl(&holder), 0);
+            CR_CHECK(fs::is_symlink(fs::symlink_status(d2rl, ec)));
+            CR_CHECK(fs::exists(target));
+            CR_CHECK_EQ(del(path_utf8(d2s).c_str()), 0);
+            CR_CHECK(fs::is_symlink(fs::symlink_status(d2rl, ec)));
+            CR_CHECK(fs::exists(target));
+        }
+    }
+
+    // 7. 1360 DeleteCharacterSaveFile removes sibling .d2rl when present and succeeds when absent.
+    {
+        reset_file_fakes();
+        const fs::path d2s = dir / "Gone.d2s";
+        const fs::path d2rl = dir / "Gone.d2rl";
+        write_bytes_file(d2s, "d2s");
+        write_bytes_file(d2rl, "sidecar");
+        CR_CHECK_EQ(del(path_utf8(d2s).c_str()), 0);
+        CR_CHECK_EQ(g_orig_calls, 1);
+        CR_CHECK(!fs::exists(d2rl));
+        CR_CHECK(log_has('I', "Removed .d2rl sidecar"));
+
+        g_log.clear();
+        CR_CHECK_EQ(del(path_utf8(d2s).c_str()), 0);
+        CR_CHECK_EQ(g_orig_calls, 2);
+        CR_CHECK(g_log.empty());
+    }
+}
+
+std::map<const void*, std::string> g_fake_handle_paths;
+bool fake_handle_paths(void* holder, char* buf, size_t cap) {
+    if (!holder || !buf || cap == 0) return false;
+    auto it = g_fake_handle_paths.find(holder);
+    if (it == g_fake_handle_paths.end() || it->second.empty() || it->second.size() + 1 > cap)
+        return false;
+    std::memcpy(buf, it->second.c_str(), it->second.size() + 1);
+    return true;
+}
+
+bool g_rebind_close_ran = false;
+bool g_rebind_close_saw_inflight = false;
+void orig_close_d2s_rebind(void*) {
+    ++g_orig_calls;
+    g_rebind_close_ran = true;
+    resolve_bindings(g_bindings->get(), g_exports);
+    g_rebind_close_saw_inflight = ol_cr_saves_has_inflight_writes();
+}
+
+// V295: ol_cr_saves_has_inflight_writes tracks active 1061/1062 calls and pending handles.
+void test_V295_inflight_writes() {
+    REQUIRE_EXPORT(wr, WriteD2sFn, 1061);
+    REQUIRE_EXPORT(cl, int32_t(void*), 1062);
+
+    struct ResetGuard {
+        ~ResetGuard() {
+            std::map<const void*, std::string>().swap(g_fake_handle_paths);
+            resolve_bindings(g_bindings->get(), g_exports);
+        }
+    } guard;
+
+    CR_CHECK(!ol_cr_saves_has_inflight_writes());
+
+    namespace fs = std::filesystem;
+    auto path_utf8 = [](const fs::path& p) -> std::string {
+        const auto u = p.u8string();
+        return std::string(reinterpret_cast<const char*>(u.data()), u.size());
+    };
+    const fs::path dir = fs::temp_directory_path() / "ol_saves_inflight_test";
+
+    ol::cr::Bindings b;
+    setup_bindings(b);
+    Binder binder{b};
+    bind_fn(binder, "core.fs.handle_path", &fake_handle_paths);
+    resolve_bindings(b.get(), g_exports);
+    reset_file_fakes();
+
+    CR_CHECK(!ol_cr_saves_has_inflight_writes());
+
+    int d2sHolder = 0;
+    int d2iHolder = 0;
+    g_fake_handle_paths[&d2sHolder] = path_utf8(dir / "Hero.d2s");
+    g_fake_handle_paths[&d2iHolder] = path_utf8(dir / "SharedStashSoftCoreV2.d2i");
+
+    auto d2sImg = d2s_header(0x69, "Hero", 1);
+    auto d2iImg = stash_page(0x69, 0x80, 0);
+    uint32_t written = 0;
+
+    g_orig_ret = 0;
+    g_written = 0;
+    g_orig_calls = 0;
+    g_write_d2s_saw_inflight = false;
+    CR_CHECK_EQ(wr(nullptr, nullptr, 0, &written), 0);
+    CR_CHECK_EQ(g_orig_calls, 1);
+    CR_CHECK(g_write_d2s_saw_inflight);
+    CR_CHECK(!ol_cr_saves_has_inflight_writes());
+
+    g_orig_calls = 0;
+    g_close_d2s_saw_inflight = false;
+    CR_CHECK_EQ(cl(nullptr), 0);
+    CR_CHECK_EQ(g_orig_calls, 1);
+    CR_CHECK(g_close_d2s_saw_inflight);
+    CR_CHECK(!ol_cr_saves_has_inflight_writes());
+
+    g_orig_calls = 0;
+    g_write_d2s_saw_inflight = false;
+    g_written = static_cast<uint32_t>(d2sImg.size());
+    CR_CHECK_EQ(wr(&d2sHolder, d2sImg.data(), static_cast<uint32_t>(d2sImg.size()), &written), 0);
+    CR_CHECK_EQ(g_orig_calls, 1);
+    CR_CHECK(g_write_d2s_saw_inflight);
+    CR_CHECK(ol_cr_saves_has_inflight_writes());
+
+    g_orig_calls = 0;
+    g_write_d2s_saw_inflight = false;
+    g_written = static_cast<uint32_t>(d2iImg.size());
+    CR_CHECK_EQ(wr(&d2iHolder, d2iImg.data(), static_cast<uint32_t>(d2iImg.size()), &written), 0);
+    CR_CHECK_EQ(g_orig_calls, 1);
+    CR_CHECK(g_write_d2s_saw_inflight);
+    CR_CHECK(ol_cr_saves_has_inflight_writes());
+
+    g_orig_calls = 0;
+    g_close_d2s_saw_inflight = false;
+    CR_CHECK_EQ(cl(&d2sHolder), 0);
+    CR_CHECK_EQ(g_orig_calls, 1);
+    CR_CHECK(g_close_d2s_saw_inflight);
+    CR_CHECK(ol_cr_saves_has_inflight_writes());
+
+    g_orig_calls = 0;
+    g_close_d2s_saw_inflight = false;
+    CR_CHECK_EQ(cl(&d2iHolder), 0);
+    CR_CHECK_EQ(g_orig_calls, 1);
+    CR_CHECK(g_close_d2s_saw_inflight);
+    CR_CHECK(!ol_cr_saves_has_inflight_writes());
+
+    g_orig_ret = 112;
+    g_written = 0;
+    g_orig_calls = 0;
+    g_write_d2s_saw_inflight = false;
+    g_close_d2s_saw_inflight = false;
+    CR_CHECK_EQ(wr(&d2sHolder, d2sImg.data(), static_cast<uint32_t>(d2sImg.size()), &written), 112);
+    CR_CHECK_EQ(g_orig_calls, 1);
+    CR_CHECK(g_write_d2s_saw_inflight);
+    CR_CHECK(ol_cr_saves_has_inflight_writes());
+    CR_CHECK_EQ(cl(&d2sHolder), 0);
+    CR_CHECK_EQ(g_orig_calls, 2);
+    CR_CHECK(g_close_d2s_saw_inflight);
+    CR_CHECK(!ol_cr_saves_has_inflight_writes());
+
+    ol::cr::Bindings unboundClose;
+    setup_bindings(unboundClose, "game.fn.CloseD2sFileWithEnvironment.original");
+    Binder ub{unboundClose};
+    bind_fn(ub, "core.fs.handle_path", &fake_handle_paths);
+    resolve_bindings(unboundClose.get(), g_exports);
+    reset_file_fakes();
+
+    CR_CHECK(!ol_cr_saves_has_inflight_writes());
+    g_orig_ret = 0;
+    g_written = static_cast<uint32_t>(d2sImg.size());
+    CR_CHECK_EQ(wr(&d2sHolder, d2sImg.data(), static_cast<uint32_t>(d2sImg.size()), &written), 0);
+    CR_CHECK(g_write_d2s_saw_inflight);
+    CR_CHECK(ol_cr_saves_has_inflight_writes());
+    CR_CHECK_EQ(cl(&d2sHolder), 1);
+    CR_CHECK(!ol_cr_saves_has_inflight_writes());
+
+    g_written = static_cast<uint32_t>(d2iImg.size());
+    CR_CHECK_EQ(wr(&d2iHolder, d2iImg.data(), static_cast<uint32_t>(d2iImg.size()), &written), 0);
+    CR_CHECK(ol_cr_saves_has_inflight_writes());
+    resolve_bindings(g_bindings->get(), g_exports);
+    CR_CHECK(!ol_cr_saves_has_inflight_writes());
+
+    ol::cr::Bindings rebindClose;
+    setup_bindings(rebindClose);
+    Binder rb{rebindClose};
+    bind_fn(rb, "core.fs.handle_path", &fake_handle_paths);
+    bind_fn(rb, "game.fn.CloseD2sFileWithEnvironment.original", &orig_close_d2s_rebind);
+    resolve_bindings(rebindClose.get(), g_exports);
+    reset_file_fakes();
+    g_rebind_close_ran = false;
+    g_rebind_close_saw_inflight = false;
+
+    g_orig_ret = 0;
+    g_written = static_cast<uint32_t>(d2sImg.size());
+    CR_CHECK_EQ(wr(&d2sHolder, d2sImg.data(), static_cast<uint32_t>(d2sImg.size()), &written), 0);
+    CR_CHECK(g_write_d2s_saw_inflight);
+    CR_CHECK(ol_cr_saves_has_inflight_writes());
+    CR_CHECK_EQ(cl(&d2sHolder), 0);
+    CR_CHECK(g_rebind_close_ran);
+    CR_CHECK(g_rebind_close_saw_inflight);
+    CR_CHECK(!ol_cr_saves_has_inflight_writes());
+}
+
+struct StandaloneRoundTripState {
+    uint32_t flags = 0;
+    uint32_t affix = 0;
+    int32_t fileIndex = 0;
+    uint32_t rareName = 0;
+    uint32_t statId = 0;
+    int32_t statValue = 0;
+    std::vector<uint8_t> bytes;
+    uint32_t headerFlags = 0;
+    size_t headerBits = 0;
+    bool headerWide = false;
+    uint32_t decodedFlags = 0;
+    uint32_t decodedAffix = 0;
+    uint32_t decodedIdentity = 0;
+    uint32_t decodedRareName = 0;
+    uint32_t decodedStatId = 0;
+    uint32_t decodedStatVal = 0;
+    uint32_t decodedStatEnd = 0;
+    bool decodeWide = false;
+};
+
+StandaloneRoundTripState* g_standalone = nullptr;
+
+void body_standalone_serialize() {
+    auto* st = g_standalone;
+    CR_CHECK(st != nullptr);
+    if (!st) return;
+
+    FakeItemData itemData{};
+    itemData.flags = st->flags;
+    itemData.fileIndex = st->fileIndex;
+    FakeStatList statList{};
+    statList.set(st->statId, 0, st->statValue);
+    FakeUnit unit{};
+    unit.kind = kKindItem;
+    unit.data = &itemData;
+    unit.statList = &statList;
+
+    FakeStream out{};
+    ex<WriteFieldFn>(1222)(&out, st->flags, 32);
+    ex<WriteFieldFn>(1235)(&out, st->affix, 11);
+    call_1208(ex<SetUniqueFn>(1208), &unit, &out);
+    ex<WriteFieldFn>(1236)(&out, st->rareName, 8);
+    ex<void(void*, void*, void*)>(1224)(&unit, &out, &statList);
+    ex<void(void*)>(1225)(&out);
+
+    size_t usedBytes = (out.pos + 7) / 8;
+    st->bytes.assign(out.bytes, out.bytes + usedBytes);
+    g_orig_ret = out.error == 0 ? static_cast<int32_t>(usedBytes) : 0;
+}
+
+void body_standalone_header() {
+    auto* st = g_standalone;
+    CR_CHECK(st != nullptr);
+    if (!st) return;
+
+    FakeStream in{};
+    CR_CHECK(st->bytes.size() <= sizeof(in.bytes));
+    std::memcpy(in.bytes, st->bytes.data(), st->bytes.size());
+    in.limit = st->bytes.size() * 8;
+    st->headerWide = tl_item_read.wide;
+    st->headerFlags = ex<ReadFieldFn>(1207)(&in, 32);
+    st->headerBits = in.pos;
+    g_orig_ret = in.error == 0 ? static_cast<int32_t>((in.pos + 7) / 8) : 0;
+}
+
+void body_standalone_decode() {
+    auto* st = g_standalone;
+    CR_CHECK(st != nullptr);
+    if (!st) return;
+
+    FakeStream in{};
+    CR_CHECK(st->bytes.size() <= sizeof(in.bytes));
+    std::memcpy(in.bytes, st->bytes.data(), st->bytes.size());
+    in.limit = st->bytes.size() * 8;
+    st->decodeWide = tl_item_read.wide;
+    st->decodedFlags = ex<ReadFieldFn>(1207)(&in, 32);
+    st->decodedAffix = ex<ReadFieldFn>(1237)(&in, 11);
+    st->decodedIdentity = ex<ReadFieldFn>(1209)(&in, 12);
+    st->decodedRareName = ex<ReadFieldFn>(1238)(&in, 8);
+    uint32_t idBits = tl_item_read.wide ? 16u : 9u;
+    st->decodedStatId = fake_bit_read(&in, idBits);
+    st->decodedStatVal = fake_bit_read(&in, 8);
+    st->decodedStatEnd = fake_bit_read(&in, idBits);
+    g_orig_ret = in.error == 0 ? static_cast<int32_t>((in.pos + 7) / 8) : 0;
+}
+
+void body_read_invalid_wide_identity() {
+    FakeStream bad{};
+    bad.put(0x8000u, 16);
+    bad.pos = 0;
+    ex<ReadFieldFn>(1209)(&bad, 12);
+}
+
+// V294: standalone 1218(forSave=1) -> 1212(fromSave=1) -> 1211(fromSave=1) symmetry and retail-save guard.
+void test_V294_standalone_item_decode_symmetry() {
+    REQUIRE_EXPORT(ser, SerializeFn, 1218);
+    REQUIRE_EXPORT(hdr, HeaderFn, 1212);
+    REQUIRE_EXPORT(dec, DecodeFn, 1211);
+
+    g_isc.clear();
+    isc(7, save(8));
+    isc(600, save(8));
+
+    std::vector<uint8_t> wideSerialized;
+    std::vector<uint8_t> retailSerialized;
+
+    // 1. Standalone extended round-trip (tl_read_context == nullptr, settings().extended == true).
+    {
+        ExtendedOn extendedOn;
+        reset_fakes();
+        StandaloneRoundTripState st{};
+        st.flags = 0x00800010u;
+        st.affix = 0x1234u;
+        st.fileIndex = 0x1234;
+        st.rareName = 0x1234u;
+        st.statId = 600u;
+        st.statValue = 42;
+        g_standalone = &st;
+
+        g_orig_body = &body_standalone_serialize;
+        int32_t written = ser(nullptr, nullptr, 256, 1, 0, 0, nullptr);
+        CR_CHECK(written > 0);
+        CR_CHECK(g_orig_saw_write_wide);
+        CR_CHECK_EQ(st.bytes.size(), static_cast<size_t>(written));
+        CR_CHECK((rd32(st.bytes.data()) & kItemFormatBit) != 0u);
+        CR_CHECK_EQ(st.bytes[4], kItemFormatByte);
+        wideSerialized = st.bytes;
+
+        g_orig_calls = 0;
+        g_orig_body = &body_standalone_header;
+        int32_t hdrBytes = hdr(nullptr, st.bytes.data(), static_cast<int64_t>(st.bytes.size()), 1, nullptr, 0x69);
+        CR_CHECK_EQ(hdrBytes, 5);
+        CR_CHECK_EQ(g_orig_calls, 1);
+        CR_CHECK(g_orig_saw_item_wide);
+        CR_CHECK(st.headerWide);
+        CR_CHECK_EQ(st.headerFlags, 0x00800010u);
+        CR_CHECK_EQ(st.headerBits, size_t{40});
+        CR_CHECK(!tl_item_read.wide);
+        CR_CHECK(!tl_item_read.failed);
+
+        g_orig_calls = 0;
+        g_orig_body = &body_standalone_decode;
+        int32_t outVal = 0;
+        int32_t err = 0;
+        uint32_t decBytes = dec(nullptr, st.bytes.data(), static_cast<int64_t>(st.bytes.size()), 1, &outVal, 0x69, &err);
+        CR_CHECK_EQ(decBytes, static_cast<uint32_t>(st.bytes.size()));
+        CR_CHECK_EQ(g_orig_calls, 1);
+        CR_CHECK_EQ(err, 0);
+        CR_CHECK_EQ(outVal, 0x17E);
+        CR_CHECK(g_orig_saw_item_wide);
+        CR_CHECK(st.decodeWide);
+        CR_CHECK_EQ(st.decodedFlags, 0x00800010u);
+        CR_CHECK_EQ(st.decodedAffix, 0x1234u);
+        CR_CHECK_EQ(st.decodedIdentity, 0x1234u);
+        CR_CHECK_EQ(st.decodedRareName, 0x1234u);
+        CR_CHECK_EQ(st.decodedStatId, 600u);
+        CR_CHECK_EQ(st.decodedStatVal, 42u);
+        CR_CHECK_EQ(st.decodedStatEnd, kWideStatEnd);
+        CR_CHECK(!tl_item_read.wide);
+        CR_CHECK(!tl_item_read.failed);
+
+        // Standalone retail buffer still decodes non-wide when extended is enabled.
+        reset_fakes();
+        auto plain = item_bytes(0x00800010u, -1);
+        g_orig_ret = 12;
+        CR_CHECK_EQ(hdr(nullptr, plain.data(), static_cast<int64_t>(plain.size()), 1, nullptr, 0x69), 12);
+        CR_CHECK(!g_orig_saw_item_wide);
+        err = 0;
+        CR_CHECK_EQ(dec(nullptr, plain.data(), static_cast<int64_t>(plain.size()), 1, &outVal, 0x69, &err), 12u);
+        CR_CHECK(!g_orig_saw_item_wide);
+        CR_CHECK_EQ(err, 0);
+
+        // Standalone extended probe still rejects bad marker, old version, and truncated header.
+        auto badMarker = item_bytes(0x00880010u, 4);
+        auto oldWide = item_bytes(0x00880010u, 5, true);
+        reset_fakes();
+        g_orig_ret = 13;
+        CR_CHECK_EQ(hdr(nullptr, badMarker.data(), 13, 1, nullptr, 0x69), 0);
+        CR_CHECK_EQ(g_orig_calls, 0);
+        outVal = 1;
+        err = 0;
+        CR_CHECK_EQ(dec(nullptr, badMarker.data(), 13, 1, &outVal, 0x69, &err), 0u);
+        CR_CHECK_EQ(err, 1);
+        CR_CHECK_EQ(outVal, 0);
+        CR_CHECK_EQ(g_orig_calls, 0);
+
+        CR_CHECK_EQ(hdr(nullptr, oldWide.data(), static_cast<int64_t>(oldWide.size()), 1, nullptr, 0x60), 0);
+        err = 0;
+        CR_CHECK_EQ(dec(nullptr, oldWide.data(), static_cast<int64_t>(oldWide.size()), 1, &outVal, 0x60, &err), 0u);
+        CR_CHECK_EQ(err, 1);
+        CR_CHECK_EQ(hdr(nullptr, wideSerialized.data(), 4, 1, nullptr, 0x69), 0);
+        err = 0;
+        CR_CHECK_EQ(dec(nullptr, wideSerialized.data(), 4, 1, &outVal, 0x69, &err), 0u);
+        CR_CHECK_EQ(err, 1);
+        CR_CHECK_EQ(g_orig_calls, 0);
+
+        // Prior probe refusal must not poison subsequent valid standalone decodes.
+        CR_CHECK(tl_item_read.failed);
+        g_orig_ret = 13;
+        CR_CHECK_EQ(hdr(nullptr, wideSerialized.data(), static_cast<int64_t>(wideSerialized.size()), 1, nullptr, 0x69), 13);
+        err = 0;
+        CR_CHECK_EQ(dec(nullptr, wideSerialized.data(), static_cast<int64_t>(wideSerialized.size()), 1, &outVal, 0x69, &err), 13u);
+        CR_CHECK_EQ(err, 0);
+        CR_CHECK_EQ(g_orig_calls, 2);
+
+        // Field reader failure during standalone wide decode still fails cleanly with tl_read_context == nullptr.
+        reset_fakes();
+        g_orig_ret = 13;
+        g_orig_body = &body_read_invalid_wide_identity;
+        err = 0;
+        CR_CHECK_EQ(dec(nullptr, wideSerialized.data(), static_cast<int64_t>(wideSerialized.size()), 1, &outVal, 0x69, &err), 0u);
+        CR_CHECK_EQ(err, 1);
+        CR_CHECK(!tl_item_read.wide);
+        CR_CHECK(!tl_item_read.failed);
+        CR_CHECK_EQ(hdr(nullptr, wideSerialized.data(), static_cast<int64_t>(wideSerialized.size()), 1, nullptr, 0x69), 0);
+        CR_CHECK(!tl_item_read.wide);
+        CR_CHECK(!tl_item_read.failed);
+
+        g_standalone = nullptr;
+    }
+
+    // 2. Standalone retail mode (tl_read_context == nullptr, settings().extended == false).
+    {
+        set_extended(false);
+        reset_fakes();
+        g_orig_ret = 13;
+        CR_CHECK_EQ(hdr(nullptr, wideSerialized.data(), static_cast<int64_t>(wideSerialized.size()), 1, nullptr, 0x69), 0);
+        CR_CHECK_EQ(g_orig_calls, 0);
+        int32_t outVal = 1;
+        int32_t err = 0;
+        CR_CHECK_EQ(dec(nullptr, wideSerialized.data(), static_cast<int64_t>(wideSerialized.size()), 1, &outVal, 0x69, &err), 0u);
+        CR_CHECK_EQ(err, 1);
+        CR_CHECK_EQ(outVal, 0);
+        CR_CHECK_EQ(g_orig_calls, 0);
+
+        reset_fakes();
+        StandaloneRoundTripState st{};
+        st.flags = 0x00800010u;
+        st.affix = 0x123u;
+        st.fileIndex = 0x123;
+        st.rareName = 0x7Fu;
+        st.statId = 7u;
+        st.statValue = 42;
+        g_standalone = &st;
+
+        g_orig_body = &body_standalone_serialize;
+        int32_t written = ser(nullptr, nullptr, 256, 1, 0, 0, nullptr);
+        CR_CHECK(written > 0);
+        CR_CHECK(!g_orig_saw_write_wide);
+        CR_CHECK((rd32(st.bytes.data()) & kItemFormatBit) == 0u);
+        retailSerialized = st.bytes;
+
+        g_orig_calls = 0;
+        g_orig_body = &body_standalone_header;
+        CR_CHECK_EQ(hdr(nullptr, st.bytes.data(), static_cast<int64_t>(st.bytes.size()), 1, nullptr, 0x69), 4);
+        CR_CHECK_EQ(g_orig_calls, 1);
+        CR_CHECK(!g_orig_saw_item_wide);
+        CR_CHECK(!st.headerWide);
+        CR_CHECK_EQ(st.headerFlags, 0x00800010u);
+        CR_CHECK_EQ(st.headerBits, size_t{32});
+
+        g_orig_calls = 0;
+        g_orig_body = &body_standalone_decode;
+        outVal = 0;
+        err = 0;
+        CR_CHECK_EQ(dec(nullptr, st.bytes.data(), static_cast<int64_t>(st.bytes.size()), 1, &outVal, 0x69, &err),
+                    static_cast<uint32_t>(st.bytes.size()));
+        CR_CHECK_EQ(g_orig_calls, 1);
+        CR_CHECK_EQ(err, 0);
+        CR_CHECK(!g_orig_saw_item_wide);
+        CR_CHECK(!st.decodeWide);
+        CR_CHECK_EQ(st.decodedFlags, 0x00800010u);
+        CR_CHECK_EQ(st.decodedAffix, 0x123u);
+        CR_CHECK_EQ(st.decodedIdentity, 0x123u);
+        CR_CHECK_EQ(st.decodedRareName, 0x7Fu);
+        CR_CHECK_EQ(st.decodedStatId, 7u);
+        CR_CHECK_EQ(st.decodedStatVal, 42u);
+        CR_CHECK_EQ(st.decodedStatEnd, kRetailStatEnd);
+        g_standalone = nullptr;
+    }
+
+    // 3. Active retail save-read context must still reject wide items even with extended enabled.
+    {
+        ExtendedOn extendedOn;
+        reset_fakes();
+        g_orig_ret = 13;
+        {
+            CtxScope rc(tl_read_context, false);
+            int32_t outVal = 1;
+            int32_t err = 0;
+            CR_CHECK_EQ(dec(nullptr, wideSerialized.data(), static_cast<int64_t>(wideSerialized.size()), 1, &outVal, 0x69, &err), 0u);
+            CR_CHECK_EQ(err, 1);
+            CR_CHECK_EQ(outVal, 0);
+            CR_CHECK_EQ(g_orig_calls, 0);
+            CR_CHECK_EQ(hdr(nullptr, wideSerialized.data(), static_cast<int64_t>(wideSerialized.size()), 1, nullptr, 0x69), 0);
+            CR_CHECK_EQ(g_orig_calls, 0);
+            CR_CHECK(rc.ctx().failed);
+        }
+        {
+            CtxScope rc(tl_read_context, false);
+            int32_t outVal = 0;
+            int32_t err = 0;
+            CR_CHECK_EQ(hdr(nullptr, retailSerialized.data(), static_cast<int64_t>(retailSerialized.size()), 1, nullptr, 0x69), 13);
+            CR_CHECK(!g_orig_saw_item_wide);
+            CR_CHECK_EQ(dec(nullptr, retailSerialized.data(), static_cast<int64_t>(retailSerialized.size()), 1, &outVal, 0x69, &err), 13u);
+            CR_CHECK(!g_orig_saw_item_wide);
+            CR_CHECK_EQ(err, 0);
+            CR_CHECK(!rc.ctx().failed);
+        }
+    }
+
+    // 4. Active extended save-read context and packet decode (fromSave=0) keep accepting wide items.
+    {
+        ExtendedOn extendedOn;
+        reset_fakes();
+        g_orig_ret = 13;
+        CtxScope rc(tl_read_context, true);
+        int32_t outVal = 0;
+        int32_t err = 0;
+        CR_CHECK_EQ(hdr(nullptr, wideSerialized.data(), static_cast<int64_t>(wideSerialized.size()), 1, nullptr, 0x69), 13);
+        CR_CHECK(g_orig_saw_item_wide);
+        CR_CHECK_EQ(dec(nullptr, wideSerialized.data(), static_cast<int64_t>(wideSerialized.size()), 1, &outVal, 0x69, &err), 13u);
+        CR_CHECK(g_orig_saw_item_wide);
+        CR_CHECK_EQ(err, 0);
+        CR_CHECK(!rc.ctx().failed);
+    }
+    for (bool ext : {false, true}) {
+        set_extended(ext);
+        reset_fakes();
+        g_orig_ret = 13;
+        int32_t outVal = 0;
+        int32_t err = 0;
+        CR_CHECK_EQ(hdr(nullptr, wideSerialized.data(), static_cast<int64_t>(wideSerialized.size()), 0, nullptr, 0x69), 13);
+        CR_CHECK(g_orig_saw_item_wide);
+        CR_CHECK_EQ(dec(nullptr, wideSerialized.data(), static_cast<int64_t>(wideSerialized.size()), 0, &outVal, 0x69, &err), 13u);
+        CR_CHECK(g_orig_saw_item_wide);
+        CR_CHECK_EQ(err, 0);
+
+        CtxScope rc(tl_read_context, false);
+        CR_CHECK_EQ(hdr(nullptr, wideSerialized.data(), static_cast<int64_t>(wideSerialized.size()), 0, nullptr, 0x69), 13);
+        CR_CHECK(g_orig_saw_item_wide);
+        CR_CHECK_EQ(dec(nullptr, wideSerialized.data(), static_cast<int64_t>(wideSerialized.size()), 0, &outVal, 0x69, &err), 13u);
+        CR_CHECK(g_orig_saw_item_wide);
+        CR_CHECK_EQ(err, 0);
+        CR_CHECK(!rc.ctx().failed);
+    }
+
+    set_extended(false);
+    g_standalone = nullptr;
+    g_orig_body = nullptr;
+    g_isc.clear();
+    reset_fakes();
+}
+
 } // namespace
 
 int main() {
@@ -4539,6 +5280,9 @@ int main() {
         test_V290_truncated_stash_refused();
         test_V291_charselect_extended_gf_alignment();
         test_V292_set_unique_r14_contract();
+        test_V293_sidecar_cleanup();
+        test_V294_standalone_item_decode_symmetry();
+        test_V295_inflight_writes();
 
         test_V199_unbound_bindings();
         reset_fakes();

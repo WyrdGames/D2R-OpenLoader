@@ -269,6 +269,27 @@ void ScopesFromLaunch() {
 	suppressed.Attach();
 	CHECK((suppressed.LoadedIds() == Ids({"fx.a"})));
 	CHECK(suppressed.host.Logged("the active mod disables global plugins and patches"));
+	suppressed.Stop();
+
+	// OpenLoader.toml [plugins.requires] orders plugins across mod and global scopes.
+	Session req("scopes_requires",
+	            "[plugins.requires]\n\"fx.a\" = [\"fx.b\"]\n\"fx.b\" = [\"fx.c\"]\n\"fx.d\" = [\"fx.missing\"]\n");
+	req.snapshot.pluginDir = {};
+	const fs::path reqMod    = req.root / L"mods" / L"examplemod" / L"d2rloader";
+	const fs::path reqGlobal = req.root / L"d2rloader";
+	put(HOST_FIXTURE_DLL_a, reqMod / L"plugins", L"a.dll");
+	put(HOST_FIXTURE_DLL_b, reqGlobal / L"plugins", L"b.dll");
+	put(HOST_FIXTURE_DLL_c, reqMod / L"plugins", L"c.dll");
+	put(HOST_FIXTURE_DLL_d, reqGlobal / L"plugins", L"d.dll");
+	ScopedEnv env3;
+	env3.Set(L"OPENLOADER_GAME_DIR", req.root.wstring());
+	env3.Set(L"OPENLOADER_ACTIVE_MOD", L"examplemod");
+	req.Attach();
+	CHECK((req.LoadedIds() == Ids({"fx.c", "fx.b", "fx.a"})));
+	CHECK(req.Context("fx.d") == nullptr);
+	CHECK(req.host.Logged("OL-ORDER-MISSING fx.d requires fx.missing"));
+	CHECK(!req.host.Logged("[plugins.requires] is not applied"));
+	req.Stop();
 }
 
 // One launcher command line decides both the mod scope the host loads and what HasActiveMod answers.
@@ -461,6 +482,28 @@ void Lh14WorkerStuck() {
 		std::this_thread::sleep_for(std::chrono::milliseconds(10));
 	}
 	CHECK(exited.load());
+}
+
+void Lh14WorkerFault() {
+	Session s("lh14_worker_fault");
+	s.Put(HOST_FIXTURE_DLL_good, L"good.dll");
+	s.Attach();
+	auto&             workers = s.session->Workers();
+	const uint64_t    owner   = s.Token("fx.good");
+	std::atomic<bool> raised {false};
+	CHECK(workers.Start(owner, "crash-worker", [&](const core::StopToken&) {
+		raised.store(true, std::memory_order_release);
+		RaiseException(0xE0001234u, 0, 0, nullptr);
+	}));
+	for (int i = 0; i < 500 && (!raised.load(std::memory_order_acquire) || workers.Count() != 0); ++i) {
+		std::this_thread::sleep_for(std::chrono::milliseconds(10));
+	}
+	// StopAll joins the retiring faulting worker so report() finishes before we assert logs and tear down.
+	s.hub.shutdown();
+	CHECK_EQ(workers.Count(), size_t {0});
+	CHECK(s.host.Logged("OL-WORKER-FAULT crash-worker"));
+	CHECK(s.host.Logged("Plugin 'fx.good' faulted in worker 'crash-worker'"));
+	s.plugins->unloadAll();
 }
 
 // --- [LH-16] Resource reads through the host VFS ---------------------------------
@@ -1101,6 +1144,7 @@ int main(int argc, char** argv) {
 	const std::map<std::string, std::function<void()>> scenarios {
 		{"lh07_order_cycle", Lh07OrderCycle},       {"lh07_order_rules", Lh07OrderRules},     {"lh12_fault_policy", Lh12FaultPolicy},
 		{"lh12_load_fault", Lh12LoadFault},         {"lh14_workers", Lh14Workers},            {"lh14_worker_stuck", Lh14WorkerStuck},
+		{"lh14_worker_fault", Lh14WorkerFault},
 		{"lh16_vfs", Lh16Vfs},                      {"cf02_typed_config", Cf02TypedConfig},   {"cf03_loader_settings", Cf03LoaderSettings},
 		{"svc1_lifecycle", Svc1Lifecycle},          {"svc13_thread", Svc13Thread},            {"svc2_resource", Svc2Resource},
 		{"svc9_21_tables", Svc9And21Tables},        {"seam_unsupported_ids", SeamUnsupportedIds},

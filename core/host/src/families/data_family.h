@@ -22,7 +22,8 @@ struct GameSymbols;
 
 // The game adapters of the data family; each borrows its arguments for its whole life.
 std::unique_ptr<gamedata::GameRuntime> CreateGameRuntime(const internal::ThreadQueues& threads,
-                                                         const runtime::LifecycleServiceProvider& lifecycle);
+                                                         const runtime::LifecycleServiceProvider& lifecycle,
+                                                         const GameSymbols* symbols);
 std::unique_ptr<gamedata::CustomTableGame> CreateCustomTableGame(runtime::ResourceServiceProvider& resource);
 // Null unless the table getter and every lookup key are bound, `missing` then names the first that is not; `unbacked` lists the tables without a slot or row size.
 std::unique_ptr<gamedata::DataTableGame> CreateDataTableGame(const GameSymbols* symbols, std::string& missing,

@@ -684,7 +684,8 @@ FRONTEND_TEST(svc_panel_bridge_methods) {
 }
 
 FRONTEND_TEST(child_layouts) {
-	Fixture   f;
+	{
+		Fixture   f;
 	FakeOwner a(*f.host.core, "panel.a", false);
 	FakeOwner b(*f.host.core, "panel.b", false);
 	const auto* s = f.Service(&a.context);
@@ -755,10 +756,77 @@ FRONTEND_TEST(child_layouts) {
 	CHECK_EQ(OnThread([&] { return U(s->unregisterChildLayout(&a.context, first + 1)); }), 6u);
 	CHECK_EQ(U(s->unregisterChildLayout(&a.context, first + 1)), 0u);
 	CHECK_EQ(f.game.messages.size(), sent);
+	}
+
+	// VisitActiveChildLayouts composition, flag filtering, lifecycle, and stockPanel matching.
+	{
+		Fixture     vf;
+		FakeOwner   p1(*vf.host.core, "plugin.alpha", false);
+		FakeOwner   p2(*vf.host.core, "plugin.beta", false);
+		FakeOwner   p3(*vf.host.core, "plugin.staged", false);
+		const auto* vs = vf.Service(&p1.context);
+
+		auto regChild = [&](FakeOwner& owner, ChildLayoutFlags flags, const char* id) {
+			ChildLayoutRegistration reg {ChildLayoutRegistrationSize, flags, StockPanel::PlayerInventory, 0, id};
+			ChildLayoutHandle       handle = 0;
+			CHECK_EQ(U(vs->registerChildLayout(&owner.context, &reg, &handle)), 0u);
+			CHECK(handle != 0);
+			return handle;
+		};
+
+		(void)regChild(p1, ChildLayoutFlags::None, "BothA");
+		(void)regChild(p2, ChildLayoutFlags::KeyboardMouseOnly, "KbmB");
+		(void)regChild(p1, ChildLayoutFlags::ControllerOnly, "CtrlA");
+		(void)regChild(p2, ChildLayoutFlags::None, "BothB");
+		const auto aUnreg = regChild(p1, ChildLayoutFlags::None, "Removed");
+		(void)regChild(p3, ChildLayoutFlags::None, "Unpublished");
+
+		auto collect = [&](uint32_t stockPanel, bool controller) {
+			std::vector<std::string> visited;
+			const bool ok = vf.provider.VisitActiveChildLayouts(
+			    stockPanel, controller,
+			    [](const char* fullName, void* userData) {
+				    static_cast<std::vector<std::string>*>(userData)->emplace_back(fullName);
+			    },
+			    &visited);
+			CHECK(ok);
+			return visited;
+		};
+
+		const uint32_t invPanel = static_cast<uint32_t>(StockPanel::PlayerInventory);
+		CHECK(!vf.provider.VisitActiveChildLayouts(invPanel, false, nullptr, nullptr));
+		CHECK(collect(invPanel, false).empty());
+		CHECK(collect(invPanel, true).empty());
+
+		CHECK(vf.Publish(p1));
+		CHECK(vf.Publish(p2));
+
+		const auto kbmAll = collect(invPanel, false);
+		CHECK(kbmAll == (std::vector<std::string> {"plugin.alpha/BothA", "plugin.beta/KbmB", "plugin.beta/BothB",
+		                                           "plugin.alpha/Removed"}));
+		const auto ctrlAll = collect(invPanel, true);
+		CHECK(ctrlAll == (std::vector<std::string> {"plugin.alpha/BothA", "plugin.alpha/CtrlA", "plugin.beta/BothB",
+		                                            "plugin.alpha/Removed"}));
+
+		CHECK(collect(static_cast<uint32_t>(StockPanel::Unknown), false).empty());
+		CHECK(collect(999u, false).empty());
+		CHECK(collect(999u, true).empty());
+
+		CHECK_EQ(U(vs->unregisterChildLayout(&p1.context, aUnreg)), 0u);
+		const auto kbmAfterUnreg = collect(invPanel, false);
+		CHECK(kbmAfterUnreg == (std::vector<std::string> {"plugin.alpha/BothA", "plugin.beta/KbmB", "plugin.beta/BothB"}));
+
+		CHECK(vf.host.core->Owners().QuiescePublished(p1.key));
+		const auto kbmAfterQuiesce = collect(invPanel, false);
+		CHECK(kbmAfterQuiesce == (std::vector<std::string> {"plugin.beta/KbmB", "plugin.beta/BothB"}));
+		const auto ctrlAfterQuiesce = collect(invPanel, true);
+		CHECK(ctrlAfterQuiesce == (std::vector<std::string> {"plugin.beta/BothB"}));
+	}
 }
 
 FRONTEND_TEST(controller_route) {
-	Fixture   f;
+	{
+		Fixture   f;
 	FakeOwner a(*f.host.core, "panel.a", false);
 	FakeOwner b(*f.host.core, "panel.b", false);
 	const auto* s     = f.Service(&a.context);
@@ -832,6 +900,250 @@ FRONTEND_TEST(controller_route) {
 	CHECK_EQ(f.game.refreshes, 1);
 	CHECK(!f.provider.HasControllerRoute());
 	CHECK_EQ(U(s->unregisterPanel(&a.context, panel)), 0u);
+	}
+
+	{
+		Fixture     vf;
+		FakeOwner   owner(*vf.host.core, "panel.a", false);
+		const auto* vs = vf.Service(&owner.context);
+
+		auto collect = [&](bool clearDirty) {
+			std::vector<PanelProvider::ControllerRouteSnapshot> seen;
+			struct Context {
+				PanelProvider*                                       provider;
+				std::vector<PanelProvider::ControllerRouteSnapshot>* seen;
+			} ctx {&vf.provider, &seen};
+			const bool hasRoute = vf.provider.VisitControllerRoutes(
+			    clearDirty,
+			    [](const PanelProvider::ControllerRouteSnapshot& route, void* userData) {
+				    auto* c = static_cast<Context*>(userData);
+				    (void)c->provider->ControllerRouteDirty();
+				    c->seen->push_back(route);
+			    },
+			    &ctx);
+			return std::pair {hasRoute, std::move(seen)};
+		};
+
+		auto [emptyHas, emptySeen] = collect(false);
+		CHECK(!emptyHas);
+		CHECK(emptySeen.empty());
+		CHECK(!vf.provider.VisitControllerRoutes(true, nullptr, nullptr));
+		CHECK(!vf.provider.SetControllerRouteActive(true));
+		CHECK(!vf.provider.SetControllerRouteActive(false));
+
+		const auto            p = vf.Staged(owner, "Stash");
+		ControllerRouteHandle rh = 0;
+		auto                  reg = Route(p, "@stash_tab");
+		CHECK_EQ(U(vs->registerControllerRoute(&owner.context, &reg, &rh)), 0u);
+
+		auto [stagedHas, stagedSeen] = collect(false);
+		CHECK(stagedHas);
+		CHECK_EQ(stagedSeen.size(), 1u);
+		CHECK_EQ(stagedSeen[0].placement, 1u);
+		CHECK_EQ(stagedSeen[0].flags, 1u);
+		CHECK_EQ(stagedSeen[0].panelName, std::string("panel.a/Stash"));
+		CHECK_EQ(stagedSeen[0].labelKey, std::string("panel.a:stash_tab"));
+		CHECK(stagedSeen[0].dirty);
+		CHECK(!stagedSeen[0].applied);
+		CHECK(!stagedSeen[0].active);
+		CHECK(vf.provider.ControllerRouteDirty());
+
+		CHECK(!vf.provider.SetControllerRouteActive(true));
+		CHECK(!vf.game.IsOpen("panel.a/Stash"));
+		CHECK_EQ(vf.game.refreshes, 0);
+
+		CHECK(vf.provider.VisitControllerRoutes(true, nullptr, nullptr));
+		CHECK(!vf.provider.ControllerRouteDirty());
+		auto [cleanStagedHas, cleanStagedSeen] = collect(false);
+		CHECK(cleanStagedHas);
+		CHECK_EQ(cleanStagedSeen.size(), 1u);
+		CHECK(!cleanStagedSeen[0].dirty);
+		CHECK(!cleanStagedSeen[0].active);
+
+		CHECK(vf.Publish(owner));
+		CHECK(vf.provider.ControllerRouteDirty());
+		auto [activePeekHas, activePeekSeen] = collect(false);
+		CHECK(activePeekHas);
+		CHECK_EQ(activePeekSeen.size(), 1u);
+		CHECK(activePeekSeen[0].active);
+		CHECK(activePeekSeen[0].dirty);
+		CHECK(!activePeekSeen[0].applied);
+		CHECK_EQ(activePeekSeen[0].placement, 1u);
+		CHECK_EQ(activePeekSeen[0].flags, 1u);
+		CHECK_EQ(activePeekSeen[0].panelName, std::string("panel.a/Stash"));
+		CHECK_EQ(activePeekSeen[0].labelKey, std::string("panel.a:stash_tab"));
+		CHECK(vf.provider.ControllerRouteDirty());
+
+		auto [activeClearHas, activeClearSeen] = collect(true);
+		CHECK(activeClearHas);
+		CHECK_EQ(activeClearSeen.size(), 1u);
+		CHECK(activeClearSeen[0].dirty);
+		CHECK(activeClearSeen[0].active);
+		CHECK(!vf.provider.ControllerRouteDirty());
+
+		auto [afterClearHas, afterClearSeen] = collect(false);
+		CHECK(afterClearHas);
+		CHECK_EQ(afterClearSeen.size(), 1u);
+		CHECK(!afterClearSeen[0].dirty);
+	}
+
+	{
+		Fixture     af;
+		FakeOwner   owner(*af.host.core, "panel.a", false);
+		const auto* as = af.Service(&owner.context);
+		const auto  p  = af.Staged(owner, "Stash");
+		const PlayerPageGridBinding binding {PlayerPageGridBindingSize, 0, p, 7, "StashGrid"};
+		CHECK_EQ(U(as->bindPlayerPageGrid(&owner.context, &binding)), 0u);
+		ControllerRouteHandle rh  = 0;
+		auto                  reg = Route(p, "@stash_tab");
+		CHECK_EQ(U(as->registerControllerRoute(&owner.context, &reg, &rh)), 0u);
+		CHECK(af.Publish(owner));
+
+		auto snapshot = [&]() {
+			PanelProvider::ControllerRouteSnapshot out;
+			CHECK(af.provider.VisitControllerRoutes(
+			    false,
+			    [](const PanelProvider::ControllerRouteSnapshot& route, void* userData) {
+				    *static_cast<PanelProvider::ControllerRouteSnapshot*>(userData) = route;
+			    },
+			    &out));
+			return out;
+		};
+
+		af.game.root = false;
+		CHECK(!af.provider.SetControllerRouteActive(true));
+		CHECK(af.game.messages.empty());
+		af.game.root = true;
+
+		CHECK(!af.provider.SetControllerRouteActive(true));
+		CHECK(!af.game.IsOpen("panel.a/Stash"));
+		CHECK(!snapshot().applied);
+
+		af.game.loadable.insert("panel.a/Stash");
+		af.pages.resolve = 3;
+		CHECK(!af.provider.SetControllerRouteActive(true));
+		CHECK(!af.game.IsOpen("panel.a/Stash"));
+		CHECK(!snapshot().applied);
+		CHECK_EQ(af.game.refreshes, 0);
+
+		af.pages.resolve    = 0;
+		af.game.applyResult = 2;
+		CHECK(!af.provider.SetControllerRouteActive(true));
+		CHECK(!af.game.IsOpen("panel.a/Stash"));
+		CHECK(!snapshot().applied);
+		CHECK_EQ(af.game.refreshes, 0);
+
+		af.game.applyResult = 0;
+		CHECK(af.provider.SetControllerRouteActive(true));
+		CHECK(af.game.IsOpen("panel.a/Stash"));
+		CHECK_EQ(af.game.applied.back(), std::string("panel.a/Stash:StashGrid:10"));
+		const auto appliedSnap = snapshot();
+		CHECK(appliedSnap.active);
+		CHECK(appliedSnap.applied);
+		CHECK(!appliedSnap.dirty);
+		CHECK(!af.provider.ControllerRouteDirty());
+		CHECK_EQ(af.game.refreshes, 0);
+
+		CHECK(af.provider.SetControllerRouteActive(false));
+		CHECK(!af.game.IsOpen("panel.a/Stash"));
+		CHECK(!snapshot().applied);
+		CHECK_EQ(af.game.refreshes, 1);
+
+		CHECK(af.provider.SetControllerRouteActive(false));
+		CHECK_EQ(af.game.refreshes, 1);
+
+		CHECK(af.provider.SetControllerRouteActive(true));
+		CHECK(af.game.IsOpen("panel.a/Stash"));
+		af.game.widgets.erase("panel.a/Stash");
+		CHECK(af.provider.SetControllerRouteActive(false));
+		CHECK(!snapshot().applied);
+		CHECK_EQ(af.game.refreshes, 2);
+	}
+
+	{
+		Fixture     uf;
+		FakeOwner   owner(*uf.host.core, "panel.a", false);
+		const auto* us  = uf.Service(&owner.context);
+		const auto  p   = uf.Staged(owner, "Stash");
+		auto        reg = Route(p, "@stash_tab");
+		ControllerRouteHandle rh = 0;
+		CHECK_EQ(U(us->registerControllerRoute(&owner.context, &reg, &rh)), 0u);
+		CHECK(uf.Publish(owner));
+		CHECK(uf.provider.VisitControllerRoutes(true, nullptr, nullptr));
+		CHECK(!uf.provider.ControllerRouteDirty());
+
+		CHECK_EQ(U(us->unregisterControllerRoute(&owner.context, rh)), 0u);
+		CHECK(!uf.provider.HasControllerRoute());
+		CHECK(uf.provider.ControllerRouteDirty());
+		CHECK_EQ(uf.game.refreshes, 1);
+		CHECK(!uf.provider.VisitControllerRoutes(true, nullptr, nullptr));
+		CHECK(!uf.provider.ControllerRouteDirty());
+	}
+
+	{
+		Fixture     qf;
+		FakeOwner   owner(*qf.host.core, "panel.a", false);
+		const auto* qs  = qf.Service(&owner.context);
+		const auto  p   = qf.Staged(owner, "Stash");
+		auto        reg = Route(p, "@stash_tab");
+		ControllerRouteHandle rh = 0;
+		CHECK_EQ(U(qs->registerControllerRoute(&owner.context, &reg, &rh)), 0u);
+		CHECK(qf.Publish(owner));
+		qf.game.loadable.insert("panel.a/Stash");
+		CHECK(qf.provider.SetControllerRouteActive(true));
+		CHECK(qf.game.IsOpen("panel.a/Stash"));
+		CHECK(!qf.provider.ControllerRouteDirty());
+		CHECK_EQ(qf.game.refreshes, 0);
+
+		CHECK(qf.host.core->Owners().Drain(owner.key));
+		CHECK(!qf.game.IsOpen("panel.a/Stash"));
+		CHECK(qf.provider.ControllerRouteDirty());
+		CHECK_EQ(qf.game.refreshes, 1);
+		const auto drained = qf.provider.Inspect();
+		CHECK(drained.route.has_value());
+		CHECK(drained.route->state == RegistrationState::Closing);
+		CHECK(!drained.route->applied);
+		CHECK(!qf.provider.VisitControllerRoutes(false, nullptr, nullptr));
+		CHECK(qf.provider.ControllerRouteDirty());
+		CHECK(!qf.provider.VisitControllerRoutes(true, nullptr, nullptr));
+		CHECK(!qf.provider.ControllerRouteDirty());
+
+		CHECK(qf.host.core->Owners().Finalize(owner.key));
+		CHECK(!qf.provider.HasControllerRoute());
+		CHECK(qf.provider.ControllerRouteDirty());
+		CHECK_EQ(qf.game.refreshes, 1);
+		CHECK(!qf.provider.VisitControllerRoutes(true, nullptr, nullptr));
+		CHECK(!qf.provider.ControllerRouteDirty());
+	}
+
+	{
+		Fixture     of;
+		FakeOwner   owner(*of.host.core, "panel.a", false);
+		const auto* os  = of.Service(&owner.context);
+		const auto  p   = of.Staged(owner, "Stash");
+		auto        reg = Route(p, "@stash_tab");
+		ControllerRouteHandle rh = 0;
+		CHECK_EQ(U(os->registerControllerRoute(&owner.context, &reg, &rh)), 0u);
+		CHECK(of.Publish(owner));
+		of.game.loadable.insert("panel.a/Stash");
+		CHECK(of.provider.SetControllerRouteActive(true));
+		CHECK_EQ(of.game.refreshes, 0);
+
+		CHECK(OnThread([&] { return of.host.core->Owners().QuiescePublished(owner.key); }));
+		CHECK(of.game.IsOpen("panel.a/Stash"));
+		CHECK(of.provider.ControllerRouteDirty());
+		CHECK_EQ(of.game.refreshes, 0);
+		const auto quiesced = of.provider.Inspect();
+		CHECK(quiesced.route.has_value());
+		CHECK(!quiesced.route->applied);
+		CHECK(quiesced.route->state == RegistrationState::Closing);
+
+		CHECK(of.provider.VisitControllerRoutes(true, nullptr, nullptr) == false);
+		CHECK(!of.provider.ControllerRouteDirty());
+		of.provider.FinalizeOwner(owner.key);
+		CHECK(!of.provider.HasControllerRoute());
+		CHECK(of.provider.ControllerRouteDirty());
+	}
 }
 
 FRONTEND_TEST(route_reserved_namespaces) {

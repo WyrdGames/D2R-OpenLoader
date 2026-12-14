@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace openloader::core {
@@ -35,7 +36,7 @@ private:
 	std::vector<std::unique_ptr<ServiceFamily>> parts_;
 };
 
-[[nodiscard]] bool IsPanelOpenCommand(const std::string& command) noexcept {
+[[nodiscard]] bool IsPanelOpenCommand(std::string_view command) noexcept {
 	return command == "OpenPanel" || command == "TogglePanel";
 }
 
@@ -47,9 +48,12 @@ public:
 
 	bool onUiMessage(void* nativeMessage) noexcept override {
 		try {
-			UiMessage message;
-			if (!reader_.Read(nativeMessage, message) || message.target != "PanelManager" || !IsPanelOpenCommand(message.command)
-			    || !message.text) {
+			UiMessage  message;
+			const auto needText = [](std::string_view target, std::string_view command) noexcept {
+				return target == "PanelManager" && IsPanelOpenCommand(command);
+			};
+			if (!reader_.Read(nativeMessage, message, needText) || message.target != "PanelManager"
+			    || !IsPanelOpenCommand(message.command) || !message.text) {
 				return false;
 			}
 			const auto inspection = provider_.Inspect();
@@ -92,6 +96,42 @@ public:
 
 	bool onPanelPlayerPageOpenWithStockInventory() noexcept override {
 		return provider_.PlayerPageOpenWithStockInventory();
+	}
+
+	bool onPanelVisitChildLayouts(uint32_t stockPanel, bool controllerLayout, ol_panel_child_layout_visitor_fn visitor,
+	                              void* visitorUserData) noexcept override {
+		return provider_.VisitActiveChildLayouts(stockPanel, controllerLayout, visitor, visitorUserData);
+	}
+
+	bool onPanelVisitControllerRoutes(bool clearDirty, ol_panel_controller_route_visitor_fn visitor,
+	                                  void* visitorUserData) noexcept override {
+		if (visitor == nullptr) {
+			return provider_.VisitControllerRoutes(clearDirty, nullptr, nullptr);
+		}
+		struct VisitorContext {
+			ol_panel_controller_route_visitor_fn visitor;
+			void*                                userData;
+		} context {visitor, visitorUserData};
+		return provider_.VisitControllerRoutes(
+		    clearDirty,
+		    [](const frontend::PanelProvider::ControllerRouteSnapshot& snapshot, void* userData) {
+			    const auto* ctx = static_cast<const VisitorContext*>(userData);
+			    ol_panel_controller_route route {};
+			    route.structSize = static_cast<uint32_t>(sizeof(route));
+			    route.placement  = snapshot.placement;
+			    route.flags      = snapshot.flags;
+			    route.panelName  = snapshot.panelName.c_str();
+			    route.labelKey   = snapshot.labelKey.c_str();
+			    route.dirty      = snapshot.dirty ? 1u : 0u;
+			    route.applied    = snapshot.applied ? 1u : 0u;
+			    route.active     = snapshot.active ? 1u : 0u;
+			    ctx->visitor(&route, ctx->userData);
+		    },
+		    &context);
+	}
+
+	bool onPanelSetControllerRouteActive(bool active) noexcept override {
+		return provider_.SetControllerRouteActive(active);
 	}
 
 private:

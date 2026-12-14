@@ -312,11 +312,15 @@ typedef struct ol_resolved_page {
 
 typedef struct ol_item_tooltip_contribution {
     uint32_t structSize;
-    uint32_t placement;
+    uint32_t placement; /* ItemTooltipPosition: 0=Top, 1=Bottom, 2=AboveAnchor, 3=BelowAnchor */
     int32_t priority;
     uint32_t reserved;
     const char* text;
     const char* anchor;
+    uint32_t region;   /* ItemTooltipRegion: 0=Description, 1=Attributes, 2=ActionFooter */
+    uint32_t anchorId; /* ItemTooltipAnchor: 0..10 */
+    uint32_t fallback; /* ItemTooltipFallback: 0=Omit, 1=RegionTop, 2=RegionBottom */
+    int32_t slot;
 } ol_item_tooltip_contribution;
 
 typedef void (OL_CALL *ol_item_tooltip_contribution_visitor_fn)(
@@ -379,6 +383,118 @@ typedef bool (OL_CALL *ol_shared_event_run_item_tooltip_listeners_cb)(
     ol_item_tooltip_contribution_visitor_fn visitor,
     void* userData) OL_NOEXCEPT_TYPE;
 
+typedef void (OL_CALL *ol_panel_child_layout_visitor_fn)(
+    const char* fullName,
+    void* userData);
+
+typedef uint8_t (OL_CALL *ol_panel_visit_child_layouts_cb)(
+    void* userData,
+    uint32_t stockPanel,
+    uint8_t controllerLayout,
+    ol_panel_child_layout_visitor_fn visitor,
+    void* visitorUserData) OL_NOEXCEPT_TYPE;
+
+typedef void (OL_CALL *ol_keybind_action_visitor_fn)(
+    int32_t actionId,
+    const char* category,
+    const char* displayName,
+    void* userData);
+
+typedef uint32_t (OL_CALL *ol_keybind_enum_actions_cb)(
+    void* userData,
+    ol_keybind_action_visitor_fn visitor,
+    void* visitorUserData) OL_NOEXCEPT_TYPE;
+
+typedef uint8_t (OL_CALL *ol_keybind_assign_cb)(
+    void* userData,
+    int32_t actionId,
+    int32_t slot,
+    uint32_t encodedKey,
+    const char** errOut) OL_NOEXCEPT_TYPE;
+
+typedef uint8_t (OL_CALL *ol_keybind_clear_cb)(
+    void* userData,
+    int32_t actionId,
+    int32_t slot) OL_NOEXCEPT_TYPE;
+
+typedef const char* (OL_CALL *ol_keybind_action_name_cb)(
+    void* userData,
+    int32_t actionId) OL_NOEXCEPT_TYPE;
+
+typedef const char* (OL_CALL *ol_keybind_key_text_cb)(
+    void* userData,
+    int32_t actionId,
+    int32_t slot) OL_NOEXCEPT_TYPE;
+
+typedef uint8_t (OL_CALL *ol_keybind_is_bound_cb)(
+    void* userData,
+    int32_t actionId,
+    int32_t slot) OL_NOEXCEPT_TYPE;
+
+typedef enum ol_keybind_panel_event_kind {
+    OL_KEYBIND_PANEL_EVENT_CAPTURE_STATE = 0,
+    OL_KEYBIND_PANEL_EVENT_RESET_DEFAULTS = 1,
+    OL_KEYBIND_PANEL_EVENT_SAVE_CUSTOM_DEFAULTS = 2,
+    OL_KEYBIND_PANEL_EVENT_RESTORE_CUSTOM_DEFAULTS = 3,
+    OL_KEYBIND_PANEL_EVENT_DELETE_CUSTOM_DEFAULTS = 4,
+} ol_keybind_panel_event_kind;
+
+typedef void (OL_CALL *ol_keybind_panel_event_cb)(
+    void* userData,
+    uint32_t eventKind,
+    uint32_t arg) OL_NOEXCEPT_TYPE;
+
+typedef struct ol_panel_controller_route {
+    uint32_t structSize;
+    uint32_t placement; /* 1 = AfterPlayerInventory */
+    uint32_t flags;     /* 1 = PairWithPlayerInventory */
+    uint32_t reserved;
+    const char* panelName;
+    const char* labelKey;
+    uint8_t dirty;
+    uint8_t applied;
+    uint8_t active; /* 1 = Published/Active, 0 = Staged */
+    uint8_t reserved2[5];
+} ol_panel_controller_route;
+
+typedef void (OL_CALL *ol_panel_controller_route_visitor_fn)(
+    const ol_panel_controller_route* route,
+    void* userData);
+
+typedef uint8_t (OL_CALL *ol_panel_visit_controller_routes_cb)(
+    void* userData,
+    uint8_t clearDirty,
+    ol_panel_controller_route_visitor_fn visitor,
+    void* visitorUserData) OL_NOEXCEPT_TYPE;
+
+typedef uint8_t (OL_CALL *ol_panel_set_controller_route_active_cb)(
+    void* userData,
+    uint8_t active) OL_NOEXCEPT_TYPE;
+
+/* TCP/IP environment handshake; clientId is the game's server-side client id. Without these callbacks a host refuses TCP/IP joins. */
+typedef enum ol_tcpenv_outgoing {
+    OL_TCPENV_OUT_FORWARD = 0,    /* send the packet now */
+    OL_TCPENV_OUT_QUEUED = 1,     /* the core copied it and sends it after admission */
+    OL_TCPENV_OUT_NO_SESSION = 2, /* no environment session: end the TCP/IP session */
+    OL_TCPENV_OUT_OVERFLOW = 3    /* the pre-admission queue is full: end the TCP/IP session */
+} ol_tcpenv_outgoing;
+
+/* Client: sends the local environment manifest to the host; 0 on transport failure. */
+typedef uint8_t (OL_CALL *ol_tcpenv_deliver_client_manifest_cb)(void* userData) OL_NOEXCEPT_TYPE;
+/* Client: classifies an outgoing game packet; returns an ol_tcpenv_outgoing value. */
+typedef int32_t (OL_CALL *ol_tcpenv_classify_outgoing_cb)(
+    void* userData,
+    const uint8_t* packet,
+    uint32_t size) OL_NOEXCEPT_TYPE;
+/* Host: 1 when the client's manifest matched the host environment. */
+typedef uint8_t (OL_CALL *ol_tcpenv_admit_cb)(void* userData, uint32_t clientId) OL_NOEXCEPT_TYPE;
+/* Host: 1 while the client holds a current, admitted environment record. */
+typedef uint8_t (OL_CALL *ol_tcpenv_is_admitted_cb)(void* userData, uint32_t clientId) OL_NOEXCEPT_TYPE;
+/* Host: drops the client's environment record and its plugin-channel peers. */
+typedef void (OL_CALL *ol_tcpenv_forget_client_cb)(void* userData, uint32_t clientId) OL_NOEXCEPT_TYPE;
+/* Clears every environment record, reassembly buffer and queued packet. */
+typedef void (OL_CALL *ol_tcpenv_reset_cb)(void* userData) OL_NOEXCEPT_TYPE;
+
 /* The host sets structSize to the size of its buffer (>= V1 size) before the
  * call. On OL_OK the core zero-fills and fills the fields it knows that fit,
  * and sets structSize to the number of bytes it wrote; on any error every
@@ -421,6 +537,22 @@ typedef struct ol_core_callbacks {
     ol_panel_grid_accepts_page_cb onPanelGridAcceptsPage;
     ol_panel_player_page_open_with_stock_inventory_cb onPanelPlayerPageOpenWithStockInventory;
     ol_shared_event_run_item_tooltip_listeners_cb onSharedEventRunItemTooltipListeners;
+    ol_panel_visit_child_layouts_cb onPanelVisitChildLayouts;
+    ol_keybind_enum_actions_cb onKeybindEnumActions;
+    ol_keybind_assign_cb onKeybindAssign;
+    ol_keybind_clear_cb onKeybindClear;
+    ol_keybind_action_name_cb onKeybindActionName;
+    ol_keybind_key_text_cb onKeybindKeyText;
+    ol_keybind_is_bound_cb onKeybindIsBound;
+    ol_keybind_panel_event_cb onKeybindPanelEvent;
+    ol_panel_visit_controller_routes_cb onPanelVisitControllerRoutes;
+    ol_panel_set_controller_route_active_cb onPanelSetControllerRouteActive;
+    ol_tcpenv_deliver_client_manifest_cb tcpenvDeliverClientManifest;
+    ol_tcpenv_classify_outgoing_cb tcpenvClassifyOutgoing;
+    ol_tcpenv_admit_cb tcpenvAdmit;
+    ol_tcpenv_is_admitted_cb tcpenvIsAdmitted;
+    ol_tcpenv_forget_client_cb tcpenvForgetClient;
+    ol_tcpenv_reset_cb tcpenvReset;
 } ol_core_callbacks;
 
 /* ---- v1 sizes and the growth rule ---------------------------------------- */
@@ -433,6 +565,8 @@ typedef struct ol_core_callbacks {
     ((uint32_t)(offsetof(ol_core_callbacks, onShutdown) + sizeof(ol_shutdown_cb)))
 #define OL_ITEM_GRID_EVENT_V1_SIZE \
     ((uint32_t)(offsetof(ol_item_grid_event, cellY) + sizeof(int32_t)))
+#define OL_ITEM_TOOLTIP_CONTRIBUTION_V1_SIZE \
+    ((uint32_t)(offsetof(ol_item_tooltip_contribution, anchor) + sizeof(const char*)))
 
 /* True when `field` of the struct at `ptr` (of type `type`) lies inside the
  * struct's structSize, i.e. the writer knew about it. */
@@ -444,6 +578,7 @@ OL_STATIC_ASSERT(OL_HOST_ATTACH_INFO_V1_SIZE == 64u, "ol_host_attach_info v1 lay
 OL_STATIC_ASSERT(OL_HOST_SERVICES_V1_SIZE == 40u, "ol_host_services v1 layout changed");
 OL_STATIC_ASSERT(OL_CORE_CALLBACKS_V1_SIZE == 48u, "ol_core_callbacks v1 layout changed");
 OL_STATIC_ASSERT(OL_ITEM_GRID_EVENT_V1_SIZE == 52u, "ol_item_grid_event v1 layout changed");
+OL_STATIC_ASSERT(OL_ITEM_TOOLTIP_CONTRIBUTION_V1_SIZE == 32u, "ol_item_tooltip_contribution v1 layout changed");
 #endif
 
 /* ---- Exports of OpenLoaderCore.dll --------------------------------------- */

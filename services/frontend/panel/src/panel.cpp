@@ -639,6 +639,133 @@ bool PanelProvider::PlayerPageOpenWithStockInventory() noexcept {
 	return false;
 }
 
+bool PanelProvider::VisitActiveChildLayouts(uint32_t stockPanel, bool controllerLayout,
+                                            void (*visitor)(const char* fullName, void* userData),
+                                            void* userData) const noexcept {
+	if (visitor == nullptr) {
+		return false;
+	}
+	try {
+		std::vector<std::string> names;
+		{
+			std::lock_guard lock(mutex_);
+			const uint32_t  excludedFlag = FlagsValue(controllerLayout ? ChildLayoutFlags::KeyboardMouseOnly
+			                                                           : ChildLayoutFlags::ControllerOnly);
+			for (const auto& child : children_) {
+				if (child == nullptr || child->state != RegistrationState::Active || child->stockPanel != stockPanel) {
+					continue;
+				}
+				if ((child->flags & excludedFlag) != 0) {
+					continue;
+				}
+				names.push_back(child->fullName);
+			}
+		}
+		for (const auto& name : names) {
+			visitor(name.c_str(), userData);
+		}
+		return true;
+	} catch (...) {
+		return false;
+	}
+}
+
+bool PanelProvider::VisitControllerRoutes(bool clearDirty,
+                                          void (*visitor)(const ControllerRouteSnapshot& route, void* userData),
+                                          void* userData) noexcept {
+	try {
+		bool                    hasRoute = false;
+		ControllerRouteSnapshot snapshot;
+		{
+			std::lock_guard lock(mutex_);
+			if (route_ != nullptr && route_->panel != nullptr &&
+			    (route_->state == RegistrationState::Active || route_->state == RegistrationState::Staged)) {
+				hasRoute = true;
+				if (visitor != nullptr) {
+					snapshot.placement = route_->placement;
+					snapshot.flags     = route_->flags;
+					snapshot.panelName = route_->panel->fullName;
+					snapshot.labelKey  = route_->label;
+					snapshot.dirty     = routeDirty_;
+					snapshot.applied   = route_->applied;
+					snapshot.active    = route_->state == RegistrationState::Active;
+				}
+			}
+			if (clearDirty) {
+				routeDirty_ = false;
+			}
+		}
+		if (!hasRoute) {
+			return false;
+		}
+		if (visitor != nullptr) {
+			visitor(snapshot, userData);
+		}
+		return true;
+	} catch (...) {
+		return false;
+	}
+}
+
+bool PanelProvider::SetControllerRouteActive(bool active) noexcept {
+	try {
+		if (active) {
+			if (!game_.HasRootUi()) {
+				return false;
+			}
+			std::shared_ptr<RouteRecord> route;
+			std::string                  panelName;
+			uint64_t                     panelHandle = 0;
+			{
+				std::lock_guard lock(mutex_);
+				if (route_ == nullptr || route_->state != RegistrationState::Active || route_->panel == nullptr ||
+				    route_->panel->state != RegistrationState::Active) {
+					return false;
+				}
+				route       = route_;
+				panelName   = route_->panel->fullName;
+				panelHandle = route_->panel->handle;
+			}
+			if (NativeOp(PanelOp::Open, panelName) != Result::Success) {
+				return false;
+			}
+			const auto widget = game_.FindPanel(panelName);
+			if (!widget || !widget->visible || !widget->active) {
+				return false;
+			}
+			if (ApplyGridBinding(panelHandle) != Result::Success) {
+				(void)NativeOp(PanelOp::Close, panelName);
+				RestoreCompanion(panelName);
+				return false;
+			}
+			{
+				std::lock_guard lock(mutex_);
+				if (route_ == route && route_->state == RegistrationState::Active) {
+					route_->applied = true;
+					routeDirty_     = false;
+					overlayRefresh_ = true;
+					return true;
+				}
+			}
+			(void)NativeOp(PanelOp::Close, panelName);
+			return false;
+		}
+		std::string panelName;
+		{
+			std::lock_guard lock(mutex_);
+			if (route_ == nullptr || route_->panel == nullptr) {
+				return false;
+			}
+			panelName = route_->panel->fullName;
+		}
+		(void)NativeOp(PanelOp::Close, panelName);
+		RestoreCompanionAndRefresh(panelName);
+		return true;
+	} catch (...) {
+		return false;
+	}
+}
+
 PanelProvider::Result PanelProvider::NativeOp(PanelOp op, const std::string& name) noexcept {
 	try {
 		if (!game_.HasRootUi()) {
@@ -699,14 +826,14 @@ bool PanelProvider::RestoreCompanion(const std::string& name) noexcept {
 	return false;
 }
 
-// then
 void PanelProvider::RestoreCompanionAndRefresh(const std::string& name) noexcept {
-	if (!RestoreCompanion(name)) {
-		return;
-	}
 	bool refresh = false;
 	{
 		std::lock_guard lock(mutex_);
+		if (route_ == nullptr || route_->panel == nullptr || route_->panel->fullName != name) {
+			return;
+		}
+		route_->applied = false;
 		refresh         = overlayRefresh_;
 		overlayRefresh_ = false;
 	}
@@ -832,13 +959,15 @@ PanelProvider::Result PanelProvider::RegisterChildLayout(const D2RL::PluginConte
 		if (count > MaxPerOwner - 1) {
 			return Result::Unavailable;
 		}
-		auto record     = std::make_shared<ChildRecord>();
-		record->owner   = owner;
-		record->handle  = childHandles_.Next();
-		record->thread  = thread;
-		record->flags   = FlagsValue(registration->flags);
-		record->state   = RegistrationState::Staged;
-		record->localId = localId;
+		auto record        = std::make_shared<ChildRecord>();
+		record->owner      = owner;
+		record->handle     = childHandles_.Next();
+		record->thread     = thread;
+		record->flags      = FlagsValue(registration->flags);
+		record->stockPanel = static_cast<uint32_t>(registration->stockPanel);
+		record->state      = RegistrationState::Staged;
+		record->localId    = localId;
+		record->fullName   = std::string(context->pluginId) + "/" + localId;
 		children_.push_back(record);
 		*handle = record->handle;
 		return Result::Success;
@@ -941,16 +1070,18 @@ PanelProvider::Result PanelProvider::RegisterControllerRoute(const D2RL::PluginC
 		if (!qualified) {
 			return Result::InvalidArgument;
 		}
-		auto route     = std::make_shared<RouteRecord>();
-		route->owner   = owner;
-		route->handle  = routeHandle;
-		route->thread  = thread;
-		route->state   = RegistrationState::Staged;
-		route->panel   = panel;
-		route->label   = std::move(*qualified);
-		route_         = route;
-		routeDirty_    = true;
-		*handle        = route->handle;
+		auto route       = std::make_shared<RouteRecord>();
+		route->owner     = owner;
+		route->handle    = routeHandle;
+		route->thread    = thread;
+		route->placement = static_cast<uint32_t>(registration->placement);
+		route->flags     = FlagsValue(registration->flags);
+		route->state     = RegistrationState::Staged;
+		route->panel     = panel;
+		route->label     = std::move(*qualified);
+		route_           = route;
+		routeDirty_      = true;
+		*handle          = route->handle;
 		return Result::Success;
 	} catch (...) {
 		return Result::Unavailable;
@@ -982,17 +1113,20 @@ PanelProvider::Result PanelProvider::UnregisterControllerRoute(const D2RL::Plugi
 				return Result::Busy;
 			}
 			route_.reset();
-			routeDirty_ = true;
+			routeDirty_     = true;
+			overlayRefresh_ = false;
 			return Result::Success;
 		}
 		if (!UiThreadIsCaller()) {
 			return Result::Busy;
 		}
-		const auto previous = route->state;
-		const bool applied  = route->applied;
-		route->state        = RegistrationState::Closing;
-		route->applied      = false;
-		const auto name     = route->panel->fullName;
+		const auto previous           = route->state;
+		const bool applied            = route->applied;
+		const bool prevOverlayRefresh = overlayRefresh_;
+		route->state                  = RegistrationState::Closing;
+		route->applied                = false;
+		overlayRefresh_               = false;
+		const auto name               = route->panel->fullName;
 		lock.unlock();
 		const Result closed = NativeOp(PanelOp::Close, name);
 		lock.lock();
@@ -1001,13 +1135,15 @@ PanelProvider::Result PanelProvider::UnregisterControllerRoute(const D2RL::Plugi
 		}
 		if (closed != Result::Success) {
 			if (use.Snapshot().state != core::OwnerState::Draining) {
-				route->state   = previous;
-				route->applied = applied;
+				route->state    = previous;
+				route->applied  = applied;
+				overlayRefresh_ = prevOverlayRefresh;
 			}
 			return closed;
 		}
 		route_.reset();
-		routeDirty_ = true;
+		routeDirty_     = true;
+		overlayRefresh_ = false;
 		lock.unlock();
 		game_.RefreshControllerOverlay();
 		return Result::Success;
@@ -1062,8 +1198,9 @@ bool PanelProvider::PublishOwner(const core::OwnerKey& owner) noexcept {
 			}
 		}
 		if (ownsRoute && route_->state == RegistrationState::Staged) {
-			route_->state = RegistrationState::Active;
-			routeDirty_   = true;
+			route_->state   = RegistrationState::Active;
+			routeDirty_     = true;
+			overlayRefresh_ = true;
 		}
 		return true;
 	} catch (...) {
@@ -1074,7 +1211,8 @@ bool PanelProvider::PublishOwner(const core::OwnerKey& owner) noexcept {
 void PanelProvider::QuiesceOwner(const core::OwnerKey& owner) noexcept {
 	try {
 		std::vector<std::string> names;
-		bool                     closeNow = false;
+		bool                     closeNow       = false;
+		bool                     refreshOverlay = false;
 		{
 			std::lock_guard lock(mutex_);
 			for (const auto& panel : panels_) {
@@ -1092,15 +1230,20 @@ void PanelProvider::QuiesceOwner(const core::OwnerKey& owner) noexcept {
 				}
 			}
 			if (route_ != nullptr && route_->owner == owner) {
+				refreshOverlay  = route_->state == RegistrationState::Active || route_->applied;
 				route_->state   = RegistrationState::Closing;
 				route_->applied = false;
 				routeDirty_     = true;
+				overlayRefresh_ = false;
 			}
 			closeNow = UiThreadIsCaller();
 		}
 		if (closeNow) {
 			for (const auto& name : names) {
 				NativeOp(PanelOp::Close, name);
+			}
+			if (refreshOverlay) {
+				game_.RefreshControllerOverlay();
 			}
 		}
 	} catch (...) {
@@ -1113,7 +1256,8 @@ void PanelProvider::FinalizeOwner(const core::OwnerKey& owner) noexcept {
 	std::erase_if(children_, [&](const auto& child) { return child->owner == owner; });
 	if (route_ != nullptr && route_->owner == owner) {
 		route_.reset();
-		routeDirty_ = true;
+		routeDirty_     = true;
+		overlayRefresh_ = false;
 	}
 }
 
@@ -1178,7 +1322,8 @@ PanelProvider::Inspection PanelProvider::Inspect() const {
 		out.panels.push_back(std::move(item));
 	}
 	for (const auto& child : children_) {
-		out.children.push_back({child->owner, child->handle, child->thread, child->flags, child->state, child->localId});
+		out.children.push_back({child->owner, child->handle, child->thread, child->flags, child->stockPanel,
+		                        child->state, child->localId, child->fullName});
 	}
 	if (route_ != nullptr) {
 		out.route = InspectedRoute {route_->owner, route_->handle, route_->thread, route_->state,

@@ -4,6 +4,7 @@
 #include <openloader/core/ui_thread.h>
 #include <openloader/host/backend/ui.h>
 #include <openloader/host/backend/ui_ext.h>
+#include <openloader/frontend/v1/overlay_service.h>
 #include <openloader/frontend/v1/ui_service.h>
 #include <openloader/net.h>
 #include <openloader/ui_ext/ui_ext_service.h>
@@ -42,6 +43,10 @@ public:
 
 	// The table of a served service id, or a null table.
 	[[nodiscard]] ServiceTable Find(uint32_t serviceId) const noexcept;
+	[[nodiscard]] uint64_t     Capabilities() const noexcept;
+	void                       RunOverlayFrame(uint64_t frameIndex, int32_t viewportWidth = 0, int32_t viewportHeight = 0);
+	void                       SetOverlayCallbackGuard(frontend::v1::OverlayService::CallbackGuard guard,
+	                                                   frontend::v1::OverlayService::FaultFn onFault);
 	// queryService: NOT_FOUND for an id the API never assigned, UNSUPPORTED for an assigned id
 	// this core does not serve (or serves only over a backend it lacks), UNSUPPORTED_VERSION
 	// when minVersion is not met.
@@ -54,8 +59,9 @@ public:
 private:
 	const ol_core_api*      core_;
 	api::OlSession*         session_ = nullptr;
-	frontend::v1::UiService ui_;
-	ui_ext::UiExtService    uiExt_;
+	frontend::v1::UiService      ui_;
+	frontend::v1::OverlayService overlay_;
+	ui_ext::UiExtService         uiExt_;
 };
 
 // OL_SERVICE_NET v1.1 for a core without a net backend: never joined, opens no socket.

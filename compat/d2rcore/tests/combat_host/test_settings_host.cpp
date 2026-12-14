@@ -66,6 +66,13 @@ struct Served {
 	ol::cr::noname::AutomapSettings automap() const {
 		return fn<ol::cr::noname::AutomapSettings()>("core.settings.automap")();
 	}
+	const char* modName() const { return fn<const char*()>("core.mod.name")(); }
+	ol::cr::noname::LocaleCode textLocaleValue() const {
+		return fn<ol::cr::noname::LocaleCode()>("core.settings.text_locale")();
+	}
+	ol::cr::noname::LocaleCode audioLocaleValue() const {
+		return fn<ol::cr::noname::LocaleCode()>("core.settings.audio_locale")();
+	}
 	uint32_t floorLimit() const {
 		auto* p = static_cast<uint32_t*>(ol_cr_bindings_get_var(bindings.get(), "core.config.floor_item_display_limit"));
 		CR_CHECK(p != nullptr);
@@ -130,8 +137,15 @@ void test_defaults_without_a_host() {
 	CR_CHECK(!am.show_game_type_expansion);
 	CR_CHECK(am.show_game_id);
 	CR_CHECK(am.show_current_mod);
+	CR_CHECK(std::strcmp(served.modName(), "") == 0);
 	CR_CHECK(std::strcmp(served.textLocale(), "") == 0);
 	CR_CHECK(std::strcmp(served.audioLocale(), "") == 0);
+	const auto textLoc  = served.textLocaleValue();
+	const auto audioLoc = served.audioLocaleValue();
+	CR_CHECK(std::strcmp(textLoc.value, "") == 0);
+	CR_CHECK(textLoc.value[sizeof(textLoc.value) - 1] == '\0');
+	CR_CHECK(std::strcmp(audioLoc.value, "") == 0);
+	CR_CHECK(audioLoc.value[sizeof(audioLoc.value) - 1] == '\0');
 }
 
 void test_mod_values_are_served() {
@@ -140,7 +154,7 @@ void test_mod_values_are_served() {
 	source.text = kModFile;
 	const Served served;
 	{
-		SettingsHost host(SettingsHostSources {&source, &log, "mod.toml", "mod-data"});
+		SettingsHost host(SettingsHostSources {&source, &log, "mod.toml", "mod-data", "sample-mod"});
 		host.Refresh();
 		CR_CHECK(host.Install());
 		CR_CHECK(served.extended());
@@ -162,8 +176,11 @@ void test_mod_values_are_served() {
 		CR_CHECK(!am.show_current_mod);
 		CR_CHECK(std::strcmp(served.textLocale(), "jaJP") == 0);
 		CR_CHECK(std::strcmp(served.audioLocale(), "koKR") == 0);
+		CR_CHECK(std::strcmp(served.textLocaleValue().value, "jaJP") == 0);
+		CR_CHECK(std::strcmp(served.audioLocaleValue().value, "koKR") == 0);
 		CR_CHECK(std::strcmp(served.fn<const char*()>("core.paths.mod_settings_file")(), "mod.toml") == 0);
 		CR_CHECK(std::strcmp(served.fn<const char*()>("core.paths.mod_data_dir")(), "mod-data") == 0);
+		CR_CHECK(std::strcmp(served.modName(), "sample-mod") == 0);
 
 		source.text = "[d2rloader]\ntext_locale = \"frFR\"\naudio_locale = \"deDE\"\n";
 		host.Refresh();
@@ -172,6 +189,8 @@ void test_mod_values_are_served() {
 		CR_CHECK(served.automap().show_area_name);
 		CR_CHECK(std::strcmp(served.textLocale(), "frFR") == 0);
 		CR_CHECK(std::strcmp(served.audioLocale(), "deDE") == 0);
+		CR_CHECK(std::strcmp(served.textLocaleValue().value, "frFR") == 0);
+		CR_CHECK(std::strcmp(served.audioLocaleValue().value, "deDE") == 0);
 
 		SettingsHost other(SettingsHostSources {});
 		CR_CHECK(!other.Install());
@@ -183,8 +202,11 @@ void test_mod_values_are_served() {
 	CR_CHECK(!served.alwaysGenerateNewMaps());
 	CR_CHECK(served.automap().show_area_name);
 	CR_CHECK(!served.automap().show_game_version);
+	CR_CHECK(std::strcmp(served.modName(), "") == 0);
 	CR_CHECK(std::strcmp(served.textLocale(), "") == 0);
 	CR_CHECK(std::strcmp(served.audioLocale(), "") == 0);
+	CR_CHECK(std::strcmp(served.textLocaleValue().value, "") == 0);
+	CR_CHECK(std::strcmp(served.audioLocaleValue().value, "") == 0);
 }
 
 void test_alias_and_canonical_precedence() {
@@ -204,6 +226,8 @@ audio_locale = "esES"
 	CR_CHECK(served.alwaysGenerateNewMaps());
 	CR_CHECK(std::strcmp(served.textLocale(), "frFR") == 0);
 	CR_CHECK(std::strcmp(served.audioLocale(), "esES") == 0);
+	CR_CHECK(std::strcmp(served.textLocaleValue().value, "frFR") == 0);
+	CR_CHECK(std::strcmp(served.audioLocaleValue().value, "esES") == 0);
 
 	source.text = R"(
 [rl]
@@ -218,6 +242,8 @@ audio_locale = "itIT"
 	CR_CHECK(served.alwaysGenerateNewMaps());
 	CR_CHECK(std::strcmp(served.textLocale(), "deDE") == 0);
 	CR_CHECK(std::strcmp(served.audioLocale(), "itIT") == 0);
+	CR_CHECK(std::strcmp(served.textLocaleValue().value, "deDE") == 0);
+	CR_CHECK(std::strcmp(served.audioLocaleValue().value, "itIT") == 0);
 
 	source.text = R"(
 [rl]
@@ -236,6 +262,8 @@ audio_locale = "plPL"
 	CR_CHECK(!served.alwaysGenerateNewMaps());
 	CR_CHECK(std::strcmp(served.textLocale(), "ptBR") == 0);
 	CR_CHECK(std::strcmp(served.audioLocale(), "plPL") == 0);
+	CR_CHECK(std::strcmp(served.textLocaleValue().value, "ptBR") == 0);
+	CR_CHECK(std::strcmp(served.audioLocaleValue().value, "plPL") == 0);
 }
 
 void test_invalid_file_is_rejected_whole() {
@@ -297,6 +325,54 @@ void test_mod_settings_file() {
 	CR_CHECK(missing && missing->ok() && missing->fileMissing());
 }
 
+void test_mod_name_and_locale_value_bindings() {
+	static_assert(std::is_trivially_copyable_v<ol::cr::noname::LocaleCode>);
+	Source       source;
+	Log          log;
+	const Served served;
+
+	{
+		SettingsHost host(SettingsHostSources {&source, &log, "mod.toml", "mod-data"});
+		CR_CHECK(host.Install());
+		CR_CHECK(std::strcmp(served.modName(), "") == 0);
+		CR_CHECK(std::strcmp(served.textLocaleValue().value, "") == 0);
+		CR_CHECK(std::strcmp(served.audioLocaleValue().value, "") == 0);
+	}
+
+	{
+		SettingsHost host(SettingsHostSources {&source, &log, "mod.toml", "mod-data", "test-mod"});
+		source.text = "[d2rloader]\ntext_locale = \"0123456789012345678901234567890\"\naudio_locale = \"zhTW\"\n";
+		host.Refresh();
+		CR_CHECK(host.Install());
+		CR_CHECK(std::strcmp(served.modName(), "test-mod") == 0);
+
+		const auto text1  = served.textLocaleValue();
+		const auto audio1 = served.audioLocaleValue();
+		CR_CHECK(std::strcmp(text1.value, "0123456789012345678901234567890") == 0);
+		CR_CHECK(text1.value[sizeof(text1.value) - 1] == '\0');
+		CR_CHECK(std::strcmp(audio1.value, "zhTW") == 0);
+		CR_CHECK(audio1.value[sizeof(audio1.value) - 1] == '\0');
+
+		source.text = "[d2rloader]\ntext_locale = \"enUS\"\naudio_locale = \"0123456789012345678901234567890\"\n";
+		host.Refresh();
+		const auto text2  = served.textLocaleValue();
+		const auto audio2 = served.audioLocaleValue();
+		CR_CHECK(std::strcmp(text2.value, "enUS") == 0);
+		CR_CHECK(text2.value[sizeof(text2.value) - 1] == '\0');
+		CR_CHECK(std::strcmp(audio2.value, "0123456789012345678901234567890") == 0);
+		CR_CHECK(audio2.value[sizeof(audio2.value) - 1] == '\0');
+
+		source.text = "[d2rloader]\n";
+		host.Refresh();
+		CR_CHECK(std::strcmp(served.textLocaleValue().value, "") == 0);
+		CR_CHECK(std::strcmp(served.audioLocaleValue().value, "") == 0);
+	}
+
+	CR_CHECK(std::strcmp(served.modName(), "") == 0);
+	CR_CHECK(std::strcmp(served.textLocaleValue().value, "") == 0);
+	CR_CHECK(std::strcmp(served.audioLocaleValue().value, "") == 0);
+}
+
 } // namespace
 
 int main() {
@@ -306,6 +382,7 @@ int main() {
 	test_invalid_file_is_rejected_whole();
 	test_save_format_is_fixed_by_the_first_refresh();
 	test_mod_settings_file();
+	test_mod_name_and_locale_value_bindings();
 	std::fprintf(stderr, "Tests: %d assertions, %d failed\n", cr_test::g_tests_run, cr_test::g_tests_failed);
 	return cr_test::g_tests_failed ? 1 : 0;
 }

@@ -58,12 +58,52 @@ static_assert(offsetof(ol_core_callbacks, onPanelApplyPageGrid) == 256);
 static_assert(offsetof(ol_core_callbacks, onPanelGridAcceptsPage) == 264);
 static_assert(offsetof(ol_core_callbacks, onPanelPlayerPageOpenWithStockInventory) == 272);
 static_assert(offsetof(ol_core_callbacks, onSharedEventRunItemTooltipListeners) == 280);
-static_assert(sizeof(ol_core_callbacks) == 288);
+static_assert(offsetof(ol_core_callbacks, onPanelVisitChildLayouts) == 288);
+static_assert(offsetof(ol_core_callbacks, onKeybindEnumActions) == 296);
+static_assert(offsetof(ol_core_callbacks, onKeybindAssign) == 304);
+static_assert(offsetof(ol_core_callbacks, onKeybindClear) == 312);
+static_assert(offsetof(ol_core_callbacks, onKeybindActionName) == 320);
+static_assert(offsetof(ol_core_callbacks, onKeybindKeyText) == 328);
+static_assert(offsetof(ol_core_callbacks, onKeybindIsBound) == 336);
+static_assert(offsetof(ol_core_callbacks, onKeybindPanelEvent) == 344);
+static_assert(offsetof(ol_core_callbacks, onPanelVisitControllerRoutes) == 352);
+static_assert(offsetof(ol_core_callbacks, onPanelSetControllerRouteActive) == 360);
+static_assert(offsetof(ol_core_callbacks, tcpenvDeliverClientManifest) == 368);
+static_assert(offsetof(ol_core_callbacks, tcpenvClassifyOutgoing) == 376);
+static_assert(offsetof(ol_core_callbacks, tcpenvAdmit) == 384);
+static_assert(offsetof(ol_core_callbacks, tcpenvIsAdmitted) == 392);
+static_assert(offsetof(ol_core_callbacks, tcpenvForgetClient) == 400);
+static_assert(offsetof(ol_core_callbacks, tcpenvReset) == 408);
+static_assert(sizeof(ol_core_callbacks) == 416);
 
 static_assert(sizeof(ol_page_use) == 24);
 static_assert(sizeof(ol_grid_claim) == 32);
 static_assert(sizeof(ol_resolved_page) == 16);
-static_assert(sizeof(ol_item_tooltip_contribution) == 32);
+
+static_assert(offsetof(ol_item_tooltip_contribution, structSize) == 0);
+static_assert(offsetof(ol_item_tooltip_contribution, placement) == 4);
+static_assert(offsetof(ol_item_tooltip_contribution, priority) == 8);
+static_assert(offsetof(ol_item_tooltip_contribution, reserved) == 12);
+static_assert(offsetof(ol_item_tooltip_contribution, text) == 16);
+static_assert(offsetof(ol_item_tooltip_contribution, anchor) == 24);
+static_assert(OL_ITEM_TOOLTIP_CONTRIBUTION_V1_SIZE == 32);
+static_assert(offsetof(ol_item_tooltip_contribution, region) == 32);
+static_assert(offsetof(ol_item_tooltip_contribution, anchorId) == 36);
+static_assert(offsetof(ol_item_tooltip_contribution, fallback) == 40);
+static_assert(offsetof(ol_item_tooltip_contribution, slot) == 44);
+static_assert(sizeof(ol_item_tooltip_contribution) == 48);
+
+static_assert(offsetof(ol_panel_controller_route, structSize) == 0);
+static_assert(offsetof(ol_panel_controller_route, placement) == 4);
+static_assert(offsetof(ol_panel_controller_route, flags) == 8);
+static_assert(offsetof(ol_panel_controller_route, reserved) == 12);
+static_assert(offsetof(ol_panel_controller_route, panelName) == 16);
+static_assert(offsetof(ol_panel_controller_route, labelKey) == 24);
+static_assert(offsetof(ol_panel_controller_route, dirty) == 32);
+static_assert(offsetof(ol_panel_controller_route, applied) == 33);
+static_assert(offsetof(ol_panel_controller_route, active) == 34);
+static_assert(offsetof(ol_panel_controller_route, reserved2) == 35);
+static_assert(sizeof(ol_panel_controller_route) == 40);
 
 static_assert(offsetof(ol_item_grid_event, structSize) == 0);
 static_assert(offsetof(ol_item_grid_event, flags) == 4);
@@ -81,6 +121,9 @@ static_assert(sizeof(ol_item_grid_event) == 56);
 
 static_assert(OL_SYM_FN == 1 && OL_SYM_FIELD == 2 && OL_SYM_CONST == 3 && OL_SYM_VAR == 4);
 static_assert(OL_SYM_OK == 0 && OL_SYM_NOT_FOUND == 1 && OL_SYM_BAD_ARGS == 2);
+static_assert(OL_KEYBIND_PANEL_EVENT_CAPTURE_STATE == 0 && OL_KEYBIND_PANEL_EVENT_RESET_DEFAULTS == 1 &&
+              OL_KEYBIND_PANEL_EVENT_SAVE_CUSTOM_DEFAULTS == 2 && OL_KEYBIND_PANEL_EVENT_RESTORE_CUSTOM_DEFAULTS == 3 &&
+              OL_KEYBIND_PANEL_EVENT_DELETE_CUSTOM_DEFAULTS == 4);
 
 static_assert(std::is_nothrow_invocable_r_v<void, ol_overlay_frame_cb>);
 static_assert(std::is_nothrow_invocable_r_v<int32_t, ol_key_event_cb, uint32_t, uint32_t>);
@@ -112,6 +155,16 @@ static_assert(std::is_nothrow_invocable_r_v<uint32_t, ol_panel_apply_page_grid_c
 static_assert(std::is_nothrow_invocable_r_v<bool, ol_panel_grid_accepts_page_cb, void*, const ol_resolved_page*>);
 static_assert(std::is_nothrow_invocable_r_v<bool, ol_panel_player_page_open_with_stock_inventory_cb>);
 static_assert(std::is_nothrow_invocable_r_v<bool, ol_shared_event_run_item_tooltip_listeners_cb, void*, ol_item_tooltip_contribution_visitor_fn, void*>);
+static_assert(std::is_nothrow_invocable_r_v<uint8_t, ol_panel_visit_child_layouts_cb, void*, uint32_t, uint8_t, ol_panel_child_layout_visitor_fn, void*>);
+static_assert(std::is_nothrow_invocable_r_v<uint32_t, ol_keybind_enum_actions_cb, void*, ol_keybind_action_visitor_fn, void*>);
+static_assert(std::is_nothrow_invocable_r_v<uint8_t, ol_keybind_assign_cb, void*, int32_t, int32_t, uint32_t, const char**>);
+static_assert(std::is_nothrow_invocable_r_v<uint8_t, ol_keybind_clear_cb, void*, int32_t, int32_t>);
+static_assert(std::is_nothrow_invocable_r_v<const char*, ol_keybind_action_name_cb, void*, int32_t>);
+static_assert(std::is_nothrow_invocable_r_v<const char*, ol_keybind_key_text_cb, void*, int32_t, int32_t>);
+static_assert(std::is_nothrow_invocable_r_v<uint8_t, ol_keybind_is_bound_cb, void*, int32_t, int32_t>);
+static_assert(std::is_nothrow_invocable_r_v<void, ol_keybind_panel_event_cb, void*, uint32_t, uint32_t>);
+static_assert(std::is_nothrow_invocable_r_v<uint8_t, ol_panel_visit_controller_routes_cb, void*, uint8_t, ol_panel_controller_route_visitor_fn, void*>);
+static_assert(std::is_nothrow_invocable_r_v<uint8_t, ol_panel_set_controller_route_active_cb, void*, uint8_t>);
 
 int32_t resolveNothing(const char*, uint32_t, uint64_t*, void*) { return OL_SYM_NOT_FOUND; }
 
@@ -148,6 +201,22 @@ ol_core_callbacks everyCallback() {
     core.onPanelGridAcceptsPage = [](void*, const ol_resolved_page*) noexcept -> bool { return false; };
     core.onPanelPlayerPageOpenWithStockInventory = []() noexcept -> bool { return false; };
     core.onSharedEventRunItemTooltipListeners = [](void*, ol_item_tooltip_contribution_visitor_fn, void*) noexcept -> bool { return false; };
+    core.onPanelVisitChildLayouts = [](void*, uint32_t, uint8_t, ol_panel_child_layout_visitor_fn, void*) noexcept -> uint8_t { return 0u; };
+    core.onKeybindEnumActions = [](void*, ol_keybind_action_visitor_fn, void*) noexcept -> uint32_t { return 0u; };
+    core.onKeybindAssign = [](void*, int32_t, int32_t, uint32_t, const char**) noexcept -> uint8_t { return 0u; };
+    core.onKeybindClear = [](void*, int32_t, int32_t) noexcept -> uint8_t { return 0u; };
+    core.onKeybindActionName = [](void*, int32_t) noexcept -> const char* { return nullptr; };
+    core.onKeybindKeyText = [](void*, int32_t, int32_t) noexcept -> const char* { return nullptr; };
+    core.onKeybindIsBound = [](void*, int32_t, int32_t) noexcept -> uint8_t { return 0u; };
+    core.onKeybindPanelEvent = [](void*, uint32_t, uint32_t) noexcept {};
+    core.onPanelVisitControllerRoutes = [](void*, uint8_t, ol_panel_controller_route_visitor_fn, void*) noexcept -> uint8_t { return 0u; };
+    core.onPanelSetControllerRouteActive = [](void*, uint8_t) noexcept -> uint8_t { return 0u; };
+    core.tcpenvDeliverClientManifest = [](void*) noexcept -> uint8_t { return 0u; };
+    core.tcpenvClassifyOutgoing = [](void*, const uint8_t*, uint32_t) noexcept -> int32_t { return OL_TCPENV_OUT_FORWARD; };
+    core.tcpenvAdmit = [](void*, uint32_t) noexcept -> uint8_t { return 0u; };
+    core.tcpenvIsAdmitted = [](void*, uint32_t) noexcept -> uint8_t { return 0u; };
+    core.tcpenvForgetClient = [](void*, uint32_t) noexcept {};
+    core.tcpenvReset = [](void*) noexcept {};
     return core;
 }
 
@@ -175,6 +244,30 @@ void test_older_host_keeps_its_tail() {
     for (size_t i = OL_CORE_CALLBACKS_V1_SIZE; i < sizeof(out); ++i) {
         CHECK(bytes[i] == 0xAB);
     }
+
+    std::memset(&out, 0xCD, sizeof(out));
+    out.structSize = static_cast<uint32_t>(offsetof(ol_core_callbacks, onPanelVisitControllerRoutes));
+    writeCallbacks(out, everyCallback());
+    CHECK(out.structSize == offsetof(ol_core_callbacks, onPanelVisitControllerRoutes));
+    CHECK(OL_STRUCT_HAS_FIELD(&out, ol_core_callbacks, onKeybindPanelEvent));
+    CHECK(!OL_STRUCT_HAS_FIELD(&out, ol_core_callbacks, onPanelVisitControllerRoutes));
+    CHECK(!OL_STRUCT_HAS_FIELD(&out, ol_core_callbacks, onPanelSetControllerRouteActive));
+    std::memcpy(bytes, &out, sizeof(out));
+    for (size_t i = offsetof(ol_core_callbacks, onPanelVisitControllerRoutes); i < sizeof(out); ++i) {
+        CHECK(bytes[i] == 0xCD);
+    }
+
+    ol_item_tooltip_contribution v1Tooltip{};
+    v1Tooltip.structSize = OL_ITEM_TOOLTIP_CONTRIBUTION_V1_SIZE;
+    CHECK(OL_STRUCT_HAS_FIELD(&v1Tooltip, ol_item_tooltip_contribution, anchor));
+    CHECK(!OL_STRUCT_HAS_FIELD(&v1Tooltip, ol_item_tooltip_contribution, region));
+    CHECK(!OL_STRUCT_HAS_FIELD(&v1Tooltip, ol_item_tooltip_contribution, slot));
+    ol_item_tooltip_contribution v2Tooltip{};
+    v2Tooltip.structSize = sizeof(v2Tooltip);
+    CHECK(OL_STRUCT_HAS_FIELD(&v2Tooltip, ol_item_tooltip_contribution, region));
+    CHECK(OL_STRUCT_HAS_FIELD(&v2Tooltip, ol_item_tooltip_contribution, anchorId));
+    CHECK(OL_STRUCT_HAS_FIELD(&v2Tooltip, ol_item_tooltip_contribution, fallback));
+    CHECK(OL_STRUCT_HAS_FIELD(&v2Tooltip, ol_item_tooltip_contribution, slot));
 }
 
 void test_newer_host_gets_every_event() {
@@ -187,6 +280,11 @@ void test_newer_host_gets_every_event() {
     CHECK(OL_STRUCT_HAS_FIELD(&out, ol_core_callbacks, onNativePageGridDimensions));
     CHECK(OL_STRUCT_HAS_FIELD(&out, ol_core_callbacks, readPluginResource));
     CHECK(OL_STRUCT_HAS_FIELD(&out, ol_core_callbacks, onSharedEventRunItemTooltipListeners));
+    CHECK(OL_STRUCT_HAS_FIELD(&out, ol_core_callbacks, onPanelVisitChildLayouts));
+    CHECK(OL_STRUCT_HAS_FIELD(&out, ol_core_callbacks, onKeybindPanelEvent));
+    CHECK(OL_STRUCT_HAS_FIELD(&out, ol_core_callbacks, onPanelVisitControllerRoutes));
+    CHECK(OL_STRUCT_HAS_FIELD(&out, ol_core_callbacks, onPanelSetControllerRouteActive));
+    CHECK(OL_STRUCT_HAS_FIELD(&out, ol_core_callbacks, tcpenvReset));
     CHECK(out.onOverlayFrame == core.onOverlayFrame && out.onKeyEvent == core.onKeyEvent);
     CHECK(out.onUiMessage == core.onUiMessage && out.onItemGridEvent == core.onItemGridEvent);
     CHECK(out.onPluginPacket == core.onPluginPacket);
@@ -203,6 +301,14 @@ void test_newer_host_gets_every_event() {
     CHECK(out.onInventoryEvaluateItemPolicy == core.onInventoryEvaluateItemPolicy && out.onPanelClassifyGridWidget == core.onPanelClassifyGridWidget);
     CHECK(out.onPanelApplyPageGrid == core.onPanelApplyPageGrid && out.onPanelGridAcceptsPage == core.onPanelGridAcceptsPage);
     CHECK(out.onPanelPlayerPageOpenWithStockInventory == core.onPanelPlayerPageOpenWithStockInventory && out.onSharedEventRunItemTooltipListeners == core.onSharedEventRunItemTooltipListeners);
+    CHECK(out.onPanelVisitChildLayouts == core.onPanelVisitChildLayouts && out.onKeybindEnumActions == core.onKeybindEnumActions);
+    CHECK(out.onKeybindAssign == core.onKeybindAssign && out.onKeybindClear == core.onKeybindClear);
+    CHECK(out.onKeybindActionName == core.onKeybindActionName && out.onKeybindKeyText == core.onKeybindKeyText);
+    CHECK(out.onKeybindIsBound == core.onKeybindIsBound && out.onKeybindPanelEvent == core.onKeybindPanelEvent);
+    CHECK(out.onPanelVisitControllerRoutes == core.onPanelVisitControllerRoutes && out.onPanelSetControllerRouteActive == core.onPanelSetControllerRouteActive);
+    CHECK(out.tcpenvDeliverClientManifest == core.tcpenvDeliverClientManifest && out.tcpenvClassifyOutgoing == core.tcpenvClassifyOutgoing);
+    CHECK(out.tcpenvAdmit == core.tcpenvAdmit && out.tcpenvIsAdmitted == core.tcpenvIsAdmitted);
+    CHECK(out.tcpenvForgetClient == core.tcpenvForgetClient && out.tcpenvReset == core.tcpenvReset);
     clearCallbacks(&out);
     CHECK(out.onOverlayFrame == nullptr && out.onKeyEvent == nullptr && out.onUiMessage == nullptr);
     CHECK(out.onItemGridEvent == nullptr && out.onPluginPacket == nullptr);
@@ -219,6 +325,14 @@ void test_newer_host_gets_every_event() {
     CHECK(out.onInventoryEvaluateItemPolicy == nullptr && out.onPanelClassifyGridWidget == nullptr);
     CHECK(out.onPanelApplyPageGrid == nullptr && out.onPanelGridAcceptsPage == nullptr);
     CHECK(out.onPanelPlayerPageOpenWithStockInventory == nullptr && out.onSharedEventRunItemTooltipListeners == nullptr);
+    CHECK(out.onPanelVisitChildLayouts == nullptr && out.onKeybindEnumActions == nullptr);
+    CHECK(out.onKeybindAssign == nullptr && out.onKeybindClear == nullptr);
+    CHECK(out.onKeybindActionName == nullptr && out.onKeybindKeyText == nullptr);
+    CHECK(out.onKeybindIsBound == nullptr && out.onKeybindPanelEvent == nullptr);
+    CHECK(out.onPanelVisitControllerRoutes == nullptr && out.onPanelSetControllerRouteActive == nullptr);
+    CHECK(out.tcpenvDeliverClientManifest == nullptr && out.tcpenvClassifyOutgoing == nullptr);
+    CHECK(out.tcpenvAdmit == nullptr && out.tcpenvIsAdmitted == nullptr);
+    CHECK(out.tcpenvForgetClient == nullptr && out.tcpenvReset == nullptr);
 }
 
 struct Case {

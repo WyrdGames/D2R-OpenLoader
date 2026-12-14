@@ -131,6 +131,18 @@ using namespace ws;
     return -1;
 }
 
+static void push_cooldown_report(const uint8_t rec[16]) {
+    CooldownVec* vec = g_ws.var_CooldownReportVec;
+    if (!vec || g_ws.layoutBlocker) return;
+    try {
+        if (vec->count >= capacity_size(vec->capacity))
+            grow_storage(vec->data, vec->count, vec->capacity);
+        std::memcpy(&vec->data[vec->count], rec, 16);
+        ++vec->count;
+    } catch (const std::bad_alloc&) {
+    }
+}
+
 /* 1317 */ static void AppendWideClientCooldowns(uint8_t /*dc*/, void* u) {
     if (!u || g_ws.c_CooldownFrameDivisor <= 0) return;
     void* cdList = g_ws.fn_FindStateList(u, 185);
@@ -147,7 +159,7 @@ using namespace ws;
         std::memcpy(&rec[4], &skillId, 4);
         int32_t remaining = (base.data[i].value - curFrame) / g_ws.c_CooldownFrameDivisor;
         std::memcpy(&rec[8], &remaining, 4);
-        g_ws.fn_PushCooldownReport(nullptr, rec);
+        push_cooldown_report(rec);
     }
 }
 
@@ -165,7 +177,7 @@ using namespace ws;
         std::memcpy(&rec[4], &skillId, 4);
         int32_t remaining = base.data[i].value - frame;
         std::memcpy(&rec[8], &remaining, 4);
-        g_ws.fn_PushCooldownReport(nullptr, rec);
+        push_cooldown_report(rec);
     }
 }
 
@@ -460,68 +472,71 @@ static int32_t level_req_sources(void* item, void* player, int depth) {
     *outC += static_cast<int32_t>(sumC / divisor);
 }
 
-/* 1297 */ static Price3* AddWideItemPropertyPrices(Price3* out, void* item,
-                                                   void* owner, Price3* in,
-                                                   uint32_t divisor) {
-    if (!out || !in) return out;
-    Price3 src = *in;
-    *out = src;
-    if (divisor == 0 || !item) return out;
-    void* ilist = unit_statList(item);
-    void* ou = owner ? owner : item;
-    void* olist = unit_statList(ou);
-    if (!ilist || !olist || !is_extended(ilist)) return out;
+/* 1297 */ static void AddWideItemPropertyPrices(void* item, int32_t* outA,
+                                                int32_t* outB, int32_t* outC,
+                                                uint32_t divisor) {
+    if (!item || !outA || !outB || !outC || divisor == 0) return;
+    void* list = unit_statList(item);
+    if (!list || !is_extended(list)) return;
     uint8_t dc = unit_dataCtx(item);
 
+    const int64_t ins[3] = {*outA, *outB, *outC};
     int64_t sums[3] = {0, 0, 0};
-    WideVec& full = sl_full(ilist);
+    WideVec& full = sl_full(list);
     for (int64_t i = 0; i < full.count; ++i) {
         uint32_t s = stat_of(full.data[i].key);
+        if (s >= 32768u) continue;
         uint32_t l = layer_of(full.data[i].key);
         void* row = g_ws.fn_ItemStatCostRow(dc, s);
         if (!row) continue;
-        int64_t d = static_cast<int64_t>(read_with_fmin(olist, s, l, dc, true)) -
-                    read_with_fmin(olist, s, l, dc, false);
+        int32_t eff = read_with_fmin(list, s, l, dc, true);
+        int32_t base = read_with_fmin(list, s, l, dc, false);
+        int32_t d = static_cast<int32_t>(static_cast<uint32_t>(eff) - static_cast<uint32_t>(base));
         if (d == 0) continue;
-        int64_t v = d >> cfld<uint8_t>(row, g_ws.f_isc_valShift);
+        uint8_t valShift = cfld<uint8_t>(row, g_ws.f_isc_valShift);
+        int64_t v = valShift ? static_cast<int64_t>(d >> (valShift & 31)) : d;
         int32_t mode = cfld<uint8_t>(row, g_ws.f_isc_priceMode);
-        int64_t mult, add, scale = 1024;
+        int64_t mult = 0, add = 0, scaleB = 1024;
         if (mode >= 1 && mode <= 3) {
-            int32_t skillId = static_cast<int32_t>(l);
+            uint32_t skillId = l;
             if (mode != 1) {
                 int32_t shift = 0, mask = 0;
                 if (!charge_split(dc, &shift, &mask)) continue;
                 v = static_cast<int64_t>(l & static_cast<uint32_t>(mask));
-                skillId = static_cast<int32_t>(l >> shift);
+                skillId = l >> shift;
             }
-            if (skillId >= 32768) continue;
-            void* srow = g_ws.fn_SkillRow(dc, skillId);
+            if (skillId >= 32768u) continue;
+            void* srow = g_ws.fn_SkillRow(dc, static_cast<int32_t>(skillId));
             if (!srow) continue;
             mult = cfld<int32_t>(srow, g_ws.f_skillrow_costMult);
             add = cfld<int32_t>(srow, g_ws.f_skillrow_costAdd);
-            scale = 4096;
+            scaleB = 4096;
         } else {
-            if (mode == 4)
-                v = g_ws.fn_DecodePackedStatCoord(static_cast<int32_t>(v));
+            if (mode == 4) {
+                if (!g_ws.fn_TimeBasedStatValue) continue;
+                uint32_t period = 0;
+                int32_t mn = 0, mx = 0;
+                g_ws.fn_TimeBasedStatValue(static_cast<uint32_t>(v), 0, 0, &period, &mn, &mx);
+                v = (static_cast<int64_t>(mn) + mx) / 2;
+            }
             mult = cfld<int32_t>(row, g_ws.f_isc_priceMultiply);
             add = cfld<int32_t>(row, g_ws.f_isc_priceAdd);
         }
-        const int64_t ins[3] = {src.a, src.b, src.c};
-        const int64_t scales[3] = {1024, scale, 1024};
+        const bool divideFirst = (ins[0] * v > 0xFFFF && mult != 0);
+        const int64_t scales[3] = {1024, scaleB, 1024};
         for (int k = 0; k < 3; ++k) {
             int64_t iv = ins[k] * v;
-            int64_t t = (iv >= 65536) ? iv / scales[k] * mult
-                                      : iv * mult / scales[k];
+            int64_t t = divideFirst ? (iv / scales[k]) * mult
+                                    : (iv * mult) / scales[k];
             sums[k] += add + t;
         }
     }
-    out->a = static_cast<int32_t>(static_cast<uint32_t>(src.a) +
-             static_cast<uint32_t>(sums[0]) / divisor);
-    out->b = static_cast<int32_t>(static_cast<uint32_t>(src.b) +
-             static_cast<uint32_t>(sums[1]) / divisor);
-    out->c = static_cast<int32_t>(static_cast<uint32_t>(src.c) +
-             static_cast<uint32_t>(sums[2]) / divisor);
-    return out;
+    *outA = static_cast<int32_t>(static_cast<uint32_t>(*outA) +
+                                 static_cast<uint32_t>(sums[0]) / divisor);
+    *outB = static_cast<int32_t>(static_cast<uint32_t>(*outB) +
+                                 static_cast<uint32_t>(sums[1]) / divisor);
+    *outC = static_cast<int32_t>(static_cast<uint32_t>(*outC) +
+                                 static_cast<uint32_t>(sums[2]) / divisor);
 }
 
 /* 1325 */ static int32_t ReadWideChargeRepairCost(void* item, int32_t mult) {
@@ -575,7 +590,7 @@ static int32_t level_req_sources(void* item, void* player, int depth) {
             int32_t maxdur = read_with_fmin(ilist, 73, 0, dc, true);
             if (dur != maxdur) needs = true;
         }
-        if (!needs && g_ws.fn_StackRefillContext && g_ws.fn_StackRefillContext(u)) {
+        if (!needs && g_ws.fn_StackRefillContext && g_ws.fn_StackRefillContext(item)) {
             if (void* irow = items_row(item)) {
                 int32_t cap = std::min(cfld<int32_t>(irow, g_ws.f_itemsrow_maxStack) +
                                            eff_read(ilist, 254, 0),

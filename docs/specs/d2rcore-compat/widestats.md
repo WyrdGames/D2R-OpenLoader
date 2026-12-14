@@ -50,7 +50,7 @@ The head of the unit's effect chain (§6) is `game.field.Unit.effects(unit)`: th
 - **Base read** `base(list, s, l)`: the value at key (s, l) in `list.baseStats`, else 0.
 - **Effective read** `eff(list, s, l)`: search `list.fullStats` if the list is extended, otherwise `list.baseStats`.
 - **fMin rule**, applied by every read export unless stated otherwise:
-  - Applies when the list is extended, the ItemStatCost row for `s` has `fMin`, `list.ownerUnit` is non-null with type ≤ `game.const.UnitTypeMonster`, and value < `row.minAccr`.
+  - Applies only when an entry is present in the searched array (a missing key returns 0 without clamping), the list is extended, the ItemStatCost row for `s` has `fMin`, `list.ownerUnit` is non-null with type ≤ `game.const.UnitTypeMonster`, and value < `row.minAccr`.
   - Then the result is `row.minAccr << row.valShift`.
 - **Guards**, common to all reads: statId ≥ 32768, a null list, or a missing ItemStatCost row each return 0 (or null for pointer-returning reads).
 
@@ -256,7 +256,7 @@ Does nothing unless the parent is extended.
 | `game.fn.VisitorVisit(visitor, entry)` | invoke the visitor's entry-visit method |
 | `game.fn.ReleaseVisitor(visitor)` | release a visitor; returns the visitor's result |
 | `game.fn.TimeOfDay` | the current time of day of an act; ops 6 and 7 |
-| `game.fn.TimeBasedStatValue` | the value of a packed by-time stat at that time of day; ops 6 and 7 |
+| `game.fn.TimeBasedStatValue` | the value of a packed by-time stat at that time of day; ops 6, 7 and property-price mode 4 |
 | `game.var.FreeSkillCost` | when set, resource consumption is waived |
 | `game.var.EffectCallbackTable` | the game's own effect-callback table (§2.6): 41 pointers of 8 bytes, entry `i` at index `i`; the forwarding entries call through it |
 | `game.fn.default_allocator()` | the game allocator; effect records are allocated and freed through it (§2.6 "Fail closed") |
@@ -272,7 +272,6 @@ Does nothing unless the parent is extended.
 | `game.fn.DecodeLegacyTabWord(raw)` | extract tab index and level from a legacy packed tab word |
 | `game.fn.DecodeLegacyEventWord(raw)` | extract layer and value from a legacy packed event word |
 | `game.fn.DecodeLegacyChargeWord(raw, shift, mask)` | extract skill, level and charge value from a legacy packed charge word |
-| `game.fn.DecodePackedStatCoord(v)` | decode two packed coordinate fields from a stat value and return their signed average rounded toward zero |
 
 **Shorthand conventions.** `game.field.Skill.baseLevel(sk)` is written `sk.baseLevel`; `game.field.Skill.quantity(sk)` is `sk.quantity`; `game.field.Skill.row(sk)` is `sk.row`. Likewise `unit.type` for `game.field.Unit.type(unit)`, `unit.classId` for `game.field.Unit.classId(unit)`, `unit.id` for `game.field.Unit.id(unit)`, `unit.statList` for `game.field.Unit.statList(unit)`. `item.*` follows the same pattern for item units. `e.*` abbreviates `game.field.TimedStatEffect.*` fields. `g.dataCtx` abbreviates `game.field.Game.dataCtx(g)`, `g.frame` abbreviates `game.field.Game.frame(g)`. All other fields use the full `game.field.*` form.
 
@@ -439,7 +438,6 @@ Fixed states: 105 alignment, 134 skill bonus +2, 185 cooldown.
 |---|---|
 | `WideEntry` | 16-byte stat entry (§1.1) |
 | `Vec<T>` | {data: T*, count: i64, capacity: i64}, 24 bytes. A negative capacity marks storage the array does not own (an inline buffer in the record that holds it); its low 63 bits are the size. Grows 1.5×, and by at least one element, into a block from the game allocator; the old block is freed only when owned. Raises `bad_alloc` on failure |
-| `Price3` | three i32 components {a, b, c} |
 | `ParamBlock` | {first: i32, third: i32}: the source unit's type and id (`game.field.Unit.type`, `game.field.Unit.id`), or {6, −1} when there is no source unit |
 | `PoisonBucket` | {sourceUnitId: i32, reserved: i32, entries: Vec\<WideEntry\>, inline: WideEntry[8]}, 160 bytes. `entries` starts in `inline` (not owned, size 8). The bucket array grows by half, and by at least one; a moved bucket keeps an owned block by pointer and copies inline entries into its own buffer |
 
@@ -656,7 +654,7 @@ The walk covers the unit's modifier lists.
 | 1294 | WideItemUsesDurability | `(Unit* item)` → bool | True when the items row has no `noDurability`, has `durability` > 0, `ReadWideMaxDurability(item) ≠ 0`, and `eff(152, 0) < 1`. |
 | 1295 | ReadWideItemLevelRequirement | `(Unit* item, Unit* player or null)` → i32 | §5.7 |
 | 1296 | AddWideItemSkillPrices | `(Unit* item, i32* outA, i32* outB, i32* outC, i32 divisor)` → void | §5.8 |
-| 1297 | AddWideItemPropertyPrices | `(Price3* out, Unit* item, Unit* owner, Price3* in, u32 divisor)` → Price3* | §5.8 |
+| 1297 | AddWideItemPropertyPrices | `(Unit* item, i32* outA, i32* outB, i32* outC, u32 divisor)` → void | §5.8 |
 | 1325 | ReadWideChargeRepairCost | `(Unit* item, i32 multiplier)` → i32 | §5.9 |
 | 1340 | ReadWideEquippedRepairCost | `(void* priceCtx, Unit* unit, i16 mode, i32 arg, void* cbCtx, AfterCb after)` → i32 | §5.9 |
 | 1373 | CanAffordWideUsedSkill | `(Unit*)` → bool | §5.10 |
@@ -784,26 +782,24 @@ The result is clamped to ≥ 0.
    When `a ≥ 65536`, divide before multiplying to avoid overflow.
 3. Add `sum / divisor` to each of *outA, *outB, *outC.
 
-**AddWideItemPropertyPrices** (returns its first argument, a Price3)
-1. If divisor is 0, copy `in` to `out` unchanged.
-2. For each full-stats entry, let `d = eff − base` on the owner unit. Skip entries where d = 0 or the row is missing.
-3. Compute `v = d >> valShift`.
-4. Choose a multiplier and addend by the row's `priceMode`:
+**AddWideItemPropertyPrices**
+1. Return without modifying `*outA`, `*outB` or `*outC` if `item`, `outA`, `outB` or `outC` is null, `divisor == 0`, or the item has no extended stat list.
+2. Snapshot the initial `{*outA, *outB, *outC}` as `inA`, `inB`, `inC`. For each entry `(s, layer)` in the item's `fullStats`, skip when `s ≥ 32768`, the ItemStatCost row is missing, or `d = eff − base` (both with fMin on the item's own stat list) is 0.
+3. Compute `v = d >> valShift` (arithmetic shift).
+4. Choose a multiplier, addend and b-component scale by the row's `priceMode`:
 
-| Mode | Multiplier / addend | Scale |
+| Mode | Multiplier / addend | Scale (`outB`) |
 |---|---|---|
-| 1, 2, 3 | from the skill row | 4096 |
+| 1, 2, 3 | from the skill row (`costMult` / `costAdd`) | 4096 |
 | 0, ≥ 4 | `priceMultiply` / `priceAdd` | 1024 |
 
-   - Mode 1: the skill id is the layer.
-   - Modes 2 and 3: split the layer with the charge layer split. Skip on an invalid split; v becomes `layer & mask` and the skill id `layer >> shift`. Skill id must be < 32768.
-   - Mode 4: v becomes the halved sum of two packed coordinate fields decoded by `game.fn.DecodePackedStatCoord(v)`, which extracts two signed values from the packed representation and returns their average rounded toward zero.
-5. Accumulate, with integer arithmetic rounding toward zero:
-   - `addend + in.a × v × mult / 1024`;
-   - `addend + in.b × v × mult / scale`;
-   - `addend + in.c × v × mult / 1024`.
-   When `in.a × v ≥ 65536`, divide before multiplying.
-6. Result: `out = in + sums / divisor`, per component (unsigned division).
+   - Mode 1: the skill id is the layer. Skip when skill id ≥ 32768 or the skill row is missing.
+   - Modes 2 and 3: split the layer with the charge layer split. Skip on an invalid split, skill id ≥ 32768 or a missing skill row; `v` becomes `layer & mask` and the skill id `layer >> shift`.
+   - Mode 4: decode `(min, max)` with `game.fn.TimeBasedStatValue(v, 0, 0, &period, &min, &max)` and replace `v` with `(min + max) / 2` rounded toward zero.
+5. Accumulate into `sums[0..2]` with signed integer division truncating toward zero, testing `inA × v > 65535 && mult ≠ 0` once for all three components:
+   - when true (divide before multiplying): `addend + (inA × v / 1024) × mult`, `addend + (inB × v / scaleB) × mult`, `addend + (inC × v / 1024) × mult`;
+   - otherwise: `addend + (inA × v × mult) / 1024`, `addend + (inB × v × mult) / scaleB`, `addend + (inC × v × mult) / 1024`.
+6. Add `static_cast<u32>(sums[k]) / divisor` (unsigned 32-bit division) in place to `*outA`, `*outB`, `*outC`.
 
 ### 5.9 Repair costs
 
@@ -861,7 +857,9 @@ The stat-204 value packs `(max << 8) | current`.
 | S12 | weapon mastery kind 2, Table A stat 347; matching entry value 15, non-matching entry value 20 | ReadWideWeaponMastery | 15 |
 | S13 | throwing mastery kind 7, Table B stat 209; matching throwable entry value 8 | ReadWideThrowingMastery | 8, *outMatched = 1 |
 | S14 | passive weapon bonus stat 345; two entries match, values 10 and 7 | ReadWidePassiveWeaponBonus | 17 |
-| S15 | price mode 0, priceMultiply 1024, priceAdd 0, in = {100, 100, 100}, divisor 1; one entry with d = 10, valShift 0 | AddWideItemPropertyPrices | out.a = 100 + (0 + 100 × 10 × 1024 / 1024) / 1 = 1100 |
+| S15 | price mode 0, priceMultiply 1024, priceAdd 0, `*outA = 100`, `*outB = 200`, `*outC = 300`, divisor 1; one entry with d = 10, valShift 0 | AddWideItemPropertyPrices | `*outA = 1100`, `*outB = 2200`, `*outC = 3300`; item header fields untouched; divisor 0, null pointer or non-extended stat list leaves outputs unchanged |
+| S15b | price mode 4, priceMultiply 1024, priceAdd 0, `TimeBasedStatValue` yields min 6, max 14; `*outA = 100`, `*outB = 200`, `*outC = 300`, divisor 1 | AddWideItemPropertyPrices | v = (6 + 14) / 2 = 10; `*outA = 1100`, `*outB = 2200`, `*outC = 3300` (scale 1024 for all three) |
+| S15c | modes 1, 2 and 3 with skill row costMult 2048, costAdd 20–40; overflow-split with `*outA = 70000`, `*outB = 500`, `*outC = 1000`, v = 1, mult 1024, add 10 | AddWideItemPropertyPrices | modes 1–3 use scale 4096 for `*outB` and 1024 for `*outA`/`*outC`; single overflow-split predicate on `*outA × v > 65535` divides before multiplying for all three components |
 | S16 | item-type row value = `game.const.ItemTypeSkipSkillPrice` | AddWideItemSkillPrices | skipped, outA/B/C unchanged |
 | S17 | item-type row value ≠ `game.const.ItemTypeSkipSkillPrice`; stat 107 entries: skill 5 level 2, costMult 512, costAdd 10; a = 100, divisor 2 | AddWideItemSkillPrices | a-term = ((512 × 100) >> 10 + 10) × (4 − 1) = (50 + 10) × 3 = 180; *outA += 180 / 2 = 90 |
 | S18 | player, stat 348 layer-0 = 5; layer 1 value 10 matches left weapon; layer 2 value 3 matches right | ReadWidePassiveWeaponBlock | max(5, 10, 3) = 10 |

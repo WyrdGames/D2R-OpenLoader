@@ -247,17 +247,13 @@ private:
 
     fld<int32_t>(newList, g_ws.f_sl_stateId) = stateId;
     fld<int32_t>(newList, g_ws.f_sl_level) = level;
-    fld<void*>(newList, g_ws.f_sl_expireCb) = reinterpret_cast<void*>(
-        cfld<intptr_t>(stateRow, g_ws.f_statesrow_onStartCb));
-    fld<void*>(newList, g_ws.f_sl_removeCb) = reinterpret_cast<void*>(
-        cfld<intptr_t>(stateRow, g_ws.f_statesrow_onEndCb));
+    void* expireCb = fld<void*>(e, g_ws.f_tse_expireCb);
+    if (!expireCb) expireCb = reinterpret_cast<void*>(g_ws.fn_DefaultTimedStatExpire);
+    fld<void*>(newList, g_ws.f_sl_expireCb) = expireCb;
 
-    int32_t statCount = fld<int32_t>(e, g_ws.f_tse_statCount);
-    const int32_t* stats = cfld_ptr<int32_t>(e, g_ws.f_tse_stats);
-    if (!stats) statCount = 0;
-    for (int32_t i = 0; i < statCount; ++i) {
-        int32_t sid = stats[i * 2];
-        int32_t sv = stats[i * 2 + 1];
+    int32_t sid = fld<int32_t>(e, g_ws.f_tse_statId);
+    if (sid != -1) {
+        int32_t sv = fld<int32_t>(e, g_ws.f_tse_statValue);
         list_set(dc, newList, static_cast<uint32_t>(sid), 0, sv, nullptr);
     }
 

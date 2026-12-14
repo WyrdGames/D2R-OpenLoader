@@ -1,14 +1,18 @@
 #include <openloader/core/console.h>
 #include <openloader/core/core.h>
 #include <openloader/core/discovery.h>
+#include <openloader/core/host_session.h>
 #include <openloader/core/load_order.h>
 #include <openloader/core/manifest.h>
 #include <openloader/core/mod_info.h>
 #include <openloader/core/multiplayer_ui.h>
+#include <openloader/core/multiplayer_ui_layout.h>
 #include <openloader/core/owners.h>
 #include <openloader/core/plugin_id.h>
+#include <openloader/core/plugin_order.h>
 #include <openloader/core/services.h>
 #include <openloader/core/settings_ui.h>
+#include <openloader/core/settings_ui_layout.h>
 #include <openloader/core/startup_settings.h>
 #include <openloader_internal/mod_name.h>
 
@@ -20,8 +24,12 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <map>
+#include <optional>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <utility>
@@ -230,7 +238,8 @@ void TestStartupSettings() {
 	const auto  game = FreshFolder(L"ol-startup-settings");
 	const auto  toml = game / L"mods" / L"examplemod" / L"d2rloader" / L"config" / L"d2rloader.toml";
 	HostSettings host;
-	host.loadOrder = {"host-first", "*"};
+	host.loadOrder    = {"host-first", "*"};
+	host.dependencies = {{"plugin.a", {"plugin.b"}}, {"plugin.b", {"plugin.c"}}};
 
 	LaunchScope launch;
 	launch.gameDirectory = game;
@@ -241,6 +250,7 @@ void TestStartupSettings() {
 	CHECK(result.warnings.empty());
 	CHECK(result.loader.gameDirectory == game && result.loader.activeMod == "examplemod" && result.loader.exeBase == 0x1000);
 	CHECK((result.loader.loadOrder == host.loadOrder));
+	CHECK(result.loader.dependencies == host.dependencies);
 	CHECK(!result.loader.modDisablesGlobal);
 	CHECK(GetScopeGate(result.loader, LoadScope::Global) == ScopeGate::Enabled);
 
@@ -249,6 +259,7 @@ void TestStartupSettings() {
 	result = ReadStartupSettings(launch, host, 0);
 	CHECK(result.warnings.empty());
 	CHECK((result.loader.loadOrder == std::vector<std::string> {"mod-first", "*"}));
+	CHECK(result.loader.dependencies == host.dependencies);
 	CHECK(result.loader.modDisablesGlobal);
 	CHECK(GetScopeGate(result.loader, LoadScope::Global) == ScopeGate::DisabledByMod);
 	CHECK(GetScopeGate(result.loader, LoadScope::Mod) == ScopeGate::Enabled);
@@ -257,17 +268,20 @@ void TestStartupSettings() {
 	WriteText(toml, "[d2rloader.plugins]\nload_order = []\n");
 	result = ReadStartupSettings(launch, host, 0);
 	CHECK(result.loader.loadOrder.empty() && !result.loader.modDisablesGlobal);
+	CHECK(result.loader.dependencies == host.dependencies);
 
 	// Invalid values warn and leave the host's order.
 	WriteText(toml, "[d2rloader.advanced]\nsuppress_global_extensions = 1\n[d2rloader.plugins]\nload_order = [\"Bad\"]\n");
 	result = ReadStartupSettings(launch, host, 0);
 	CHECK_EQ(result.warnings.size(), size_t {2});
 	CHECK((result.loader.loadOrder == host.loadOrder) && !result.loader.modDisablesGlobal);
+	CHECK(result.loader.dependencies == host.dependencies);
 
 	// No active mod: the file is not read.
 	launch.activeMod.clear();
 	result = ReadStartupSettings(launch, host, 0);
 	CHECK(result.warnings.empty() && (result.loader.loadOrder == host.loadOrder));
+	CHECK(result.loader.dependencies == host.dependencies);
 	CHECK(GetScopeGate(result.loader, LoadScope::Mod) == ScopeGate::NoActiveMod);
 
 	// Host extension toggles flow into LoaderSettings while preserving mod suppression.
@@ -879,6 +893,200 @@ void TestSelection() {
 	CHECK_EQ(Ids(candidates, noStar.ordered), (std::vector<std::string> {"c@global", "a@mod", "b@mod", "d@global"}));
 }
 
+void TestScopedOrderPlugins() {
+	using DroppedList = std::vector<std::pair<size_t, DropReason>>;
+	const auto scopedIds = [](const std::vector<OrderInput>& plugins, const std::vector<size_t>& indices) {
+		std::vector<std::string> ids;
+		ids.reserve(indices.size());
+		for (const size_t index : indices) {
+			ids.push_back(plugins[index].id + (plugins[index].scope == LoadScope::Mod ? "@mod" : "@global"));
+		}
+		return ids;
+	};
+
+	const std::vector<OrderInput> modFirst {
+		{"mod.dup", {}, LoadScope::Mod},
+		{"shared.a", {}, LoadScope::Mod},
+		{"mod.dup", {}, LoadScope::Mod},
+		{"shared.a", {}, LoadScope::Global},
+		{"global.dup", {}, LoadScope::Global},
+		{"global.dup", {}, LoadScope::Global},
+	};
+	const auto        modFirstResult = OrderPlugins(modFirst, {});
+	const DroppedList expectedModFirstDropped {
+		{size_t {2}, DropReason::SameScopeDuplicate},
+		{size_t {3}, DropReason::ModSelected},
+		{size_t {5}, DropReason::SameScopeDuplicate},
+	};
+	CHECK_EQ(scopedIds(modFirst, modFirstResult.ordered), (std::vector<std::string> {"mod.dup@mod", "shared.a@mod", "global.dup@global"}));
+	CHECK(modFirstResult.excluded.empty());
+	CHECK_EQ(modFirstResult.dropped, expectedModFirstDropped);
+	CHECK_EQ(modFirstResult.issues.size(), size_t {3});
+	CHECK(modFirstResult.issues[0].kind == OrderIssueKind::DuplicateId);
+	CHECK_EQ(modFirstResult.issues[0].id, std::string("mod.dup"));
+	CHECK_EQ(modFirstResult.issues[0].text, std::string("OL-ORDER-DUPLICATE mod.dup"));
+	CHECK(modFirstResult.issues[1].kind == OrderIssueKind::DuplicateId);
+	CHECK_EQ(modFirstResult.issues[1].id, std::string("shared.a"));
+	CHECK_EQ(modFirstResult.issues[1].text, std::string("OL-ORDER-DUPLICATE shared.a"));
+	CHECK(modFirstResult.issues[2].kind == OrderIssueKind::DuplicateId);
+	CHECK_EQ(modFirstResult.issues[2].id, std::string("global.dup"));
+	CHECK_EQ(modFirstResult.issues[2].text, std::string("OL-ORDER-DUPLICATE global.dup"));
+
+	const std::vector<OrderInput> globalFirst {
+		{"shared.a", {}, LoadScope::Global},
+		{"global.only", {}, LoadScope::Global},
+		{"shared.a", {}, LoadScope::Mod},
+		{"shared.a", {}, LoadScope::Mod},
+	};
+	const auto        globalFirstResult = OrderPlugins(globalFirst, {});
+	const DroppedList expectedGlobalFirstDropped {
+		{size_t {0}, DropReason::ModSelected},
+		{size_t {3}, DropReason::SameScopeDuplicate},
+	};
+	CHECK_EQ(scopedIds(globalFirst, globalFirstResult.ordered), (std::vector<std::string> {"global.only@global", "shared.a@mod"}));
+	CHECK(globalFirstResult.excluded.empty());
+	CHECK_EQ(globalFirstResult.dropped, expectedGlobalFirstDropped);
+	CHECK_EQ(globalFirstResult.issues.size(), size_t {2});
+	CHECK(globalFirstResult.issues[0].kind == OrderIssueKind::DuplicateId);
+	CHECK_EQ(globalFirstResult.issues[0].id, std::string("shared.a"));
+	CHECK_EQ(globalFirstResult.issues[0].text, std::string("OL-ORDER-DUPLICATE shared.a"));
+	CHECK(globalFirstResult.issues[1].kind == OrderIssueKind::DuplicateId);
+	CHECK_EQ(globalFirstResult.issues[1].id, std::string("shared.a"));
+	CHECK_EQ(globalFirstResult.issues[1].text, std::string("OL-ORDER-DUPLICATE shared.a"));
+
+	const std::vector<OrderInput> shadowedModFirst {
+		{"shared.plugin", {"dep.ok"}, LoadScope::Mod},
+		{"dep.ok", {}, LoadScope::Global},
+		{"shared.plugin", {"dep.missing"}, LoadScope::Global},
+	};
+	const auto shadowedModFirstResult = OrderPlugins(shadowedModFirst, {});
+	CHECK_EQ(scopedIds(shadowedModFirst, shadowedModFirstResult.ordered), (std::vector<std::string> {"dep.ok@global", "shared.plugin@mod"}));
+	CHECK(shadowedModFirstResult.excluded.empty());
+	CHECK_EQ(shadowedModFirstResult.dropped, (DroppedList {{size_t {2}, DropReason::ModSelected}}));
+	CHECK_EQ(shadowedModFirstResult.issues.size(), size_t {1});
+	CHECK(shadowedModFirstResult.issues[0].kind == OrderIssueKind::DuplicateId);
+	CHECK_EQ(shadowedModFirstResult.issues[0].id, std::string("shared.plugin"));
+	CHECK_EQ(shadowedModFirstResult.issues[0].text, std::string("OL-ORDER-DUPLICATE shared.plugin"));
+
+	const std::vector<OrderInput> shadowedGlobalFirst {
+		{"shared.plugin", {"dep.missing"}, LoadScope::Global},
+		{"shared.plugin", {"dep.ok"}, LoadScope::Mod},
+		{"dep.ok", {}, LoadScope::Global},
+	};
+	const auto shadowedGlobalFirstResult = OrderPlugins(shadowedGlobalFirst, {});
+	CHECK_EQ(scopedIds(shadowedGlobalFirst, shadowedGlobalFirstResult.ordered), (std::vector<std::string> {"dep.ok@global", "shared.plugin@mod"}));
+	CHECK(shadowedGlobalFirstResult.excluded.empty());
+	CHECK_EQ(shadowedGlobalFirstResult.dropped, (DroppedList {{size_t {0}, DropReason::ModSelected}}));
+	CHECK_EQ(shadowedGlobalFirstResult.issues.size(), size_t {1});
+	CHECK(shadowedGlobalFirstResult.issues[0].kind == OrderIssueKind::DuplicateId);
+	CHECK_EQ(shadowedGlobalFirstResult.issues[0].id, std::string("shared.plugin"));
+	CHECK_EQ(shadowedGlobalFirstResult.issues[0].text, std::string("OL-ORDER-DUPLICATE shared.plugin"));
+
+	const std::vector<OrderInput> crossScope {
+		{"mod.needs.global", {"global.base"}, LoadScope::Mod},
+		{"mod.free", {}, LoadScope::Mod},
+		{"global.needs.mod", {"mod.needs.global"}, LoadScope::Global},
+		{"global.base", {}, LoadScope::Global},
+		{"global.free", {}, LoadScope::Global},
+	};
+	const std::vector<OrderInput> globalNeedsMod {
+		{"global.needs.mod", {"mod.base"}, LoadScope::Global},
+		{"mod.base", {}, LoadScope::Mod},
+	};
+	const std::vector<std::vector<std::string>> implicitOrders {{}, {"*"}};
+	for (const auto& order : implicitOrders) {
+		const auto crossResult = OrderPlugins(crossScope, order);
+		CHECK_EQ(scopedIds(crossScope, crossResult.ordered),
+		         (std::vector<std::string> {"mod.free@mod", "global.base@global", "mod.needs.global@mod", "global.needs.mod@global",
+		                                    "global.free@global"}));
+		CHECK(crossResult.excluded.empty());
+		CHECK(crossResult.dropped.empty());
+		CHECK(crossResult.issues.empty());
+
+		const auto reverseResult = OrderPlugins(globalNeedsMod, order);
+		CHECK_EQ(scopedIds(globalNeedsMod, reverseResult.ordered), (std::vector<std::string> {"mod.base@mod", "global.needs.mod@global"}));
+		CHECK(reverseResult.excluded.empty());
+		CHECK(reverseResult.dropped.empty());
+		CHECK(reverseResult.issues.empty());
+	}
+
+	const std::vector<OrderInput> explicitOrder {
+		{"mod.first", {"global.late"}, LoadScope::Mod},
+		{"mod.mid", {}, LoadScope::Mod},
+		{"global.early", {}, LoadScope::Global},
+		{"global.late", {}, LoadScope::Global},
+		{"global.unlisted", {}, LoadScope::Global},
+	};
+	const auto explicitStar = OrderPlugins(explicitOrder, {"mod.first", "global.early", "*", "global.late", "mod.mid", "ghost.plugin"});
+	CHECK_EQ(scopedIds(explicitOrder, explicitStar.ordered),
+	         (std::vector<std::string> {"global.early@global", "global.unlisted@global", "global.late@global", "mod.first@mod", "mod.mid@mod"}));
+	CHECK(explicitStar.excluded.empty());
+	CHECK(explicitStar.dropped.empty());
+	CHECK_EQ(explicitStar.issues.size(), size_t {1});
+	CHECK(explicitStar.issues[0].kind == OrderIssueKind::UnmatchedOrderEntry);
+	CHECK_EQ(explicitStar.issues[0].id, std::string("ghost.plugin"));
+	CHECK(explicitStar.issues[0].other.empty());
+	CHECK(explicitStar.issues[0].chain.empty());
+	CHECK_EQ(explicitStar.issues[0].text, std::string("OL-ORDER-UNMATCHED ghost.plugin"));
+
+	const auto explicitNoStar = OrderPlugins(explicitOrder, {"mod.first", "global.late"});
+	CHECK_EQ(scopedIds(explicitOrder, explicitNoStar.ordered),
+	         (std::vector<std::string> {"global.late@global", "mod.first@mod", "mod.mid@mod", "global.early@global", "global.unlisted@global"}));
+	CHECK(explicitNoStar.excluded.empty());
+	CHECK(explicitNoStar.dropped.empty());
+	CHECK(explicitNoStar.issues.empty());
+
+	const std::vector<OrderInput> failures {
+		{"mod.cascade", {"global.needs.orphan"}, LoadScope::Mod},
+		{"mod.orphan", {"absent.plugin"}, LoadScope::Mod},
+		{"mod.cycle", {"global.cycle"}, LoadScope::Mod},
+		{"mod.ok", {"global.ok"}, LoadScope::Mod},
+		{"global.needs.orphan", {"mod.orphan"}, LoadScope::Global},
+		{"global.cycle", {"mod.cycle"}, LoadScope::Global},
+		{"global.needs.cycle", {"mod.cycle"}, LoadScope::Global},
+		{"global.ok", {}, LoadScope::Global},
+	};
+	const auto failureResult = OrderPlugins(failures, {});
+	CHECK_EQ(failureResult.ordered, (std::vector<size_t> {7, 3}));
+	CHECK_EQ(scopedIds(failures, failureResult.ordered), (std::vector<std::string> {"global.ok@global", "mod.ok@mod"}));
+	CHECK_EQ(failureResult.excluded, (std::vector<size_t> {0, 1, 2, 4, 5, 6}));
+	CHECK_EQ(scopedIds(failures, failureResult.excluded),
+	         (std::vector<std::string> {"mod.cascade@mod", "mod.orphan@mod", "mod.cycle@mod", "global.needs.orphan@global", "global.cycle@global",
+	                                    "global.needs.cycle@global"}));
+	CHECK(failureResult.dropped.empty());
+	CHECK_EQ(failureResult.issues.size(), size_t {5});
+
+	CHECK(failureResult.issues[0].kind == OrderIssueKind::MissingDependency);
+	CHECK_EQ(failureResult.issues[0].id, std::string("mod.orphan"));
+	CHECK_EQ(failureResult.issues[0].other, std::string("absent.plugin"));
+	CHECK(failureResult.issues[0].chain.empty());
+	CHECK_EQ(failureResult.issues[0].text, std::string("OL-ORDER-MISSING mod.orphan requires absent.plugin"));
+
+	CHECK(failureResult.issues[1].kind == OrderIssueKind::DependencyCycle);
+	CHECK_EQ(failureResult.issues[1].id, std::string("mod.cycle"));
+	CHECK(failureResult.issues[1].other.empty());
+	CHECK_EQ(failureResult.issues[1].chain, (std::vector<std::string> {"mod.cycle", "global.cycle", "mod.cycle"}));
+	CHECK_EQ(failureResult.issues[1].text, std::string("OL-ORDER-CYCLE mod.cycle -> global.cycle -> mod.cycle"));
+
+	CHECK(failureResult.issues[2].kind == OrderIssueKind::BlockedByDependency);
+	CHECK_EQ(failureResult.issues[2].id, std::string("global.needs.orphan"));
+	CHECK_EQ(failureResult.issues[2].other, std::string("mod.orphan"));
+	CHECK(failureResult.issues[2].chain.empty());
+	CHECK_EQ(failureResult.issues[2].text, std::string("OL-ORDER-BLOCKED global.needs.orphan requires mod.orphan"));
+
+	CHECK(failureResult.issues[3].kind == OrderIssueKind::BlockedByDependency);
+	CHECK_EQ(failureResult.issues[3].id, std::string("global.needs.cycle"));
+	CHECK_EQ(failureResult.issues[3].other, std::string("mod.cycle"));
+	CHECK(failureResult.issues[3].chain.empty());
+	CHECK_EQ(failureResult.issues[3].text, std::string("OL-ORDER-BLOCKED global.needs.cycle requires mod.cycle"));
+
+	CHECK(failureResult.issues[4].kind == OrderIssueKind::BlockedByDependency);
+	CHECK_EQ(failureResult.issues[4].id, std::string("mod.cascade"));
+	CHECK_EQ(failureResult.issues[4].other, std::string("global.needs.orphan"));
+	CHECK(failureResult.issues[4].chain.empty());
+	CHECK_EQ(failureResult.issues[4].text, std::string("OL-ORDER-BLOCKED mod.cascade requires global.needs.orphan"));
+}
+
 D2RL::PluginInfo MakeInfo() {
 	D2RL::PluginInfo info {};
 	info.infoSize   = D2RL::PluginInfoSize;
@@ -1248,6 +1456,965 @@ void TestApiTable() {
 	CHECK(api.queryService(&context, ServiceId::Mutation, 1, &out) == ServiceQueryResult::OwnerInactive);
 }
 
+class StrictJsonValidator {
+public:
+	explicit StrictJsonValidator(std::string_view input) noexcept : text_(input) {}
+
+	[[nodiscard]] bool Validate() noexcept {
+		SkipWs();
+		if (!ParseValue(0)) {
+			return false;
+		}
+		SkipWs();
+		return pos_ == text_.size();
+	}
+
+private:
+	void SkipWs() noexcept {
+		while (pos_ < text_.size()) {
+			const char c = text_[pos_];
+			if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
+				++pos_;
+			} else {
+				break;
+			}
+		}
+	}
+
+	[[nodiscard]] bool Consume(std::string_view literal) noexcept {
+		if (text_.substr(pos_, literal.size()) != literal) {
+			return false;
+		}
+		pos_ += literal.size();
+		return true;
+	}
+
+	[[nodiscard]] bool ParseValue(int depth) noexcept {
+		if (depth > 64 || pos_ >= text_.size()) {
+			return false;
+		}
+		const char c = text_[pos_];
+		if (c == '{') {
+			return ParseObject(depth + 1);
+		}
+		if (c == '[') {
+			return ParseArray(depth + 1);
+		}
+		if (c == '"') {
+			return ParseString();
+		}
+		if (c == 't') {
+			return Consume("true");
+		}
+		if (c == 'f') {
+			return Consume("false");
+		}
+		if (c == 'n') {
+			return Consume("null");
+		}
+		if (c == '-' || (c >= '0' && c <= '9')) {
+			return ParseNumber();
+		}
+		return false;
+	}
+
+	[[nodiscard]] bool ParseObject(int depth) noexcept {
+		++pos_;
+		SkipWs();
+		if (pos_ < text_.size() && text_[pos_] == '}') {
+			++pos_;
+			return true;
+		}
+		while (true) {
+			SkipWs();
+			if (pos_ >= text_.size() || text_[pos_] != '"' || !ParseString()) {
+				return false;
+			}
+			SkipWs();
+			if (pos_ >= text_.size() || text_[pos_] != ':') {
+				return false;
+			}
+			++pos_;
+			SkipWs();
+			if (!ParseValue(depth)) {
+				return false;
+			}
+			SkipWs();
+			if (pos_ >= text_.size()) {
+				return false;
+			}
+			if (text_[pos_] == '}') {
+				++pos_;
+				return true;
+			}
+			if (text_[pos_] != ',') {
+				return false;
+			}
+			++pos_;
+		}
+	}
+
+	[[nodiscard]] bool ParseArray(int depth) noexcept {
+		++pos_;
+		SkipWs();
+		if (pos_ < text_.size() && text_[pos_] == ']') {
+			++pos_;
+			return true;
+		}
+		while (true) {
+			SkipWs();
+			if (!ParseValue(depth)) {
+				return false;
+			}
+			SkipWs();
+			if (pos_ >= text_.size()) {
+				return false;
+			}
+			if (text_[pos_] == ']') {
+				++pos_;
+				return true;
+			}
+			if (text_[pos_] != ',') {
+				return false;
+			}
+			++pos_;
+		}
+	}
+
+	[[nodiscard]] static bool IsHex(char c) noexcept {
+		return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+	}
+
+	[[nodiscard]] bool ParseString() noexcept {
+		++pos_;
+		while (pos_ < text_.size()) {
+			const unsigned char c = static_cast<unsigned char>(text_[pos_++]);
+			if (c == '"') {
+				return true;
+			}
+			if (c < 0x20u) {
+				return false;
+			}
+			if (c == '\\') {
+				if (pos_ >= text_.size()) {
+					return false;
+				}
+				const char esc = text_[pos_++];
+				switch (esc) {
+				case '"':
+				case '\\':
+				case '/':
+				case 'b':
+				case 'f':
+				case 'n':
+				case 'r':
+				case 't':
+					break;
+				case 'u':
+					if (pos_ + 4 > text_.size()) {
+						return false;
+					}
+					for (size_t i = 0; i < 4; ++i) {
+						if (!IsHex(text_[pos_++])) {
+							return false;
+						}
+					}
+					break;
+				default:
+					return false;
+				}
+			}
+		}
+		return false;
+	}
+
+	[[nodiscard]] bool ParseNumber() noexcept {
+		if (pos_ < text_.size() && text_[pos_] == '-') {
+			++pos_;
+		}
+		if (pos_ >= text_.size()) {
+			return false;
+		}
+		if (text_[pos_] == '0') {
+			++pos_;
+		} else if (text_[pos_] >= '1' && text_[pos_] <= '9') {
+			while (pos_ < text_.size() && text_[pos_] >= '0' && text_[pos_] <= '9') {
+				++pos_;
+			}
+		} else {
+			return false;
+		}
+		if (pos_ < text_.size() && text_[pos_] == '.') {
+			++pos_;
+			if (pos_ >= text_.size() || text_[pos_] < '0' || text_[pos_] > '9') {
+				return false;
+			}
+			while (pos_ < text_.size() && text_[pos_] >= '0' && text_[pos_] <= '9') {
+				++pos_;
+			}
+		}
+		if (pos_ < text_.size() && (text_[pos_] == 'e' || text_[pos_] == 'E')) {
+			++pos_;
+			if (pos_ < text_.size() && (text_[pos_] == '+' || text_[pos_] == '-')) {
+				++pos_;
+			}
+			if (pos_ >= text_.size() || text_[pos_] < '0' || text_[pos_] > '9') {
+				return false;
+			}
+			while (pos_ < text_.size() && text_[pos_] >= '0' && text_[pos_] <= '9') {
+				++pos_;
+			}
+		}
+		return true;
+	}
+
+	std::string_view text_;
+	size_t           pos_ = 0;
+};
+
+[[nodiscard]] bool IsValidJson(std::string_view text) noexcept {
+	return StrictJsonValidator(text).Validate();
+}
+
+struct JsonValue {
+	using Object = std::map<std::string, JsonValue, std::less<>>;
+	using Array  = std::vector<JsonValue>;
+
+	std::variant<std::nullptr_t, bool, double, std::string, Array, Object> data = nullptr;
+
+	[[nodiscard]] bool IsObject() const noexcept { return std::holds_alternative<Object>(data); }
+	[[nodiscard]] bool IsArray() const noexcept  { return std::holds_alternative<Array>(data); }
+	[[nodiscard]] bool IsString() const noexcept { return std::holds_alternative<std::string>(data); }
+	[[nodiscard]] bool IsNumber() const noexcept { return std::holds_alternative<double>(data); }
+	[[nodiscard]] bool IsBool() const noexcept   { return std::holds_alternative<bool>(data); }
+
+	[[nodiscard]] const Object&      AsObject() const { return std::get<Object>(data); }
+	[[nodiscard]] const Array&       AsArray() const  { return std::get<Array>(data); }
+	[[nodiscard]] const std::string& AsString() const { return std::get<std::string>(data); }
+	[[nodiscard]] double             AsNumber() const { return std::get<double>(data); }
+	[[nodiscard]] bool               AsBool() const   { return std::get<bool>(data); }
+
+	[[nodiscard]] const JsonValue* Find(std::string_view key) const noexcept {
+		if (!IsObject()) {
+			return nullptr;
+		}
+		const auto& obj = AsObject();
+		const auto  it  = obj.find(key);
+		return it != obj.end() ? &it->second : nullptr;
+	}
+};
+
+class SimpleJsonParser {
+public:
+	explicit SimpleJsonParser(std::string_view text) : text_(text) {}
+
+	[[nodiscard]] std::optional<JsonValue> Parse() {
+		SkipWs();
+		auto val = ParseValue(0);
+		if (!val) {
+			return std::nullopt;
+		}
+		SkipWs();
+		if (pos_ != text_.size()) {
+			return std::nullopt;
+		}
+		return val;
+	}
+
+private:
+	void SkipWs() noexcept {
+		while (pos_ < text_.size()) {
+			const char c = text_[pos_];
+			if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
+				++pos_;
+			} else {
+				break;
+			}
+		}
+	}
+
+	[[nodiscard]] bool Consume(std::string_view literal) noexcept {
+		if (text_.substr(pos_, literal.size()) != literal) {
+			return false;
+		}
+		pos_ += literal.size();
+		return true;
+	}
+
+	[[nodiscard]] std::optional<JsonValue> ParseValue(int depth) {
+		if (depth > 64 || pos_ >= text_.size()) {
+			return std::nullopt;
+		}
+		const char c = text_[pos_];
+		if (c == '{') {
+			return ParseObject(depth + 1);
+		}
+		if (c == '[') {
+			return ParseArray(depth + 1);
+		}
+		if (c == '"') {
+			auto s = ParseString();
+			if (!s) {
+				return std::nullopt;
+			}
+			return JsonValue {std::move(*s)};
+		}
+		if (c == 't' && Consume("true")) {
+			return JsonValue {true};
+		}
+		if (c == 'f' && Consume("false")) {
+			return JsonValue {false};
+		}
+		if (c == 'n' && Consume("null")) {
+			return JsonValue {nullptr};
+		}
+		if (c == '-' || (c >= '0' && c <= '9')) {
+			return ParseNumber();
+		}
+		return std::nullopt;
+	}
+
+	[[nodiscard]] std::optional<JsonValue> ParseObject(int depth) {
+		++pos_;
+		SkipWs();
+		JsonValue::Object obj;
+		if (pos_ < text_.size() && text_[pos_] == '}') {
+			++pos_;
+			return JsonValue {std::move(obj)};
+		}
+		while (true) {
+			SkipWs();
+			if (pos_ >= text_.size() || text_[pos_] != '"') {
+				return std::nullopt;
+			}
+			auto key = ParseString();
+			if (!key) {
+				return std::nullopt;
+			}
+			SkipWs();
+			if (pos_ >= text_.size() || text_[pos_] != ':') {
+				return std::nullopt;
+			}
+			++pos_;
+			SkipWs();
+			auto val = ParseValue(depth);
+			if (!val) {
+				return std::nullopt;
+			}
+			obj.insert_or_assign(std::move(*key), std::move(*val));
+			SkipWs();
+			if (pos_ >= text_.size()) {
+				return std::nullopt;
+			}
+			if (text_[pos_] == '}') {
+				++pos_;
+				return JsonValue {std::move(obj)};
+			}
+			if (text_[pos_] != ',') {
+				return std::nullopt;
+			}
+			++pos_;
+		}
+	}
+
+	[[nodiscard]] std::optional<JsonValue> ParseArray(int depth) {
+		++pos_;
+		SkipWs();
+		JsonValue::Array arr;
+		if (pos_ < text_.size() && text_[pos_] == ']') {
+			++pos_;
+			return JsonValue {std::move(arr)};
+		}
+		while (true) {
+			SkipWs();
+			auto val = ParseValue(depth);
+			if (!val) {
+				return std::nullopt;
+			}
+			arr.push_back(std::move(*val));
+			SkipWs();
+			if (pos_ >= text_.size()) {
+				return std::nullopt;
+			}
+			if (text_[pos_] == ']') {
+				++pos_;
+				return JsonValue {std::move(arr)};
+			}
+			if (text_[pos_] != ',') {
+				return std::nullopt;
+			}
+			++pos_;
+		}
+	}
+
+	[[nodiscard]] std::optional<std::string> ParseString() {
+		++pos_;
+		std::string out;
+		while (pos_ < text_.size()) {
+			const unsigned char c = static_cast<unsigned char>(text_[pos_++]);
+			if (c == '"') {
+				return out;
+			}
+			if (c < 0x20u) {
+				return std::nullopt;
+			}
+			if (c == '\\') {
+				if (pos_ >= text_.size()) {
+					return std::nullopt;
+				}
+				const char esc = text_[pos_++];
+				switch (esc) {
+				case '"':  out.push_back('"'); break;
+				case '\\': out.push_back('\\'); break;
+				case '/':  out.push_back('/'); break;
+				case 'b':  out.push_back('\b'); break;
+				case 'f':  out.push_back('\f'); break;
+				case 'n':  out.push_back('\n'); break;
+				case 'r':  out.push_back('\r'); break;
+				case 't':  out.push_back('\t'); break;
+				case 'u':
+					if (pos_ + 4 > text_.size()) {
+						return std::nullopt;
+					}
+					pos_ += 4;
+					out.push_back('?');
+					break;
+				default:
+					return std::nullopt;
+				}
+			} else {
+				out.push_back(static_cast<char>(c));
+			}
+		}
+		return std::nullopt;
+	}
+
+	[[nodiscard]] std::optional<JsonValue> ParseNumber() {
+		const size_t start = pos_;
+		if (pos_ < text_.size() && text_[pos_] == '-') {
+			++pos_;
+		}
+		if (pos_ >= text_.size()) {
+			return std::nullopt;
+		}
+		if (text_[pos_] == '0') {
+			++pos_;
+		} else if (text_[pos_] >= '1' && text_[pos_] <= '9') {
+			while (pos_ < text_.size() && text_[pos_] >= '0' && text_[pos_] <= '9') {
+				++pos_;
+			}
+		} else {
+			return std::nullopt;
+		}
+		if (pos_ < text_.size() && text_[pos_] == '.') {
+			++pos_;
+			if (pos_ >= text_.size() || text_[pos_] < '0' || text_[pos_] > '9') {
+				return std::nullopt;
+			}
+			while (pos_ < text_.size() && text_[pos_] >= '0' && text_[pos_] <= '9') {
+				++pos_;
+			}
+		}
+		if (pos_ < text_.size() && (text_[pos_] == 'e' || text_[pos_] == 'E')) {
+			++pos_;
+			if (pos_ < text_.size() && (text_[pos_] == '+' || text_[pos_] == '-')) {
+				++pos_;
+			}
+			if (pos_ >= text_.size() || text_[pos_] < '0' || text_[pos_] > '9') {
+				return std::nullopt;
+			}
+			while (pos_ < text_.size() && text_[pos_] >= '0' && text_[pos_] <= '9') {
+				++pos_;
+			}
+		}
+		const std::string token(text_.substr(start, pos_ - start));
+		char*             endPtr = nullptr;
+		const double      value  = std::strtod(token.c_str(), &endPtr);
+		if (endPtr == nullptr || *endPtr != '\0') {
+			return std::nullopt;
+		}
+		return JsonValue {value};
+	}
+
+	std::string_view text_;
+	size_t           pos_ = 0;
+};
+
+struct LayoutWidgetInfo {
+	std::string      type;
+	const JsonValue* node = nullptr;
+};
+
+void CollectLayoutWidgets(const JsonValue& node, std::map<std::string, LayoutWidgetInfo, std::less<>>& byName,
+                          std::vector<LayoutWidgetInfo>& allButtons) {
+	const JsonValue* typeVal = node.Find("type");
+	const JsonValue* nameVal = node.Find("name");
+	if (typeVal != nullptr && typeVal->IsString() && nameVal != nullptr && nameVal->IsString()) {
+		const LayoutWidgetInfo info {typeVal->AsString(), &node};
+		if (info.type == "ScrollControllerWidget" || info.type == "ScrollViewWidget" || info.type == "TableWidget"
+		    || info.type == "ButtonWidget") {
+			CHECK(byName.find(nameVal->AsString()) == byName.end());
+		}
+		byName.insert_or_assign(nameVal->AsString(), info);
+		if (info.type == "ButtonWidget") {
+			allButtons.push_back(info);
+		}
+	}
+	if (const JsonValue* children = node.Find("children"); children != nullptr && children->IsArray()) {
+		for (const JsonValue& child : children->AsArray()) {
+			CollectLayoutWidgets(child, byName, allButtons);
+		}
+	}
+}
+
+[[nodiscard]] const JsonValue* FindLayoutWidget(const JsonValue& node, std::string_view targetName) {
+	if (const JsonValue* nameVal = node.Find("name");
+	    nameVal != nullptr && nameVal->IsString() && nameVal->AsString() == targetName) {
+		return &node;
+	}
+	if (const JsonValue* children = node.Find("children"); children != nullptr && children->IsArray()) {
+		for (const JsonValue& child : children->AsArray()) {
+			if (const JsonValue* found = FindLayoutWidget(child, targetName); found != nullptr) {
+				return found;
+			}
+		}
+	}
+	return nullptr;
+}
+
+void ValidateSettingsPanelLayout(bool controllerMode) {
+	const std::string json = BuildOpenLoaderSettingsPanelJson(controllerMode);
+	CHECK(!json.empty());
+	CHECK(IsValidJson(json));
+
+	const auto parsed = SimpleJsonParser(json).Parse();
+	CHECK(parsed.has_value());
+	const JsonValue& root = *parsed;
+
+	const JsonValue* rootType = root.Find("type");
+	const JsonValue* rootName = root.Find("name");
+	const JsonValue* fields   = root.Find("fields");
+	CHECK(rootType != nullptr && rootType->IsString() && rootType->AsString() == "Panel");
+	CHECK(rootName != nullptr && rootName->IsString() && rootName->AsString() == kSettingsPanelName);
+	CHECK(fields != nullptr && fields->IsObject());
+
+	const JsonValue* priority = fields->Find("priority");
+	CHECK(priority != nullptr && priority->IsNumber() && static_cast<int>(priority->AsNumber()) == 9004);
+
+	const JsonValue* defaultWidget = fields->Find("defaultWidget");
+	CHECK(defaultWidget != nullptr && defaultWidget->IsString() && !defaultWidget->AsString().empty());
+
+	std::map<std::string, LayoutWidgetInfo, std::less<>> widgetsByName;
+	std::vector<LayoutWidgetInfo>                        buttons;
+	CollectLayoutWidgets(root, widgetsByName, buttons);
+
+	const auto defaultIt = widgetsByName.find(defaultWidget->AsString());
+	CHECK(defaultIt != widgetsByName.end());
+	CHECK_EQ(defaultIt->second.type, std::string("ButtonWidget"));
+
+	CHECK(widgetsByName.find("OlTabsContainer") == widgetsByName.end());
+	for (int i = 0; i < 6; ++i) {
+		CHECK(widgetsByName.find("Tab" + std::to_string(i) + "Active") == widgetsByName.end());
+		CHECK(widgetsByName.find("Tab" + std::to_string(i) + "Inactive") == widgetsByName.end());
+	}
+
+	const auto tabsIt = widgetsByName.find("OlTabsBar");
+	CHECK(tabsIt != widgetsByName.end());
+	CHECK_EQ(tabsIt->second.type, std::string("TabBarWidget"));
+	const JsonValue* tabFields = tabsIt->second.node->Find("fields");
+	CHECK(tabFields != nullptr && tabFields->IsObject());
+	const JsonValue* tabCount = tabFields->Find("tabCount");
+	CHECK(tabCount != nullptr && tabCount->IsNumber() && static_cast<int>(tabCount->AsNumber()) == 6);
+	const JsonValue* ctrlSwitch = tabFields->Find("enableControllerTabSwitching");
+	CHECK(ctrlSwitch != nullptr && ctrlSwitch->IsBool() && ctrlSwitch->AsBool());
+
+	const JsonValue* textStrings = tabFields->Find("textStrings");
+	CHECK(textStrings != nullptr && textStrings->IsArray() && textStrings->AsArray().size() == 6u);
+	const char* expectedLabels[6] = {"GAME CREATION", "GENERAL", "GAMEPLAY", "EXTENSIONS", "BACKUP", "ABOUT"};
+	for (size_t i = 0; i < 6u; ++i) {
+		CHECK(textStrings->AsArray()[i].IsString());
+		CHECK_EQ(textStrings->AsArray()[i].AsString(), std::string(expectedLabels[i]));
+	}
+
+	const JsonValue* tabMessages = tabFields->Find("tabMessages");
+	CHECK(tabMessages != nullptr && tabMessages->IsArray() && tabMessages->AsArray().size() == 6u);
+	for (size_t i = 0; i < 6u; ++i) {
+		CHECK(tabMessages->AsArray()[i].IsString());
+		CHECK_EQ(tabMessages->AsArray()[i].AsString(),
+		         std::string("PanelManager:OpenPanel:OLSettings:Tab") + std::to_string(i));
+	}
+
+	const JsonValue* tabSize    = tabFields->Find("tabSize");
+	const JsonValue* tabPadding = tabFields->Find("tabPadding");
+	CHECK(tabSize != nullptr && tabSize->IsObject() && tabPadding != nullptr && tabPadding->IsObject());
+	const int expectedTabWidth = controllerMode ? 268 : 284;
+	CHECK_EQ(static_cast<int>(tabSize->Find("x")->AsNumber()), expectedTabWidth);
+	const double totalTabsWidth =
+		6.0 * tabSize->Find("x")->AsNumber() + 5.0 * tabPadding->Find("x")->AsNumber();
+	CHECK(totalTabsWidth <= 1730.0);
+
+	const JsonValue* textStyle = tabFields->Find("textStyle");
+	CHECK(textStyle != nullptr && textStyle->IsObject());
+	const JsonValue* spacing = textStyle->Find("spacing");
+	CHECK(spacing != nullptr && spacing->IsObject());
+	const JsonValue* kerning = spacing->Find("kerning");
+	CHECK(kerning != nullptr && kerning->IsNumber() && std::fabs(kerning->AsNumber() - 0.85) < 1e-6);
+
+	const JsonValue* showFullText = tabFields->Find("showFullTextWhenTabActive");
+	CHECK(showFullText != nullptr && showFullText->IsBool() && !showFullText->AsBool());
+
+	if (controllerMode) {
+		const JsonValue* leftInd  = tabFields->Find("tabLeftIndicatorPosition");
+		const JsonValue* rightInd = tabFields->Find("tabRightIndicatorPosition");
+		CHECK(leftInd != nullptr && leftInd->IsObject());
+		CHECK(rightInd != nullptr && rightInd->IsObject());
+		CHECK_EQ(static_cast<int>(leftInd->Find("x")->AsNumber()), 20);
+		CHECK_EQ(static_cast<int>(leftInd->Find("y")->AsNumber()), -4);
+		CHECK_EQ(static_cast<int>(rightInd->Find("x")->AsNumber()), 1710);
+		CHECK_EQ(static_cast<int>(rightInd->Find("y")->AsNumber()), -4);
+		// Verify centered 6-tab span leaves horizontal clearance for LT/RT indicator prompts.
+		const double leftTabEdge  = (1730.0 - totalTabsWidth) * 0.5;
+		const double rightTabEdge = 1730.0 - leftTabEdge;
+		CHECK(leftInd->Find("x")->AsNumber() < leftTabEdge);
+		CHECK(rightInd->Find("x")->AsNumber() > rightTabEdge);
+	}
+
+	CHECK(widgetsByName.find("ScrollController") == widgetsByName.end());
+	CHECK(widgetsByName.find("ScrollView") == widgetsByName.end());
+	CHECK(widgetsByName.find("OptionsTable") == widgetsByName.end());
+
+	for (const char* container : {"GeneralTabContent", "GameplayTabContent", "ExtensionsTabContent",
+	                              "BackupTabContent", "AboutTabContent"}) {
+		const auto containerIt = widgetsByName.find(container);
+		CHECK(containerIt != widgetsByName.end());
+		const std::string prefix(container);
+		const std::string scrollBarBgName = prefix + "ScrollBarBackground";
+		const std::string scrollCtrlName  = prefix + "ScrollController";
+		const std::string scrollViewName  = prefix + "ScrollView";
+		const std::string tableName       = prefix + "OptionsTable";
+
+		const JsonValue* scrollBarBg = FindLayoutWidget(*containerIt->second.node, scrollBarBgName);
+		const JsonValue* scrollCtrl  = FindLayoutWidget(*containerIt->second.node, scrollCtrlName);
+		const JsonValue* scrollView  = FindLayoutWidget(*containerIt->second.node, scrollViewName);
+		const JsonValue* table       = FindLayoutWidget(*containerIt->second.node, tableName);
+		CHECK(scrollBarBg != nullptr && scrollBarBg->Find("type")->AsString() == "ImageWidget");
+		CHECK(scrollCtrl != nullptr && scrollCtrl->Find("type")->AsString() == "ScrollControllerWidget");
+		CHECK(scrollView != nullptr && scrollView->Find("type")->AsString() == "ScrollViewWidget");
+		CHECK(table != nullptr && table->Find("type")->AsString() == "TableWidget");
+
+		const JsonValue* viewName = scrollCtrl->Find("fields")->Find("viewName");
+		CHECK(viewName != nullptr && viewName->IsString());
+		CHECK_EQ(viewName->AsString(), scrollViewName);
+
+		const JsonValue* scName = scrollView->Find("fields")->Find("scrollControllerName");
+		CHECK(scName != nullptr && scName->IsString());
+		CHECK_EQ(scName->AsString(), scrollCtrlName);
+		const JsonValue* fitToParent = scrollView->Find("fields")->Find("fitToParent");
+		CHECK(fitToParent != nullptr && fitToParent->IsBool() && fitToParent->AsBool());
+
+		const JsonValue* rowHeight = table->Find("fields")->Find("rowHeight");
+		CHECK(rowHeight != nullptr && rowHeight->IsString());
+		CHECK_EQ(rowHeight->AsString(), std::string("$OptionsTableRowHeight"));
+	}
+
+	CHECK(widgetsByName.find("BkInGameBannerRow") == widgetsByName.end());
+	{
+		const JsonValue* backupTable =
+			FindLayoutWidget(*widgetsByName.at("BackupTabContent").node, "BackupTabContentOptionsTable");
+		CHECK(backupTable != nullptr);
+		const JsonValue* rows = backupTable->Find("children");
+		CHECK(rows != nullptr && rows->IsArray());
+		int y                 = 0;
+		int actionRowsChecked = 0;
+		for (const JsonValue& row : rows->AsArray()) {
+			int rowH = 100;
+			if (const JsonValue* rowFields = row.Find("fields"); rowFields != nullptr && rowFields->IsObject()) {
+				if (const JsonValue* rect = rowFields->Find("rect"); rect != nullptr && rect->IsObject()) {
+					if (const JsonValue* h = rect->Find("height"); h != nullptr && h->IsNumber() && h->AsNumber() > 0) {
+						rowH = static_cast<int>(h->AsNumber());
+					}
+				}
+			}
+			const std::string& rowName = row.Find("name")->AsString();
+			if (rowName == "BkSnapMetaRow") {
+				CHECK_EQ(rowH, 60);
+			}
+			y += rowH;
+			if (rowName == "Row BkOpenFolderBtn" || rowName == "Row BkCreateBtn" || rowName == "Row BkDeleteBtn") {
+				CHECK(y <= 1284);
+				++actionRowsChecked;
+			}
+		}
+		CHECK_EQ(actionRowsChecked, 3);
+	}
+
+	for (const char* actionBtn : {"GenOpenModsBtn", "ExtOpenModPluginsBtn", "ExtOpenGlobalPluginsBtn",
+	                              "ExtOpenModPatchesBtn", "ExtOpenGlobalPatchesBtn", "BkOpenFolderBtn", "BkRefreshBtn",
+	                              "BkCreateBtn", "BkRestoreBtn", "BkDeleteBtn", "BkConfirmCancelBtn", "AbGitHubBtn",
+	                              "AbIssueBtn", "AbModWebsiteBtn", "AbLicenseBtn", "AbNoticesBtn"}) {
+		const auto it = widgetsByName.find(actionBtn);
+		CHECK(it != widgetsByName.end());
+		CHECK_EQ(it->second.type, std::string("ButtonWidget"));
+		const JsonValue* btnFields = it->second.node->Find("fields");
+		CHECK(btnFields != nullptr && btnFields->IsObject());
+		const JsonValue* filename = btnFields->Find("filename");
+		const JsonValue* focusImg = btnFields->Find("focusIndicatorFilename");
+		CHECK(filename != nullptr && filename->IsString());
+		CHECK_EQ(filename->AsString(), std::string("FrontEnd\\HD\\Final\\FrontEnd_ButtonSmall"));
+		CHECK(focusImg != nullptr && focusImg->IsString());
+		CHECK_EQ(focusImg->AsString(), std::string("Controller/HoverImages/FrontEndButtonSmall_Hover"));
+	}
+
+	for (const char* leftDualBtn : {"ExtOpenModPluginsBtn", "ExtOpenModPatchesBtn", "BkOpenFolderBtn", "BkCreateBtn",
+	                                "BkDeleteBtn", "AbGitHubBtn", "AbLicenseBtn"}) {
+		const JsonValue* cellFields = widgetsByName.at(std::string(leftDualBtn) + "Cell").node->Find("fields");
+		CHECK_EQ(static_cast<int>(cellFields->Find("rect")->Find("height")->AsNumber()), 100);
+		const JsonValue* btnRect = widgetsByName.at(leftDualBtn).node->Find("fields")->Find("rect");
+		CHECK(btnRect != nullptr && btnRect->IsObject());
+		CHECK_EQ(static_cast<int>(btnRect->Find("x")->AsNumber()), 0);
+		CHECK_EQ(static_cast<int>(btnRect->Find("y")->AsNumber()), 3);
+	}
+
+	for (const char* focusWidget : {"GenOpenModsBtn", "GenAllowGlobalExt", "GpGroundSockets", "ExtOpenModPluginsBtn",
+	                                "ExtOpenGlobalPluginsBtn", "BkAutoEnabled", "BkDeleteBtn", "AbGitHubBtn"}) {
+		const auto it = widgetsByName.find(focusWidget);
+		CHECK(it != widgetsByName.end());
+		CHECK_EQ(it->second.type, std::string("ButtonWidget"));
+	}
+
+	const char* checkboxBases[] = {
+		"GenAllowGlobalExt", "GenAllowModExt", "GenCrashDumps",  "GenNoDialogs",
+		"GenDiagProbes",     "GenShowMpBtn",   "GpGroundSockets", "GpItemLevels",
+		"GpStatRanges",      "GpMaxSockets",   "BkAutoEnabled",  "BkIncludeStash",
+	};
+	for (const char* base : checkboxBases) {
+		const auto btnIt = widgetsByName.find(base);
+		CHECK(btnIt != widgetsByName.end());
+		CHECK_EQ(btnIt->second.type, std::string("ButtonWidget"));
+
+		const std::string checkedName   = std::string(base) + "Checked";
+		const std::string uncheckedName = std::string(base) + "Unchecked";
+		const auto        checkedIt     = widgetsByName.find(checkedName);
+		CHECK(checkedIt != widgetsByName.end());
+		CHECK_EQ(checkedIt->second.type, std::string("ImageWidget"));
+
+		if (const auto uncheckedIt = widgetsByName.find(uncheckedName); uncheckedIt != widgetsByName.end()) {
+			CHECK_EQ(uncheckedIt->second.type, std::string("ImageWidget"));
+		}
+
+		const JsonValue* btnChildren = btnIt->second.node->Find("children");
+		CHECK(btnChildren != nullptr && btnChildren->IsArray());
+		bool foundCheckedOverlay = false;
+		for (const JsonValue& child : btnChildren->AsArray()) {
+			const JsonValue* cName = child.Find("name");
+			const JsonValue* cType = child.Find("type");
+			if (cName != nullptr && cName->IsString() && cName->AsString() == checkedName) {
+				CHECK(cType != nullptr && cType->IsString() && cType->AsString() == "ImageWidget");
+				foundCheckedOverlay = true;
+			}
+		}
+		CHECK(foundCheckedOverlay);
+	}
+
+	CHECK(!buttons.empty());
+	for (const LayoutWidgetInfo& btn : buttons) {
+		const std::string& btnName = btn.node->Find("name")->AsString();
+		CHECK(!btnName.ends_with("Checked"));
+		CHECK(!btnName.ends_with("Unchecked"));
+
+		const JsonValue* btnFields = btn.node->Find("fields");
+		CHECK(btnFields != nullptr && btnFields->IsObject());
+		const JsonValue* focusImg = btnFields->Find("focusIndicatorFilename");
+		CHECK(focusImg != nullptr && focusImg->IsString() && !focusImg->AsString().empty());
+
+		const JsonValue* nav = btnFields->Find("navigation");
+		CHECK(nav != nullptr && nav->IsObject() && !nav->AsObject().empty());
+		for (const char* dir : {"up", "down", "left", "right"}) {
+			if (const JsonValue* dirObj = nav->Find(dir); dirObj != nullptr) {
+				CHECK(dirObj->IsObject());
+				const JsonValue* targetName = dirObj->Find("name");
+				CHECK(targetName != nullptr && targetName->IsString() && !targetName->AsString().empty());
+				const auto targetIt = widgetsByName.find(targetName->AsString());
+				CHECK(targetIt != widgetsByName.end());
+				CHECK_EQ(targetIt->second.type, std::string("ButtonWidget"));
+			}
+		}
+	}
+
+	const auto bannerIt = widgetsByName.find("OlStatusBanner");
+	CHECK(bannerIt != widgetsByName.end());
+	const JsonValue* bannerRect = bannerIt->second.node->Find("fields")->Find("rect");
+	CHECK(bannerRect != nullptr && bannerRect->IsObject());
+	if (controllerMode) {
+		const double bannerBottom = bannerRect->Find("y")->AsNumber() + bannerRect->Find("height")->AsNumber();
+		CHECK(bannerBottom < 1788.0);
+		CHECK(widgetsByName.find("OlFooterBar") == widgetsByName.end());
+		CHECK(widgetsByName.find("OlAcceptButton") == widgetsByName.end());
+		CHECK(widgetsByName.find("OlDefaultButton") == widgetsByName.end());
+		CHECK(widgetsByName.find("OlCancelButton") == widgetsByName.end());
+	} else {
+		CHECK(widgetsByName.find("OlFooterBar") != widgetsByName.end());
+		for (const char* footerBtn : {"OlAcceptButton", "OlDefaultButton", "OlCancelButton"}) {
+			const auto it = widgetsByName.find(footerBtn);
+			CHECK(it != widgetsByName.end());
+			const JsonValue* btnFields = it->second.node->Find("fields");
+			CHECK(btnFields != nullptr && btnFields->IsObject());
+			const JsonValue* filename = btnFields->Find("filename");
+			const JsonValue* focusImg = btnFields->Find("focusIndicatorFilename");
+			CHECK(filename != nullptr && filename->IsString());
+			CHECK_EQ(filename->AsString(), std::string("FrontEnd\\HD\\Final\\FrontEnd_ButtonMed"));
+			CHECK(focusImg != nullptr && focusImg->IsString());
+			CHECK_EQ(focusImg->AsString(), std::string("Controller/HoverImages/FrontEndButtonMed"));
+		}
+	}
+}
+
+void TestSettingsOptionsPanelMessageRouting() {
+	using settings_ui::OptionsPanelAction;
+	using settings_ui::RouteOptionsPanelMessage;
+	using settings_ui::SettingsTab;
+
+	CHECK_EQ(std::string(kSettingsPanelControllerVirtualPath),
+	         std::string("data/global/ui/layouts/controller/openloadersettingspanelhd.json"));
+
+	const SettingsTab allTabs[] = {
+		SettingsTab::GameCreation, SettingsTab::General, SettingsTab::Gameplay,
+		SettingsTab::Extensions,   SettingsTab::Backup,  SettingsTab::About,
+	};
+	for (SettingsTab tab : allTabs) {
+		CHECK_EQ(static_cast<int>(RouteOptionsPanelMessage(false, tab, "OptionsPanelMessage", "AcceptChanges")),
+		         static_cast<int>(OptionsPanelAction::None));
+		CHECK_EQ(static_cast<int>(RouteOptionsPanelMessage(false, tab, "OptionsPanelMessage", "ResetToDefaults")),
+		         static_cast<int>(OptionsPanelAction::None));
+	}
+
+	CHECK_EQ(static_cast<int>(
+	             RouteOptionsPanelMessage(true, SettingsTab::GameCreation, "OptionsPanelMessage", "AcceptChanges")),
+	         static_cast<int>(OptionsPanelAction::None));
+	CHECK_EQ(static_cast<int>(
+	             RouteOptionsPanelMessage(true, SettingsTab::GameCreation, "OptionsPanelMessage", "ResetToDefaults")),
+	         static_cast<int>(OptionsPanelAction::None));
+
+	const SettingsTab openLoaderTabs[] = {
+		SettingsTab::General, SettingsTab::Gameplay, SettingsTab::Extensions, SettingsTab::Backup, SettingsTab::About,
+	};
+	for (SettingsTab tab : openLoaderTabs) {
+		CHECK_EQ(static_cast<int>(RouteOptionsPanelMessage(true, tab, "OptionsPanelMessage", "AcceptChanges")),
+		         static_cast<int>(OptionsPanelAction::ApplyChanges));
+		CHECK_EQ(static_cast<int>(RouteOptionsPanelMessage(true, tab, "OptionsPanelMessage", "ResetToDefaults")),
+		         static_cast<int>(OptionsPanelAction::ResetToDefaults));
+		CHECK_EQ(static_cast<int>(RouteOptionsPanelMessage(true, tab, "OptionsPanelMessage", "CancelChanges")),
+		         static_cast<int>(OptionsPanelAction::None));
+		CHECK_EQ(static_cast<int>(RouteOptionsPanelMessage(true, tab, "SettingsPanelMessage", "AcceptChanges")),
+		         static_cast<int>(OptionsPanelAction::None));
+	}
+}
+
+void TestNativeLayoutJson() {
+	CHECK(!IsValidJson(""));
+	CHECK(!IsValidJson("{"));
+	CHECK(!IsValidJson("{\"a\":1,}"));
+	CHECK(!IsValidJson("{\"a\":1} trailing"));
+
+	CHECK_EQ(BuildOpenLoaderSettingsPanelJson(), BuildOpenLoaderSettingsPanelJson(false));
+	ValidateSettingsPanelLayout(false);
+	ValidateSettingsPanelLayout(true);
+
+	const std::string multiplayerJson = BuildOpenLoaderMultiplayerPanelJson();
+	CHECK(!multiplayerJson.empty());
+	CHECK(IsValidJson(multiplayerJson));
+	CHECK(multiplayerJson.find("\"OpenLoaderMultiplayerPanel\"") != std::string::npos);
+	CHECK(multiplayerJson.find("FrontEndOptionsBG") != std::string::npos);
+	CHECK(multiplayerJson.find("TCP_IP_PanelBG") == std::string::npos);
+	CHECK(multiplayerJson.find("MpModeTabs") != std::string::npos);
+	CHECK(multiplayerJson.find("PanelManager:OpenPanel:OLMultiplayer:TabHost") != std::string::npos);
+	CHECK(multiplayerJson.find("PanelManager:OpenPanel:OLMultiplayer:TabJoin") != std::string::npos);
+	CHECK(multiplayerJson.find("MpHostActionBtn") != std::string::npos);
+	CHECK(multiplayerJson.find("MpJoinActionBtn") != std::string::npos);
+}
+
+void TestHostVirtualResources() {
+	const char*       path    = "data/global/ui/layouts/unit_test_virtual_panelhd.json";
+	const std::string payload = "{\"type\":\"Panel\",\"name\":\"UnitTestVirtualPanel\"}";
+	UnregisterHostVirtualResource(path);
+
+	size_t bytesRead = 123;
+	CHECK_EQ(TryReadHostVirtualResource(path, nullptr, 0, &bytesRead), static_cast<int32_t>(OL_ERR_NOT_FOUND));
+	CHECK_EQ(bytesRead, size_t {0});
+
+	RegisterHostVirtualResource(path, payload);
+
+	bytesRead = 0;
+	CHECK_EQ(TryReadHostVirtualResource(path, nullptr, 0, &bytesRead), static_cast<int32_t>(-8));
+	CHECK_EQ(bytesRead, payload.size());
+
+	std::string smallBuf(payload.size() - 1, '\0');
+	bytesRead = 0;
+	CHECK_EQ(TryReadHostVirtualResource(path, smallBuf.data(), smallBuf.size(), &bytesRead), static_cast<int32_t>(-8));
+	CHECK_EQ(bytesRead, payload.size());
+
+	std::string fullBuf(payload.size(), '\0');
+	bytesRead = 0;
+	CHECK_EQ(TryReadHostVirtualResource("DATA\\Global\\UI\\Layouts\\Unit_Test_Virtual_PanelHD.JSON", fullBuf.data(),
+	                                    fullBuf.size(), &bytesRead),
+	         static_cast<int32_t>(OL_OK));
+	CHECK_EQ(bytesRead, payload.size());
+	CHECK_EQ(fullBuf, payload);
+
+	UnregisterHostVirtualResource(path);
+	bytesRead = 99;
+	CHECK_EQ(TryReadHostVirtualResource(path, fullBuf.data(), fullBuf.size(), &bytesRead),
+	         static_cast<int32_t>(OL_ERR_NOT_FOUND));
+	CHECK_EQ(bytesRead, size_t {0});
+}
+
+void TestWorkerStructuredException() {
+	WorkerRegistry    workers;
+	std::atomic<int>  reports {0};
+	std::atomic<bool> stopOwnerReturned {false};
+	std::atomic<bool> reportFinished {false};
+	uint64_t          owner = 0;
+	std::string       name;
+	unsigned long     code  = 0;
+	bool              valid = false;
+	size_t            stuck = 99;
+	workers.onFault = [&](uint64_t faultOwner, const std::string& faultName, const openloader::api::FaultCapture& fault) {
+		owner = faultOwner;
+		name  = faultName;
+		code  = fault.code;
+		valid = fault.valid;
+		// The host's fault handling stops the owner's workers from this very thread, then keeps running.
+		stuck = workers.StopOwner(faultOwner);
+		stopOwnerReturned.store(true, std::memory_order_release);
+		std::this_thread::sleep_for(std::chrono::milliseconds(30));
+		reportFinished.store(true, std::memory_order_release);
+		++reports;
+	};
+	CHECK(workers.Start(7, "raises", [](const StopToken&) { RaiseException(0xE000123A, 0, 0, nullptr); }));
+	for (int i = 0; i < 500 && !stopOwnerReturned.load(std::memory_order_acquire); ++i) {
+		std::this_thread::sleep_for(std::chrono::milliseconds(10));
+	}
+	CHECK(stopOwnerReturned.load(std::memory_order_acquire));
+	// StopAll must join the retiring faulting worker so report() finishes before session teardown.
+	CHECK_EQ(workers.StopAll(), size_t {0});
+	CHECK(reportFinished.load(std::memory_order_acquire));
+	CHECK_EQ(reports.load(), 1);
+	CHECK_EQ(owner, uint64_t {7});
+	CHECK_EQ(name, std::string("raises"));
+	CHECK_EQ(code, 0xE000123Aul);
+	CHECK(valid);
+	CHECK_EQ(stuck, size_t {0});
+	CHECK_EQ(workers.Count(), size_t {0});
+
+	// A C++ exception is not a fault.
+	WorkerRegistry   cppWorkers;
+	std::atomic<int> cppReports {0};
+	cppWorkers.onFault = [&](uint64_t, const std::string&, const openloader::api::FaultCapture&) { ++cppReports; };
+	CHECK(cppWorkers.Start(8, "throws", [](const StopToken&) { throw std::runtime_error("boom"); }));
+	CHECK_EQ(cppWorkers.StopAll(), size_t {0});
+	CHECK_EQ(cppReports.load(), 0);
+}
+
 }
 
 int main() {
@@ -1266,6 +2433,7 @@ int main() {
 	TestModInfoJson();
 	TestCrashDumpGate();
 	TestSelection();
+	TestScopedOrderPlugins();
 	TestValidatePluginInfo();
 	TestOwnerRegistry();
 	TestServiceRegistry();
@@ -1275,6 +2443,10 @@ int main() {
 	TestScopes();
 	TestEnumerationJoinAndOrder();
 	TestApiTable();
+	TestNativeLayoutJson();
+	TestSettingsOptionsPanelMessageRouting();
+	TestHostVirtualResources();
+	TestWorkerStructuredException();
 	std::puts("ol_core unit tests passed");
 	return 0;
 }

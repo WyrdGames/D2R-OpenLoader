@@ -61,7 +61,18 @@ extern "C" const ol_cr_required_binding_t ol_cr_network_required[] = {
 static bool s_connecting      = false;
 static bool s_active          = false;
 static bool s_leave_requested = false;
+static void *s_leave_connection = nullptr;
 static bool s_server_ending   = false;
+
+enum ListenerState : int32_t { ListenerIdle = 0, ListenerReady = 1, ListenerFailed = 2 };
+struct ListenerRecord {
+    int32_t  state = ListenerIdle;
+    uint16_t port = 0;
+    int32_t  error = 0;
+    uint32_t generation = 0;
+};
+static std::mutex s_listener_mutex;
+static ListenerRecord s_listener;
 
 static thread_local int t_current_client = 0;
 static thread_local int t_shutdown_depth = 0;
@@ -83,6 +94,7 @@ namespace ol::cr::network {
 bool &connecting()         { return s_connecting; }
 bool &active()             { return s_active; }
 bool &leave_requested()    { return s_leave_requested; }
+void *&leave_connection()  { return s_leave_connection; }
 bool &server_ending()      { return s_server_ending; }
 int  &chat_keep_visible()  { return s_chat_keep_visible; }
 int  &current_client_ref() { return t_current_client; }
@@ -151,8 +163,9 @@ struct GameSpan {
 
 static void ServerSendRaw(int32_t clientId, const uint8_t *packet, size_t len) {
     auto si = reinterpret_cast<void *(*)()>(g_fn("game.fn.server_instance"));
-    auto sr = reinterpret_cast<void (*)(void *, int32_t, const GameSpan *)>(
-        g_fn("game.fn.server_send_raw"));
+    void *sr_raw = g_fn("game.fn.server_send_raw");
+    if (!sr_raw) sr_raw = g_fn("game.fn.server_send_packet_span");
+    auto sr = reinterpret_cast<void (*)(void *, int32_t, const GameSpan *)>(sr_raw);
     if (!si || !sr) return;
     const GameSpan span{packet, packet + len};
     sr(si(), clientId, &span);
@@ -166,7 +179,8 @@ static std::string PlayerUnitName(const void *unit) {
     const void *data = rd<const void *>(unit, g_field("game.field.unit.data"));
     if (!data) return {};
     const char *name = rd_str(data, g_field("game.field.player_data.name"));
-    const intptr_t max = g_const("game.const.unit_name_max");
+    intptr_t max = g_const("game.const.unit_name_max");
+    if (max <= 0) max = 16;
     size_t n = 0;
     while (static_cast<intptr_t>(n) < max && name[n]) ++n;
     return std::string(name, n);
@@ -201,6 +215,7 @@ static void ClearTracker() {
     s_connecting      = false;
     s_active          = false;
     s_leave_requested = false;
+    s_leave_connection = nullptr;
     s_server_ending   = false;
 }
 
@@ -232,14 +247,37 @@ static auto RunShutdown(F &&f) -> decltype(f()) {
     return r;
 }
 
-/* §1.3 TcpSessionLive */
+/* §1.3 TcpSessionLive / LeavePending */
+static void *SessionConnection() {
+    void *ses = g_var("game.var.active_session");
+    return ses ? rd<void *>(ses, g_field("game.field.session.connection")) : nullptr;
+}
+
 static bool TcpSessionLive() {
     void *ses = g_var("game.var.active_session");
     if (!ses) return false;
-    auto kind = rd<int64_t>(ses, g_field("game.field.session.kind"));
+    auto kind = rd<int32_t>(ses, g_field("game.field.session.kind"));
     if (kind != g_const("game.const.session_kind_tcpip")) return false;
-    auto conn = rd<void *>(ses, g_field("game.field.session.connection"));
-    return conn != nullptr;
+    if (!SessionConnection()) return false;
+    // The connection pointer outlives a dead transport; only status 2 (connected) can still answer a leave.
+    auto status = reinterpret_cast<int32_t (*)()>(g_fn("game.fn.net_client_session_status"));
+    return !status || status() == 2;
+}
+
+static bool LeavePending() {
+    if (!s_leave_requested) return false;
+    if (s_leave_connection == SessionConnection()) return true;
+    s_leave_requested  = false;
+    s_leave_connection = nullptr;
+    return false;
+}
+
+static void RequestLeave() {
+    auto lr = reinterpret_cast<void (*)(void *)>(g_fn("game.fn.client_request_leave"));
+    void *ses = g_var("game.var.active_session");
+    if (lr && ses) lr(ses);
+    s_leave_requested  = true;
+    s_leave_connection = SessionConnection();
 }
 
 /* §1.4 EndScreenFor */
@@ -271,8 +309,8 @@ static void SendServerError(int32_t clientId, int64_t error) {
     intptr_t pkt_size = g_const("game.const.server_error_packet_size");
     std::vector<uint8_t> buf(static_cast<size_t>(pkt_size), 0);
     buf[0] = static_cast<uint8_t>(g_const("game.const.packet_server_error"));
-    wr<int64_t>(buf.data(), g_field("game.field.server_error_packet.error"),
-                error);
+    wr<int32_t>(buf.data(), g_field("game.field.server_error_packet.error"),
+                static_cast<int32_t>(error));
 
     ServerSendRaw(clientId, buf.data(), buf.size());
 }
@@ -282,6 +320,11 @@ static int64_t RejectAdmission(void *client, int64_t error) {
         g_fn("game.fn.client_id"));
     int32_t id = cid_fn ? cid_fn(client) : 0;
     SendServerError(id, error);
+    if (cid_fn) {
+        auto tef = reinterpret_cast<void (*)(int32_t)>(
+            g_fn("core.tcpenv.forget_client"));
+        if (tef) tef(id);
+    }
     return error;
 }
 
@@ -316,6 +359,20 @@ static void RegistryErase(uintptr_t cb) {
     }
 }
 
+static bool TcpReadRetentionBound() {
+    return ol_cr_bindings_is_bound(g_bindings, "game.fn.socket_from_callback_target", OL_CR_BIND_FN) &&
+           ol_cr_bindings_is_bound(g_bindings, "game.fn.weak_clone", OL_CR_BIND_FN) &&
+           ol_cr_bindings_is_bound(g_bindings, "game.fn.weak_lock", OL_CR_BIND_FN) &&
+           ol_cr_bindings_is_bound(g_bindings, "game.fn.weak_release", OL_CR_BIND_FN) &&
+           ol_cr_bindings_is_bound(g_bindings, "game.fn.strong_release", OL_CR_BIND_FN) &&
+           ol_cr_bindings_is_bound(g_bindings, "game.fn.lock_enter", OL_CR_BIND_FN) &&
+           ol_cr_bindings_is_bound(g_bindings, "game.fn.lock_leave", OL_CR_BIND_FN) &&
+           ol_cr_bindings_is_bound(g_bindings, "game.field.socket_callback.target", OL_CR_BIND_FIELD) &&
+           ol_cr_bindings_is_bound(g_bindings, "game.field.tcp_socket.read_anchor", OL_CR_BIND_FIELD) &&
+           ol_cr_bindings_is_bound(g_bindings, "game.field.tcp_socket.self_weak", OL_CR_BIND_FIELD) &&
+           ol_cr_bindings_is_bound(g_bindings, "game.field.tcp_socket.lock", OL_CR_BIND_FIELD);
+}
+
 static void *ResolveFromCallback(void *cb_obj) {
     uintptr_t key = reinterpret_cast<uintptr_t>(cb_obj);
     {
@@ -335,7 +392,7 @@ static void *ResolveFromCallback(void *cb_obj) {
     if (!socket) return nullptr;
 
     intptr_t f_anchor = g_field("game.field.tcp_socket.read_anchor");
-    void *anchor = rd<void *>(socket, f_anchor);
+    void *anchor = static_cast<uint8_t *>(socket) + f_anchor;
     if (anchor != t) return nullptr;
 
     intptr_t f_weak = g_field("game.field.tcp_socket.self_weak");
@@ -584,8 +641,8 @@ static int64_t EXPORT_HandleClientChatMessage(
         const uint8_t *tail = tgt_end + 1 + pfx_bytes;
         intptr_t f_first_tail  = g_field("game.field.client_chat_tail.first");
         intptr_t f_second_tail = g_field("game.field.client_chat_tail.second");
-        auto val_a = rd<int64_t>(tail, f_first_tail);
-        auto val_b = rd<int64_t>(tail, f_second_tail);
+        auto val_a = rd<uint32_t>(tail, f_first_tail);
+        auto val_b = rd<uint32_t>(tail, f_second_tail);
         auto *pa = static_cast<int64_t *>(g_var("game.var.debug_command_point_a"));
         auto *pb = static_cast<int64_t *>(g_var("game.var.debug_command_point_b"));
         if (pa) *pa = val_a;
@@ -912,7 +969,7 @@ static bool JoinLeave(const uint8_t *p, int64_t &result) {
     intptr_t f_uid    = g_field("game.field.system_packet.unit_id");
     intptr_t f_first  = g_field("game.field.system_packet.first");
 
-    auto pk = rd<int64_t>(p, f_kind);
+    auto pk = rd<uint8_t>(p, f_kind);
     intptr_t join_k  = g_const("game.const.system_kind_join");
     intptr_t leave_k = g_const("game.const.system_kind_leave");
     if (pk != join_k && pk != leave_k) return false;
@@ -987,7 +1044,7 @@ static bool JoinLeave(const uint8_t *p, int64_t &result) {
         std::snprintf(buf.data(), buf.size(), fmt, dname);
         buf[static_cast<size_t>(text_max)] = '\0';
         if (buf[0]) {
-            auto clr = rd<int64_t>(p, f_color);
+            auto clr = rd<uint8_t>(p, f_color);
             result = PushChatText(pk, clr, uid, buf.data());
             return true;
         }
@@ -1003,7 +1060,7 @@ static bool SocialFormat(const uint8_t *p, int64_t &result) {
     intptr_t f_uid   = g_field("game.field.system_packet.unit_id");
     intptr_t social_k= g_const("game.const.system_kind_social");
 
-    auto pk = rd<int64_t>(p, f_kind);
+    auto pk = rd<uint8_t>(p, f_kind);
     if (pk != social_k) return false;
 
     auto smf = reinterpret_cast<
@@ -1079,7 +1136,7 @@ static bool SocialFormat(const uint8_t *p, int64_t &result) {
     }
 
     if (have_text) {
-        auto clr = rd<int64_t>(p, f_color);
+        auto clr = rd<uint8_t>(p, f_color);
         result = PushChatText(pk, clr, uid, text_buf.data());
         return true;
     }
@@ -1093,7 +1150,7 @@ static const uint8_t *Normalize(const uint8_t *p) {
     intptr_t f_first = g_field("game.field.system_packet.first");
     intptr_t f_uid   = g_field("game.field.system_packet.unit_id");
 
-    auto pk = rd<int64_t>(p, f_kind);
+    auto pk = rd<uint8_t>(p, f_kind);
     intptr_t join_k  = g_const("game.const.system_kind_join");
     intptr_t leave_k = g_const("game.const.system_kind_leave");
     if (pk != join_k && pk != leave_k) return p;
@@ -1141,7 +1198,7 @@ static int64_t EXPORT_DisplayServerSystemMessage(
     const uint8_t *packet) noexcept
 {
     if (packet) {
-        auto pk = rd<int64_t>(packet,
+        auto pk = rd<uint8_t>(packet,
             g_field("game.field.system_packet.kind"));
         intptr_t ra = g_const("game.const.system_kind_reload_a");
         intptr_t rb = g_const("game.const.system_kind_reload_b");
@@ -1315,12 +1372,7 @@ static int64_t EXPORT_SendServerDisconnectCommandByClientId(
 /* §3.11 1022 BeginActiveGameShutdown */
 static int64_t EXPORT_BeginActiveGameShutdown() noexcept {
     if (!s_server_ending && TcpSessionLive()) {
-        if (!s_leave_requested) {
-            auto lr = reinterpret_cast<void (*)()>(
-                g_fn("game.fn.client_request_leave"));
-            if (lr) lr();
-            s_leave_requested = true;
-        }
+        if (!LeavePending()) RequestLeave();
         return 0;
     }
     EndRecord("game shutdown started");
@@ -1333,7 +1385,7 @@ static int64_t EXPORT_BeginActiveGameShutdown() noexcept {
 
 /* §3.12 1023 ReceiveServerEndGame */
 static int64_t EXPORT_ReceiveServerEndGame(void *packet) noexcept {
-    EndRecord(s_leave_requested
+    EndRecord(LeavePending()
         ? "leave request completed"
         : "server ended the game");
 
@@ -1346,12 +1398,17 @@ static int64_t EXPORT_ReceiveServerEndGame(void *packet) noexcept {
         auto orig = reinterpret_cast<int64_t (*)(void *)>(
             g_fn("game.fn.orig_ReceiveServerEndGame"));
         int64_t r = orig ? orig(packet) : 0;
-        ClearTracker();
+        // server_ending stays set: the original only picks the end screen, and the deferred 1022/1024 shutdown clears it.
+        s_connecting       = false;
+        s_active           = false;
+        s_leave_requested  = false;
+        s_leave_connection = nullptr;
         return r;
     }
 
-    s_leave_requested = false;
-    s_server_ending = true;
+    s_leave_requested  = false;
+    s_leave_connection = nullptr;
+    s_server_ending    = true;
 
     auto orig_bgas = reinterpret_cast<int64_t (*)()>(
         g_fn("game.fn.orig_BeginActiveGameShutdown"));
@@ -1363,12 +1420,7 @@ static int64_t EXPORT_ReceiveServerEndGame(void *packet) noexcept {
 /* §3.13 1024 RequestActiveGameShutdown */
 static uint32_t EXPORT_RequestActiveGameShutdown() noexcept {
     if (!s_server_ending && TcpSessionLive()) {
-        if (!s_leave_requested) {
-            auto lr = reinterpret_cast<void (*)()>(
-                g_fn("game.fn.client_request_leave"));
-            if (lr) lr();
-            s_leave_requested = true;
-        }
+        if (!LeavePending()) RequestLeave();
         return 1;
     }
     EndRecord("game shutdown requested");
@@ -1416,38 +1468,41 @@ static uint32_t EXPORT_AddPlayerToGame(
         }
         if (own_name.empty()) own_name = rd_str(client, f_cid_name);
 
-        for (void *c = rd<void *>(game, f_first); c;
-             c = rd<void *>(c, f_next)) {
-            if (c == client) continue;
-            std::string other_name = PlayerUnitName(ClientPlayerUnit(c));
-            if (other_name.empty()) other_name = rd_str(c, f_cid_name);
+        if (!own_name.empty()) {
+            for (void *c = rd<void *>(game, f_first); c;
+                 c = rd<void *>(c, f_next)) {
+                if (c == client) continue;
+                std::string other_name = PlayerUnitName(ClientPlayerUnit(c));
+                if (other_name.empty()) other_name = rd_str(c, f_cid_name);
+                if (other_name.empty()) continue;
 
-            auto ci = [](unsigned char a, unsigned char b) {
-                if (a >= 'A' && a <= 'Z') a += 32;
-                if (b >= 'A' && b <= 'Z') b += 32;
-                return a == b;
-            };
-            const char *a = own_name.c_str();
-            const char *b = other_name.c_str();
-            bool match = true;
-            while (*a && *b) {
-                if (!ci(static_cast<unsigned char>(*a),
-                        static_cast<unsigned char>(*b))) {
-                    match = false;
-                    break;
+                auto ci = [](unsigned char a, unsigned char b) {
+                    if (a >= 'A' && a <= 'Z') a += 32;
+                    if (b >= 'A' && b <= 'Z') b += 32;
+                    return a == b;
+                };
+                const char *a = own_name.c_str();
+                const char *b = other_name.c_str();
+                bool match = true;
+                while (*a && *b) {
+                    if (!ci(static_cast<unsigned char>(*a),
+                            static_cast<unsigned char>(*b))) {
+                        match = false;
+                        break;
+                    }
+                    ++a; ++b;
                 }
-                ++a; ++b;
-            }
-            if (match && *a == *b) {
-                return static_cast<uint32_t>(
-                    RejectAdmission(client, ErrDuplicateName));
+                if (match && *a == *b) {
+                    return static_cast<uint32_t>(
+                        RejectAdmission(client, ErrDuplicateName));
+                }
             }
         }
 
         /* Content tier and level */
         if (sum.valid) {
             intptr_t f_ct  = g_field("game.field.game.content_tier");
-            int64_t game_ct = rd<int64_t>(game, f_ct);
+            int64_t game_ct = rd<uint8_t>(game, f_ct);
 
             if (sum.content_tier >= 0 && sum.content_tier != game_ct) {
                 intptr_t ct_third = g_const("game.const.content_tier_third");
@@ -1470,8 +1525,8 @@ static uint32_t EXPORT_AddPlayerToGame(
 
             intptr_t f_lb = g_field("game.field.game.level_base");
             intptr_t f_ls = g_field("game.field.game.level_spread");
-            int32_t base   = rd<int32_t>(game, f_lb);
-            int32_t spread = rd<int32_t>(game, f_ls);
+            int32_t base   = rd<int8_t>(game, f_lb);
+            int32_t spread = rd<uint8_t>(game, f_ls);
             intptr_t spread_none = g_const("game.const.level_spread_none");
 
             if (base >= 0 && spread != static_cast<int32_t>(spread_none) &&
@@ -1491,8 +1546,9 @@ env_check:
         auto admit = reinterpret_cast<bool (*)(void *, void *)>(
             g_fn("core.tcpenv.admit"));
         if (admit && !admit(client, game)) {
-            if (client)
+            if (client) {
                 RejectAdmission(client, ErrEnvironment);
+            }
             return static_cast<uint32_t>(ErrEnvironment);
         }
     }
@@ -1546,7 +1602,7 @@ static int64_t EXPORT_HandleServerControlPacket(void *packet) noexcept {
     intptr_t err_pkt_sz = g_const("game.const.server_error_packet_size");
     int64_t error = 0;
     if (end - begin >= err_pkt_sz)
-        error = rd<int64_t>(begin,
+        error = rd<int32_t>(begin,
                             g_field("game.field.server_error_packet.error"));
 
     EndRecord("server error received");
@@ -1557,6 +1613,8 @@ static int64_t EXPORT_HandleServerControlPacket(void *packet) noexcept {
     auto pub = reinterpret_cast<void (*)()>(
         g_fn("core.plugins.publish_network_state"));
     if (pub) pub();
+    auto ter = reinterpret_cast<void (*)()>(g_fn("core.tcpenv.reset"));
+    if (ter) ter();
 
     int64_t screen = EndScreenFor(error);
     auto ces = reinterpret_cast<void (*)(int64_t)>(
@@ -1834,7 +1892,7 @@ static int64_t EXPORT_SendActiveGameSessionPacket(
         g_fn("game.fn.orig_SendActiveGameSessionPacket"));
 
     if (!session ||
-        rd<int64_t>(session, g_field("game.field.session.kind")) !=
+        rd<int32_t>(session, g_field("game.field.session.kind")) !=
             g_const("game.const.session_kind_tcpip"))
         return orig ? orig(session, packet) : 0;
 
@@ -1893,6 +1951,26 @@ static void EXPORT_UpdateClientsAndAutosave(void *game) noexcept {
     if (sync) sync(game);
 }
 
+/* §3.19 Listener record, published whole under one lock */
+static void StoreListener(int32_t state, uint16_t port, int32_t error) {
+    std::lock_guard<std::mutex> lk(s_listener_mutex);
+    s_listener = {state, port, error, s_listener.generation + 1};
+}
+
+extern "C" int32_t ol_compat_tcpip_listener_state(
+    uint16_t *port, int32_t *error, uint32_t *generation) noexcept
+{
+    ListenerRecord rec;
+    {
+        std::lock_guard<std::mutex> lk(s_listener_mutex);
+        rec = s_listener;
+    }
+    if (port) *port = rec.port;
+    if (error) *error = rec.error;
+    if (generation) *generation = rec.generation;
+    return rec.state;
+}
+
 /* §3.19 1112 NotifyServerListenerReady */
 static int64_t EXPORT_NotifyServerListenerReady(
     void *server, uint16_t boundPort) noexcept
@@ -1906,6 +1984,7 @@ static int64_t EXPORT_NotifyServerListenerReady(
     auto hlr = reinterpret_cast<void (*)(uint16_t)>(
         g_fn("core.hosting.listener_ready"));
     if (hlr) hlr(boundPort);
+    StoreListener(ListenerReady, boundPort, 0);
     return r;
 }
 
@@ -1926,6 +2005,10 @@ static int64_t EXPORT_NotifyServerListenerFailed(
     if (ter) ter();
     auto pi = reinterpret_cast<void (*)()>(g_fn("core.portmap.invalidate"));
     if (pi) pi();
+    int32_t code = 0;
+    if (error && ol_cr_bindings_is_bound(g_bindings, "game.field.listener_error.code", OL_CR_BIND_FIELD))
+        code = rd<int32_t>(error, g_field("game.field.listener_error.code"));
+    StoreListener(ListenerFailed, 0, code);
     return r;
 }
 
@@ -2057,6 +2140,9 @@ static void EXPORT_SendClientGameplayPacket(
 static int64_t EXPORT_ProcessTcpSocketPendingReadsSynchronized(
     void *cb) noexcept
 {
+    auto orig = reinterpret_cast<int64_t (*)(void *)>(
+        g_fn("game.fn.orig_ProcessTcpSocketPendingReadsSynchronized"));
+    if (!TcpReadRetentionBound()) return orig ? orig(cb) : 0;
     if (!cb) return 0;
     uintptr_t key = reinterpret_cast<uintptr_t>(cb);
     void *w = nullptr;
@@ -2076,7 +2162,7 @@ static int64_t EXPORT_ProcessTcpSocketPendingReadsSynchronized(
     intptr_t f_lock   = g_field("game.field.tcp_socket.lock");
 
     void *t = rd<void *>(cb, f_target);
-    void *anchor = rd<void *>(owner, f_anchor);
+    void *anchor = static_cast<uint8_t *>(owner) + f_anchor;
     if (!owner || anchor != t) {
         auto sr = reinterpret_cast<void (*)(void *)>(
             g_fn("game.fn.strong_release"));
@@ -2089,8 +2175,6 @@ static int64_t EXPORT_ProcessTcpSocketPendingReadsSynchronized(
     auto ll = reinterpret_cast<void (*)(void *)>(g_fn("game.fn.lock_leave"));
     if (le) le(lock_ptr);
 
-    auto orig = reinterpret_cast<int64_t (*)(void *)>(
-        g_fn("game.fn.orig_ProcessTcpSocketPendingReadsSynchronized"));
     int64_t r = orig ? orig(cb) : 0;
 
     if (ll) ll(lock_ptr);
@@ -2104,9 +2188,13 @@ static int64_t EXPORT_ProcessTcpSocketPendingReadsSynchronized(
 static void EXPORT_DestroyTcpSocketPendingReadCallbackRetained(
     void *cb, uint8_t flag) noexcept
 {
-    if (cb) RegistryErase(reinterpret_cast<uintptr_t>(cb));
     auto orig = reinterpret_cast<void (*)(void *, uint8_t)>(
         g_fn("game.fn.orig_DestroyTcpSocketPendingReadCallbackRetained"));
+    if (!TcpReadRetentionBound()) {
+        if (orig) orig(cb, flag);
+        return;
+    }
+    if (cb) RegistryErase(reinterpret_cast<uintptr_t>(cb));
     if (orig) orig(cb, flag);
 }
 
@@ -2117,6 +2205,7 @@ static int64_t EXPORT_MoveTcpSocketPendingReadCallbackRetained(
     auto orig = reinterpret_cast<int64_t (*)(void *, void *)>(
         g_fn("game.fn.orig_MoveTcpSocketPendingReadCallbackRetained"));
     int64_t r = orig ? orig(src, dst) : 0;
+    if (!TcpReadRetentionBound()) return r;
 
     if (!dst) return r;
     if (r == 0) return 0;
@@ -2170,6 +2259,7 @@ static int64_t EXPORT_CopyTcpSocketPendingReadCallbackRetained(
     auto orig = reinterpret_cast<int64_t (*)(void *, void *)>(
         g_fn("game.fn.orig_CopyTcpSocketPendingReadCallbackRetained"));
     int64_t r = orig ? orig(src, dst) : 0;
+    if (!TcpReadRetentionBound()) return r;
 
     if (!dst) return r;
     if (r == 0) return 0;
@@ -2219,8 +2309,8 @@ static bool EXPORT_ResetPacketStreamParser(void *reader) noexcept {
         intptr_t f_pending = g_field("game.field.packet_reader.pending");
         intptr_t stopping  = g_const("game.const.reader_state_stopping");
 
-        auto st  = rd<int64_t>(reader, f_state);
-        auto pen = rd<int64_t>(reader, f_pending);
+        auto st  = rd<int32_t>(reader, f_state);
+        auto pen = rd<int32_t>(reader, f_pending);
 
         if (st == stopping && pen == 0) {
             auto tr = reinterpret_cast<void *(*)(void *)>(
@@ -2248,7 +2338,12 @@ static void reset_state() {
     s_connecting      = false;
     s_active          = false;
     s_leave_requested = false;
+    s_leave_connection = nullptr;
     s_server_ending   = false;
+    {
+        std::lock_guard<std::mutex> lk(s_listener_mutex);
+        s_listener = {};
+    }
     t_current_client  = 0;
     t_shutdown_depth  = 0;
     s_last_sent       = {};
@@ -2267,8 +2362,9 @@ static void reset_state() {
 void ol_cr_network_reset() { reset_state(); }
 
 void ol_cr_network_clear_end_game() {
-    s_leave_requested = false;
-    s_server_ending   = false;
+    s_leave_requested  = false;
+    s_leave_connection = nullptr;
+    s_server_ending    = false;
 }
 
 bool ol_cr_register_network(ol_cr_export_table_t *exports,

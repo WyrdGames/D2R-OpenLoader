@@ -9,8 +9,11 @@
 #include "cr_harness.hpp"
 #include "noname_types.h"
 #include "openloader/compat/d2rcore_bindings.hpp"
+#include "openloader/compat/d2rcore_compose.h"
 #include "openloader/compat/d2rcore_seam.h"
 #include "stash_state.hpp"
+#include "../../src/tables/tables_internal.h"
+#include "../../../../core/include/openloader_internal/plugin_strings.h"
 
 #include <array>
 #include <atomic>
@@ -36,6 +39,7 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
                                       const ol_cr_bindings_t* bindings);
 extern "C" void ol_cr_register_stash(ol_cr_export_table_t* exports,
                                      const ol_cr_bindings_t* bindings);
+extern "C" void ol_cr_noname_reset_for_tests(void);
 
 namespace {
 
@@ -154,15 +158,32 @@ static void* fake_host_param_original(void* /*ctx*/, const char* param,
     return nullptr;
 }
 
-/* Ordinals 1047, 1051 and 1052: the helper is asked about the caller's owner object, and the original takes (rcx, edx, r8 byte). */
-static int g_stash_owner = 0;
-static intptr_t g_checked_owner = 0;
+// Ordinals 1047, 1051 and 1052: widget comes in r9 (from rsi/rbp/rdi), Unit* in p1 (rcx).
+static int g_local_player = 0;
+static intptr_t g_checked_unit = 0;
 static int g_check_calls = 0;
 
-static bool fake_owner_is_stash(intptr_t owner) {
+static bool fake_check_inventory_page(intptr_t unit) {
     ++g_check_calls;
-    g_checked_owner = owner;
-    return owner == reinterpret_cast<intptr_t>(&g_stash_owner);
+    g_checked_unit = unit;
+    return unit == reinterpret_cast<intptr_t>(&g_local_player);
+}
+
+static int g_bound_widget = 0;
+static int g_native_while_bound_widget = 0;
+static int g_orphan_widget = 0;
+static void* g_classified_widget = nullptr;
+static void* g_classified_out = nullptr;
+static int g_classify_calls = 0;
+
+static uint32_t fake_classify_grid_widget(void* widget, void* out) {
+    ++g_classify_calls;
+    g_classified_widget = widget;
+    g_classified_out = out;
+    if (widget == &g_bound_widget) return 1u;
+    if (widget == &g_native_while_bound_widget) return 2u;
+    if (widget == &g_orphan_widget) return 3u;
+    return 0u;
 }
 
 struct InventoryGridCall {
@@ -298,7 +319,9 @@ static ol::cr::Bindings make_bindings() {
     b.set_fn("core.fn.parse_cheatsettings",
              reinterpret_cast<void(*)(void)>(&fake_parse_cheatsettings));
     b.set_fn("core.fn.check_inventory_page",
-             reinterpret_cast<void(*)(void)>(&fake_owner_is_stash));
+             reinterpret_cast<void(*)(void)>(&fake_check_inventory_page));
+    b.set_fn("svc.panel.classify_grid_widget",
+             reinterpret_cast<void(*)(void)>(&fake_classify_grid_widget));
     b.set_fn("core.fn.dbg_queue_take_dropped",
              reinterpret_cast<void(*)(void)>(&fake_dbg_take_dropped));
     b.set_fn("core.fn.dbg_queue_pop_oldest",
@@ -637,66 +660,82 @@ static void test_V15_07() {
 /* ── V15-08: Inventory-grid stubs (ordinals 1047, 1051, 1052) ────────── */
 
 #if defined(_MSC_VER)
-extern "C" uint32_t ol_cr_noname_1047_call_with_rsi(void* entry, intptr_t p1, uint32_t page, uint64_t flag, void* owner);
-extern "C" uint32_t ol_cr_noname_1051_call_with_rbp(void* entry, intptr_t p1, uint32_t page, uint64_t flag, void* owner);
-extern "C" uint32_t ol_cr_noname_1052_call_with_rdi(void* entry, intptr_t p1, uint32_t page, uint64_t flag, void* owner);
+extern "C" uint32_t ol_cr_noname_1047_call_with_rsi(void* entry, intptr_t p1, uint32_t page, uint64_t flag, void* widget);
+extern "C" uint32_t ol_cr_noname_1051_call_with_rbp(void* entry, intptr_t p1, uint32_t page, uint64_t flag, void* widget);
+extern "C" uint32_t ol_cr_noname_1052_call_with_rdi(void* entry, intptr_t p1, uint32_t page, uint64_t flag, void* widget);
 #endif
 
-/* The game passes rcx, edx and r8 and never writes r9; it keeps the inventory owner in rsi (1047), rbp (1051) or rdi (1052). */
+// Game passes Unit* in rcx, page in edx, flag in r8 and InventoryGridWidget* in rsi (1047), rbp (1051) or rdi (1052).
 static uint32_t call_inventory_grid(ol::cr::ExportTable& exports, uint32_t ordinal, intptr_t p1, uint32_t page,
-                                    uint64_t flag, void* owner) {
+                                    uint64_t flag, void* widget) {
 #if defined(_MSC_VER)
     auto* entry = reinterpret_cast<void*>(exports.find_by_ordinal<uint32_t(void)>(ordinal));
     CR_CHECK(entry != nullptr);
-    if (ordinal == 1047) return ol_cr_noname_1047_call_with_rsi(entry, p1, page, flag, owner);
-    if (ordinal == 1051) return ol_cr_noname_1051_call_with_rbp(entry, p1, page, flag, owner);
-    return ol_cr_noname_1052_call_with_rdi(entry, p1, page, flag, owner);
+    if (ordinal == 1047) return ol_cr_noname_1047_call_with_rsi(entry, p1, page, flag, widget);
+    if (ordinal == 1051) return ol_cr_noname_1051_call_with_rbp(entry, p1, page, flag, widget);
+    return ol_cr_noname_1052_call_with_rdi(entry, p1, page, flag, widget);
 #else
     auto* fn = exports.find_by_ordinal<uint32_t(intptr_t, uint32_t, uint64_t, void*)>(ordinal);
     CR_CHECK(fn != nullptr);
-    return fn(p1, page, flag, owner);
+    return fn(p1, page, flag, widget);
 #endif
+}
+
+static void reset_inventory_grid_fakes() {
+    g_grid_call = InventoryGridCall{};
+    g_check_calls = 0;
+    g_checked_unit = 0;
+    g_classify_calls = 0;
+    g_classified_widget = nullptr;
+    g_classified_out = reinterpret_cast<void*>(static_cast<uintptr_t>(1));
 }
 
 static void test_V15_08() {
     std::fprintf(stderr, "V15-08: Inventory-grid stubs\n");
     for (uint32_t ordinal : {1047u, 1051u, 1052u}) {
         reset_state();
-        g_grid_call = InventoryGridCall{};
-        g_check_calls = 0;
-        g_checked_owner = 0;
+        reset_inventory_grid_fakes();
 
         ol::cr::Bindings bind = make_bindings();
-        bind.set_fn("core.fn.check_inventory_page", reinterpret_cast<void(*)(void)>(&fake_owner_is_stash));
+        bind.set_fn("svc.panel.classify_grid_widget", reinterpret_cast<void(*)(void)>(&fake_classify_grid_widget));
+        bind.set_fn("core.fn.check_inventory_page", reinterpret_cast<void(*)(void)>(&fake_check_inventory_page));
         bind.set_fn("game.slot.inventory_grid", reinterpret_cast<void(*)(void)>(&fake_inventory_grid));
         ol::cr::ExportTable exports;
         ol_cr_register_noname(exports.get(), bind.get());
 
-        int other_owner = 0;
-        void* stash_owner = &g_stash_owner;
+        int other_player_obj = 0;
+        const intptr_t local_player = reinterpret_cast<intptr_t>(&g_local_player);
+        const intptr_t other_player = reinterpret_cast<intptr_t>(&other_player_obj);
+        void* bound_widget = &g_bound_widget;
+        int native_widget_obj = 0;
         constexpr uint32_t kStash = 12;
 
-        /* Stash page and the helper says yes for the caller's owner: the sentinel, with no call to the game. */
-        CR_CHECK_EQ(call_inventory_grid(exports, ordinal, 0x40, kStash, 1, stash_owner), 0x80000000u);
+        // Stash page with a bound grid widget and local player Unit* returns sentinel without calling original.
+        CR_CHECK_EQ(call_inventory_grid(exports, ordinal, local_player, kStash, 1, bound_widget), 0x80000000u);
+        CR_CHECK_EQ(g_classify_calls, 1);
+        CR_CHECK_EQ(g_classified_widget, bound_widget);
+        CR_CHECK(g_classified_out == nullptr);
         CR_CHECK_EQ(g_check_calls, 1);
-        CR_CHECK_EQ(g_checked_owner, reinterpret_cast<intptr_t>(stash_owner));
+        CR_CHECK_EQ(g_checked_unit, local_player);
         CR_CHECK_EQ(g_grid_call.calls, 0);
 
-        /* Stash page, the helper says no: the original gets (rcx, edx, r8 low byte) and its result comes back. */
-        CR_CHECK_EQ(call_inventory_grid(exports, ordinal, 0x40, kStash, 0xDEADBEEFCAFEBA01ULL, &other_owner), 0x12345678u);
-        CR_CHECK_EQ(g_checked_owner, reinterpret_cast<intptr_t>(&other_owner));
+        // Stash page with bound widget but non-local player falls through with (p1, page, flag low byte).
+        CR_CHECK_EQ(call_inventory_grid(exports, ordinal, other_player, kStash, 0xDEADBEEFCAFEBA01ULL, bound_widget), 0x12345678u);
+        CR_CHECK_EQ(g_checked_unit, other_player);
         CR_CHECK_EQ(g_grid_call.calls, 1);
-        CR_CHECK_EQ(g_grid_call.p1, intptr_t{0x40});
+        CR_CHECK_EQ(g_grid_call.p1, other_player);
         CR_CHECK_EQ(g_grid_call.page, kStash);
         CR_CHECK_EQ(g_grid_call.flag, uint8_t{1});
 
-        /* The flag is a byte: garbage above it must not change what the original sees. */
-        CR_CHECK_EQ(call_inventory_grid(exports, ordinal, 0x41, kStash, 0xDEADBEEFCAFEBA00ULL, &other_owner), 0x12345678u);
+        // Upper bits of flag must be ignored when falling through for a non-bound widget.
+        CR_CHECK_EQ(call_inventory_grid(exports, ordinal, local_player, kStash, 0xDEADBEEFCAFEBA00ULL, &native_widget_obj), 0x12345678u);
         CR_CHECK_EQ(g_grid_call.flag, uint8_t{0});
 
-        /* Any other page goes to the original and the helper is not consulted, whatever the owner. */
+        // Any other page forwards directly without consulting classifier or page helper.
+        g_classify_calls = 0;
         g_check_calls = 0;
-        CR_CHECK_EQ(call_inventory_grid(exports, ordinal, 0x42, 5, 0, stash_owner), 0x12345678u);
+        CR_CHECK_EQ(call_inventory_grid(exports, ordinal, local_player, 5, 0, bound_widget), 0x12345678u);
+        CR_CHECK_EQ(g_classify_calls, 0);
         CR_CHECK_EQ(g_check_calls, 0);
         CR_CHECK_EQ(g_grid_call.calls, 3);
         CR_CHECK_EQ(g_grid_call.page, 5u);
@@ -800,7 +839,70 @@ static void test_V15_08b() {
     CR_CHECK_EQ(g_unit_state.slot_calls, 1);
 }
 
+#if defined(_MSC_VER)
+extern "C" void ol_cr_noname_1073_call_with_frame(void* entry, uint64_t* out_ptr_slot, uint64_t* out_count_slot);
+#endif
+
+static int g_1073_calls = 0;
+static intptr_t g_1073_args[4] = {};
+
+static void fake_encounter_cheat_helper(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
+    ++g_1073_calls;
+    g_1073_args[0] = a;
+    g_1073_args[1] = b;
+    g_1073_args[2] = c;
+    g_1073_args[3] = d;
+}
+
+static void test_V15_08c() {
+    std::fprintf(stderr, "V15-08c: Ordinal 1073 replays displaced frame-slot stores and forwards to helper\n");
+    reset_state();
+    g_1073_calls = 0;
+    std::memset(g_1073_args, 0, sizeof(g_1073_args));
+
+    ol::cr::Bindings bind = make_bindings();
+    bind.set_fn("core.fn.encounter_cheat_helper", reinterpret_cast<void(*)(void)>(&fake_encounter_cheat_helper));
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+
+#if defined(_MSC_VER)
+    auto* entry = exports.find_by_ordinal<void(void)>(1073);
+    CR_CHECK(entry != nullptr);
+    uint64_t slot_ptr = 1, slot_count = 1;
+    ol_cr_noname_1073_call_with_frame(reinterpret_cast<void*>(entry), &slot_ptr, &slot_count);
+    CR_CHECK_EQ(slot_ptr, uint64_t{0});
+    CR_CHECK_EQ(slot_count, uint64_t{0});
+    CR_CHECK_EQ(g_1073_calls, 1);
+
+    ol::cr::Bindings bare = make_bindings();
+    ol::cr::ExportTable bare_exports;
+    ol_cr_register_noname(bare_exports.get(), bare.get());
+    auto* bare_entry = bare_exports.find_by_ordinal<void(void)>(1073);
+    CR_CHECK(bare_entry != nullptr);
+    slot_ptr = 1;
+    slot_count = 1;
+    ol_cr_noname_1073_call_with_frame(reinterpret_cast<void*>(bare_entry), &slot_ptr, &slot_count);
+    CR_CHECK_EQ(slot_ptr, uint64_t{0});
+    CR_CHECK_EQ(slot_count, uint64_t{0});
+    CR_CHECK_EQ(g_1073_calls, 1);
+#else
+    auto* fn = exports.find_by_ordinal<void(intptr_t, intptr_t, intptr_t, intptr_t)>(1073);
+    CR_CHECK(fn != nullptr);
+    fn(0x11, 0x22, 0x33, 0x44);
+    CR_CHECK_EQ(g_1073_calls, 1);
+    CR_CHECK_EQ(g_1073_args[0], intptr_t{0x11});
+    CR_CHECK_EQ(g_1073_args[1], intptr_t{0x22});
+    CR_CHECK_EQ(g_1073_args[2], intptr_t{0x33});
+    CR_CHECK_EQ(g_1073_args[3], intptr_t{0x44});
+#endif
+}
+
 /* ── V15-09: Extended limit (ordinal 1342) ───────────────────────────── */
+
+extern "C" uint32_t ol_cr_noname_1342_limit(void);
+#if defined(_MSC_VER)
+extern "C" uint32_t ol_cr_noname_1342_call_capture_r13(void* entry, uint64_t* out_r13);
+#endif
 
 static void test_V15_09() {
     std::fprintf(stderr, "V15-09: Extended limit\n");
@@ -811,13 +913,29 @@ static void test_V15_09() {
     ol_cr_register_noname(exports.get(), bind.get());
 
     auto fn_1342 = exports.find_by_ordinal<uint32_t(void)>(1342);
+    auto fn_1342_by_name = exports.find_by_name<uint32_t(void)>("GetExtendedLimit");
     CR_CHECK(fn_1342 != nullptr);
+    CR_CHECK(fn_1342 == fn_1342_by_name);
 
     g_extended_limits = true;
+    CR_CHECK_EQ(ol_cr_noname_1342_limit(), 0xffffu);
+#if defined(_MSC_VER)
+    uint64_t r13 = 0;
+    CR_CHECK_EQ(ol_cr_noname_1342_call_capture_r13(reinterpret_cast<void*>(fn_1342), &r13), 0xffffu);
+    CR_CHECK_EQ(r13, uint64_t{0xffffu});
+#else
     CR_CHECK_EQ(fn_1342(), 0xffffu);
+#endif
 
     g_extended_limits = false;
+    CR_CHECK_EQ(ol_cr_noname_1342_limit(), 0x100000u);
+#if defined(_MSC_VER)
+    r13 = 0;
+    CR_CHECK_EQ(ol_cr_noname_1342_call_capture_r13(reinterpret_cast<void*>(fn_1342), &r13), 0x100000u);
+    CR_CHECK_EQ(r13, uint64_t{0x100000u});
+#else
     CR_CHECK_EQ(fn_1342(), 0x100000u);
+#endif
 }
 
 
@@ -1158,9 +1276,9 @@ static void test_V15_14() {
     g_audio_locale_value = 12;
     CR_CHECK_EQ(fn_127(), static_cast<uint32_t>(12));
     g_audio_locale_value = 13;
-    CR_CHECK_EQ(fn_127(), static_cast<uint32_t>(0));
+    CR_CHECK_EQ(fn_127(), 0xFFFFFFFFu);
     g_audio_locale_value = 0xFFFFFFFFu;
-    CR_CHECK_EQ(fn_127(), static_cast<uint32_t>(0));
+    CR_CHECK_EQ(fn_127(), 0xFFFFFFFFu);
     CR_CHECK_EQ(g_fwd[F_AUDIO].calls, 3);
 
     auto fn_185 = exports.find_by_ordinal<void(uint32_t*, uint32_t)>(185);
@@ -1288,8 +1406,11 @@ static void test_V15_16() {
     CR_CHECK(panel_is(P_102, 1, 2, 3, 4));
     CR_CHECK(!exports.find_by_ordinal<bool(intptr_t, intptr_t, intptr_t, intptr_t)>(103)(5, 6, 7, 8));
     CR_CHECK(panel_is(P_103, 5, 6, 7, 8));
-    CR_CHECK(exports.find_by_ordinal<bool(intptr_t, intptr_t, intptr_t, intptr_t)>(105)(9, 10, 11, 12));
-    CR_CHECK(panel_is(P_105, 9, 10, 11, 12));
+    const char layout_buf[] = "{}";
+    const char layout_path[] = "data/global/ui/layouts/other.json";
+    CR_CHECK(exports.find_by_ordinal<bool(intptr_t, intptr_t, intptr_t, intptr_t)>(105)(
+        9, static_cast<intptr_t>(u(layout_buf)), 2, static_cast<intptr_t>(u(layout_path))));
+    CR_CHECK(panel_is(P_105, 9, u(layout_buf), 2, u(layout_path)));
 
     exports.find_by_ordinal<void(uint32_t, void*, void*)>(122)(1, &p, &m);
     CR_CHECK(panel_is(P_122, 1, u(&p), u(&m)));
@@ -3483,7 +3604,8 @@ struct InventoryGridOptions {
 static ol::cr::Bindings make_inventory_grid_bindings(const InventoryGridOptions& o) {
     ol::cr::Bindings b;
     b.set_fn("game.slot.inventory_grid", reinterpret_cast<void(*)(void)>(&fake_inventory_grid));
-    b.set_fn("core.fn.check_inventory_page", reinterpret_cast<void(*)(void)>(&fake_owner_is_stash));
+    b.set_fn("svc.panel.classify_grid_widget", reinterpret_cast<void(*)(void)>(&fake_classify_grid_widget));
+    b.set_fn("core.fn.check_inventory_page", reinterpret_cast<void(*)(void)>(&fake_check_inventory_page));
     if (o.stash_const) b.set_const("game.const.inventory_page_stash", o.stash_page);
     if (o.sentinel_const)
         b.set_const("game.const.inventory_grid_sentinel", static_cast<intptr_t>(0x80000000u));
@@ -3492,13 +3614,13 @@ static ol::cr::Bindings make_inventory_grid_bindings(const InventoryGridOptions&
 
 static void check_inventory_grid_hooks(const InventoryGridOptions& o, intptr_t page, uint32_t expected) {
     reset_state();
-    g_grid_call = InventoryGridCall{};
+    reset_inventory_grid_fakes();
     ol::cr::Bindings bind = make_inventory_grid_bindings(o);
     ol::cr::ExportTable exports;
     ol_cr_register_noname(exports.get(), bind.get());
-    /* The page comes in edx and the helper is asked about the caller's owner. */
+    const intptr_t local_player = reinterpret_cast<intptr_t>(&g_local_player);
     for (uint32_t ordinal : {1047u, 1051u, 1052u})
-        CR_CHECK_EQ(call_inventory_grid(exports, ordinal, 0, static_cast<uint32_t>(page), 0, &g_stash_owner), expected);
+        CR_CHECK_EQ(call_inventory_grid(exports, ordinal, local_player, static_cast<uint32_t>(page), 0, &g_bound_widget), expected);
 }
 
 static void test_Q6_inventory_grid_bound() {
@@ -3510,47 +3632,98 @@ static void test_Q6_inventory_grid_bound() {
 
 static void test_Q6_inventory_grid_unbound() {
     std::fprintf(stderr, "Q6-1047/1051/1052: an unbound constant never answers for the stash page\n");
-    /* Stash bound, sentinel unbound: the sentinel is not 0, so the game's routine runs. */
     InventoryGridOptions o;
     o.sentinel_const = false;
     check_inventory_grid_hooks(o, 12, 0x12345678u);
     check_inventory_grid_hooks(o, 5, 0x12345678u);
-    /* Stash unbound: page 0 must not match as if the stash were page 0. */
     o = InventoryGridOptions{};
     o.stash_const = false;
     check_inventory_grid_hooks(o, 0, 0x12345678u);
     check_inventory_grid_hooks(o, 12, 0x12345678u);
-    /* Both unbound. */
     o.sentinel_const = false;
     check_inventory_grid_hooks(o, 0, 0x12345678u);
 }
 
 static void test_Q6_inventory_grid_check_inventory_page() {
-    std::fprintf(stderr, "Q6-1047/1051/1052: check_inventory_page false and unbound both fall through\n");
-    int other_owner = 0;
+    std::fprintf(stderr, "Q6-1047/1051/1052: widget classification, player unit check, swapped args, and unbound callbacks\n");
+    int other_player_obj = 0;
+    int native_widget_obj = 0;
+    const intptr_t local_player = reinterpret_cast<intptr_t>(&g_local_player);
+    const intptr_t other_player = reinterpret_cast<intptr_t>(&other_player_obj);
     for (uint32_t ordinal : {1047u, 1051u, 1052u}) {
-        reset_state();
-        g_grid_call = InventoryGridCall{};
-        g_check_calls = 0;
-        g_checked_owner = 0;
         InventoryGridOptions o;
         ol::cr::Bindings bind = make_inventory_grid_bindings(o);
         ol::cr::ExportTable exports;
         ol_cr_register_noname(exports.get(), bind.get());
-        CR_CHECK_EQ(call_inventory_grid(exports, ordinal, 0x10, 12, 0, &other_owner), 0x12345678u);
+
+        // Bound widget (1) + local player returns sentinel without calling original.
+        reset_state();
+        reset_inventory_grid_fakes();
+        CR_CHECK_EQ(call_inventory_grid(exports, ordinal, local_player, 12, 0, &g_bound_widget), 0x80000000u);
+        CR_CHECK_EQ(g_classify_calls, 1);
+        CR_CHECK_EQ(g_classified_widget, static_cast<void*>(&g_bound_widget));
+        CR_CHECK(g_classified_out == nullptr);
         CR_CHECK_EQ(g_check_calls, 1);
-        CR_CHECK_EQ(g_checked_owner, reinterpret_cast<intptr_t>(&other_owner));
+        CR_CHECK_EQ(g_checked_unit, local_player);
+        CR_CHECK_EQ(g_grid_call.calls, 0);
+
+        // Non-bound widgets (Native=0, NativeWhileBound=2, Orphan=3) + local player fall through.
+        for (void* non_bound : {static_cast<void*>(&native_widget_obj),
+                                static_cast<void*>(&g_native_while_bound_widget),
+                                static_cast<void*>(&g_orphan_widget)}) {
+            reset_state();
+            reset_inventory_grid_fakes();
+            CR_CHECK_EQ(call_inventory_grid(exports, ordinal, local_player, 12, 0, non_bound), 0x12345678u);
+            CR_CHECK_EQ(g_classify_calls, 1);
+            CR_CHECK_EQ(g_classified_widget, non_bound);
+            CR_CHECK_EQ(g_check_calls, 0);
+            CR_CHECK_EQ(g_grid_call.calls, 1);
+            CR_CHECK_EQ(g_grid_call.p1, local_player);
+        }
+
+        // Bound widget (1) + other player falls through.
+        reset_state();
+        reset_inventory_grid_fakes();
+        CR_CHECK_EQ(call_inventory_grid(exports, ordinal, other_player, 12, 0, &g_bound_widget), 0x12345678u);
+        CR_CHECK_EQ(g_classify_calls, 1);
+        CR_CHECK_EQ(g_classified_widget, static_cast<void*>(&g_bound_widget));
+        CR_CHECK_EQ(g_check_calls, 1);
+        CR_CHECK_EQ(g_checked_unit, other_player);
+        CR_CHECK_EQ(g_grid_call.calls, 1);
+        CR_CHECK_EQ(g_grid_call.p1, other_player);
+
+        // Swapped arguments (p1=bound_widget, widget=local_player) must fall through.
+        reset_state();
+        reset_inventory_grid_fakes();
+        const intptr_t widget_as_p1 = reinterpret_cast<intptr_t>(&g_bound_widget);
+        CR_CHECK_EQ(call_inventory_grid(exports, ordinal, widget_as_p1, 12, 0, &g_local_player), 0x12345678u);
+        CR_CHECK_EQ(g_classify_calls, 1);
+        CR_CHECK_EQ(g_classified_widget, static_cast<void*>(&g_local_player));
+        CR_CHECK_EQ(g_check_calls, 0);
+        CR_CHECK_EQ(g_grid_call.calls, 1);
+        CR_CHECK_EQ(g_grid_call.p1, widget_as_p1);
+
+        // Unbound svc.panel.classify_grid_widget falls through cleanly.
+        reset_state();
+        reset_inventory_grid_fakes();
+        ol::cr::Bindings no_classify = make_inventory_grid_bindings(o);
+        no_classify.set_fn("svc.panel.classify_grid_widget", nullptr);
+        ol::cr::ExportTable no_classify_exports;
+        ol_cr_register_noname(no_classify_exports.get(), no_classify.get());
+        CR_CHECK_EQ(call_inventory_grid(no_classify_exports, ordinal, local_player, 12, 0, &g_bound_widget), 0x12345678u);
+        CR_CHECK_EQ(g_classify_calls, 0);
+        CR_CHECK_EQ(g_check_calls, 0);
         CR_CHECK_EQ(g_grid_call.calls, 1);
 
-        // Unbound core.fn.check_inventory_page falls through even for the stash owner.
+        // Unbound core.fn.check_inventory_page falls through cleanly.
         reset_state();
-        g_grid_call = InventoryGridCall{};
-        g_check_calls = 0;
-        ol::cr::Bindings unbound = make_inventory_grid_bindings(o);
-        unbound.set_fn("core.fn.check_inventory_page", nullptr);
-        ol::cr::ExportTable unbound_exports;
-        ol_cr_register_noname(unbound_exports.get(), unbound.get());
-        CR_CHECK_EQ(call_inventory_grid(unbound_exports, ordinal, 0x10, 12, 0, &g_stash_owner), 0x12345678u);
+        reset_inventory_grid_fakes();
+        ol::cr::Bindings no_check = make_inventory_grid_bindings(o);
+        no_check.set_fn("core.fn.check_inventory_page", nullptr);
+        ol::cr::ExportTable no_check_exports;
+        ol_cr_register_noname(no_check_exports.get(), no_check.get());
+        CR_CHECK_EQ(call_inventory_grid(no_check_exports, ordinal, local_player, 12, 0, &g_bound_widget), 0x12345678u);
+        CR_CHECK_EQ(g_classify_calls, 1);
         CR_CHECK_EQ(g_check_calls, 0);
         CR_CHECK_EQ(g_grid_call.calls, 1);
     }
@@ -4457,18 +4630,15 @@ static void test_191_forwards_and_returns() {
 
 struct PluginServerCall {
     int calls = 0;
-    void* game = nullptr;
-    void* client = nullptr;
+    uint32_t client_id = 0;
     std::vector<uint8_t> bytes;
-    int result = 1;
+    int32_t result = 1;
 };
 PluginServerCall g_plugin_server_call;
 
-static int fake_plugin_channel_server_packet(void* game, void* client,
-                                             const uint8_t* packet, uint32_t size) {
+static int32_t fake_plugin_channel_server_packet(uint32_t client_id, const uint8_t* packet, uint32_t size) {
     g_plugin_server_call.calls++;
-    g_plugin_server_call.game = game;
-    g_plugin_server_call.client = client;
+    g_plugin_server_call.client_id = client_id;
     g_plugin_server_call.bytes.assign(packet, packet + size);
     return g_plugin_server_call.result;
 }
@@ -4494,21 +4664,30 @@ struct TestPacketSpan {
 struct DispatchCapture {
     int calls = 0;
     intptr_t last_a = 0;
+    intptr_t last_b = 0;
+    intptr_t last_c = 0;
+    intptr_t last_d = 0;
     std::vector<std::vector<uint8_t>> slices;
     int32_t result = 0;
+    int fail_on_call = 0;
 };
 DispatchCapture g_outbound_capture;
 DispatchCapture g_inbound_capture;
 
-static void fake_capture_outbound(intptr_t a, intptr_t b, intptr_t, intptr_t) {
+static int32_t fake_capture_outbound(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
     g_outbound_capture.calls++;
     g_outbound_capture.last_a = a;
+    g_outbound_capture.last_b = b;
+    g_outbound_capture.last_c = c;
+    g_outbound_capture.last_d = d;
     if (b != 0) {
         TestPacketSpan span{};
         std::memcpy(&span, reinterpret_cast<const void*>(b), sizeof(span));
         if (span.begin && span.end && span.end >= span.begin)
             g_outbound_capture.slices.emplace_back(span.begin, span.end);
     }
+    if (g_outbound_capture.fail_on_call == g_outbound_capture.calls) return 1;
+    return g_outbound_capture.result;
 }
 
 static int32_t fake_capture_inbound(intptr_t a, intptr_t b, intptr_t, intptr_t) {
@@ -4581,22 +4760,55 @@ static void test_191_plugin_channel_guard() {
     bound.set_const("game.const.plugin_channel_packet_id", 0xD0);
     bound.set_fn("core.fn.plugin_channel_server_packet",
                  reinterpret_cast<void(*)(void)>(&fake_plugin_channel_server_packet));
+    struct FakeClient {
+        uint64_t pad[3];
+        uint32_t id;
+    };
+    bound.set_field("game.field.client.id", offsetof(FakeClient, id));
     ol::cr::ExportTable bound_exports;
     ol_cr_register_noname(bound_exports.get(), bound.get());
     auto bound_fn = bound_exports.find_by_ordinal<int32_t(void*, void*, const uint8_t*, int32_t)>(191);
 
-    CR_CHECK_EQ(bound_fn(&game, &client, plugin.data(), static_cast<int32_t>(plugin.size())), 1);
-    CR_CHECK_EQ(g_plugin_server_call.calls, 1);
-    CR_CHECK(g_plugin_server_call.game == &game);
-    CR_CHECK(g_plugin_server_call.client == &client);
+    FakeClient fake_client{{0, 0, 0}, 0x5A5A0007u};
+    for (const int32_t core_result : {1, 0, 4}) {
+        g_plugin_server_call.result = core_result;
+        CR_CHECK_EQ(bound_fn(&game, &fake_client, plugin.data(), static_cast<int32_t>(plugin.size())), 0);
+    }
+    CR_CHECK_EQ(g_plugin_server_call.calls, 3);
+    CR_CHECK_EQ(g_plugin_server_call.client_id, 0x5A5A0007u);
     CR_CHECK(g_plugin_server_call.bytes == plugin);
     CR_CHECK_EQ(g_client_message.calls, 0);
     CR_CHECK(g_log_levels.empty());
 
+    /* A null client has no id to read: the packet is dropped with one warning. */
+    CR_CHECK_EQ(bound_fn(&game, nullptr, plugin.data(), static_cast<int32_t>(plugin.size())), 0);
+    CR_CHECK_EQ(bound_fn(&game, nullptr, plugin.data(), static_cast<int32_t>(plugin.size())), 0);
+    CR_CHECK_EQ(g_plugin_server_call.calls, 3);
+    CR_CHECK_EQ(g_log_levels, std::string("WARN;"));
+
     const uint8_t normal[] = {0x03, 0x42};
-    CR_CHECK_EQ(bound_fn(&game, &client, normal, 2), 4);
+    CR_CHECK_EQ(bound_fn(&game, &fake_client, normal, 2), 4);
     CR_CHECK_EQ(g_client_message.calls, 1);
-    CR_CHECK_EQ(g_plugin_server_call.calls, 1);
+    CR_CHECK_EQ(g_plugin_server_call.calls, 3);
+
+    /* Without game.field.client.id no offset is guessed: the packet is dropped. */
+    g_plugin_server_call = PluginServerCall{};
+    g_client_message = ClientMessageCall{};
+    g_log_levels.clear();
+    ol::cr::Bindings no_id = make_bindings();
+    no_id.set_fn("core.fn.log", reinterpret_cast<void(*)(void)>(&fake_core_log));
+    no_id.set_fn("game.fn.server_dispatch_client_message",
+                 reinterpret_cast<void(*)(void)>(&fake_server_dispatch_client_message));
+    no_id.set_const("game.const.plugin_channel_packet_id", 0xD0);
+    no_id.set_fn("core.fn.plugin_channel_server_packet",
+                 reinterpret_cast<void(*)(void)>(&fake_plugin_channel_server_packet));
+    ol::cr::ExportTable no_id_exports;
+    ol_cr_register_noname(no_id_exports.get(), no_id.get());
+    auto no_id_fn = no_id_exports.find_by_ordinal<int32_t(void*, void*, const uint8_t*, int32_t)>(191);
+    CR_CHECK_EQ(no_id_fn(&game, &fake_client, plugin.data(), static_cast<int32_t>(plugin.size())), 0);
+    CR_CHECK_EQ(g_plugin_server_call.calls, 0);
+    CR_CHECK_EQ(g_client_message.calls, 0);
+    CR_CHECK_EQ(g_log_levels, std::string("WARN;"));
 }
 
 static void test_192_plugin_channel_client_packet() {
@@ -4638,25 +4850,47 @@ static void test_192_plugin_channel_client_packet() {
     CR_CHECK_EQ(g_frame_passthrough_calls, 2);
 }
 
-static void test_193_plugin_channel_outbound() {
-    std::fprintf(stderr, "193: splits and forwards 0xd0 D2RL v1 frames when bound, passes through otherwise\n");
-    reset_state();
-    g_plugin_server_call = PluginServerCall{};
-    g_plugin_server_call.result = 1;
-    g_outbound_capture = DispatchCapture{};
+/* A connection node with the decoder embedded after the client id, laid out like the game's map node. */
+struct FakeConnNode {
+    uint64_t links[2];
+    uint32_t client_id;
+    uint32_t pad;
+    uint64_t decoder[4];
+};
 
+static ol::cr::Bindings make_193_bindings(bool node_layout) {
     ol::cr::Bindings bind = make_bindings();
+    bind.set_fn("core.fn.log", reinterpret_cast<void(*)(void)>(&fake_core_log));
     bind.set_const("game.const.plugin_channel_packet_id", 0xD0);
     bind.set_fn("game.slot.dispatch_outbound",
                 reinterpret_cast<void(*)(void)>(&fake_capture_outbound));
     bind.set_fn("core.fn.plugin_channel_server_packet",
                 reinterpret_cast<void(*)(void)>(&fake_plugin_channel_server_packet));
+    if (node_layout) {
+        bind.set_field("game.field.net_conn_node.client_id", offsetof(FakeConnNode, client_id));
+        bind.set_field("game.field.net_conn_node.decoder", offsetof(FakeConnNode, decoder));
+    }
+    return bind;
+}
+
+static void test_193_plugin_channel_outbound() {
+    std::fprintf(stderr, "193: splits frames, reads the node's client id and returns the stock decoder status\n");
+    reset_state();
+    g_plugin_server_call = PluginServerCall{};
+    g_plugin_server_call.result = 1;
+    g_outbound_capture = DispatchCapture{};
+    g_log_levels.clear();
+    g_log_text.clear();
+
+    ol::cr::Bindings bind = make_193_bindings(true);
     ol::cr::ExportTable exports;
     ol_cr_register_noname(exports.get(), bind.get());
-    auto fn = exports.find_by_ordinal<void(intptr_t, intptr_t, intptr_t, intptr_t)>(193);
+    auto fn = exports.find_by_ordinal<int32_t(intptr_t, intptr_t, intptr_t, intptr_t)>(193);
     CR_CHECK(fn != nullptr);
 
-    int ctx = 0;
+    FakeConnNode node{};
+    node.client_id = 0x00C0FFEEu;
+    const intptr_t decoder = reinterpret_cast<intptr_t>(&node.decoder);
     const std::vector<uint8_t> frame = make_plugin_frame({0x55, 0x66});
     std::vector<uint8_t> mixed = {0x01, 0x02};
     mixed.insert(mixed.end(), frame.begin(), frame.end());
@@ -4664,21 +4898,217 @@ static void test_193_plugin_channel_outbound() {
     mixed.push_back(0x0A);
     TestPacketSpan mixed_span{mixed.data(), mixed.data() + mixed.size()};
 
-    fn(reinterpret_cast<intptr_t>(&ctx), reinterpret_cast<intptr_t>(&mixed_span), 0, 0);
+    CR_CHECK_EQ(fn(decoder, reinterpret_cast<intptr_t>(&mixed_span), 0x31, 0x32), 0);
     CR_CHECK_EQ(g_plugin_server_call.calls, 1);
-    CR_CHECK(g_plugin_server_call.client == &ctx);
+    CR_CHECK_EQ(g_plugin_server_call.client_id, 0x00C0FFEEu);
     CR_CHECK(g_plugin_server_call.bytes == frame);
     CR_CHECK_EQ(g_outbound_capture.calls, 2);
     CR_CHECK(g_outbound_capture.slices[0] == std::vector<uint8_t>({0x01, 0x02}));
     CR_CHECK(g_outbound_capture.slices[1] == std::vector<uint8_t>({0x09, 0x0A}));
+    CR_CHECK_EQ(g_outbound_capture.last_a, decoder);
+    CR_CHECK_EQ(g_outbound_capture.last_c, intptr_t{0x31});
+    CR_CHECK_EQ(g_outbound_capture.last_d, intptr_t{0x32});
 
+    /* A span of plugin frames only never reaches the stock dispatcher and never reports an error. */
     g_outbound_capture = DispatchCapture{};
+    g_outbound_capture.result = 1;
+    std::vector<uint8_t> frames_only = frame;
+    frames_only.insert(frames_only.end(), frame.begin(), frame.end());
+    TestPacketSpan only_span{frames_only.data(), frames_only.data() + frames_only.size()};
+    CR_CHECK_EQ(fn(decoder, reinterpret_cast<intptr_t>(&only_span), 0, 0), 0);
+    CR_CHECK_EQ(g_plugin_server_call.calls, 3);
+    CR_CHECK_EQ(g_outbound_capture.calls, 0);
+
+    /* A frame the core declines goes to the stock dispatcher, whose status is returned. */
+    g_plugin_server_call.result = 0;
+    g_outbound_capture = DispatchCapture{};
+    TestPacketSpan one_frame{frame.data(), frame.data() + frame.size()};
+    CR_CHECK_EQ(fn(decoder, reinterpret_cast<intptr_t>(&one_frame), 0, 0), 0);
+    CR_CHECK_EQ(g_outbound_capture.calls, 1);
+    CR_CHECK(g_outbound_capture.slices[0] == frame);
+    g_outbound_capture = DispatchCapture{};
+    g_outbound_capture.fail_on_call = 1;
+    CR_CHECK_EQ(fn(decoder, reinterpret_cast<intptr_t>(&one_frame), 0, 0), 1);
+    g_plugin_server_call.result = 1;
+
+    /* No plugin frame: exactly one stock call over the whole span, its status returned. */
     const uint8_t normal[] = {0x15, 0x16, 0x17};
     TestPacketSpan normal_span{normal, normal + sizeof(normal)};
-    fn(reinterpret_cast<intptr_t>(&ctx), reinterpret_cast<intptr_t>(&normal_span), 0, 0);
-    CR_CHECK_EQ(g_plugin_server_call.calls, 1);
+    for (const int32_t stock : {0, 1, 2}) {
+        g_outbound_capture = DispatchCapture{};
+        g_outbound_capture.result = stock;
+        CR_CHECK_EQ(fn(decoder, reinterpret_cast<intptr_t>(&normal_span), 0, 0), stock == 1 ? 1 : 0);
+        CR_CHECK_EQ(g_outbound_capture.calls, 1);
+        CR_CHECK(g_outbound_capture.slices[0] == std::vector<uint8_t>({0x15, 0x16, 0x17}));
+    }
+    g_outbound_capture = DispatchCapture{};
+    TestPacketSpan empty_span{normal, normal};
+    CR_CHECK_EQ(fn(decoder, reinterpret_cast<intptr_t>(&empty_span), 0, 0), 0);
     CR_CHECK_EQ(g_outbound_capture.calls, 1);
-    CR_CHECK(g_outbound_capture.slices[0] == std::vector<uint8_t>({0x15, 0x16, 0x17}));
+    CR_CHECK_EQ(g_plugin_server_call.calls, 5);
+    CR_CHECK(g_log_levels.empty());
+}
+
+static void test_193_stock_error_stops_the_span() {
+    std::fprintf(stderr, "193: a stock decoder error on the prefix, a declined frame or the tail returns 1 at once\n");
+    reset_state();
+    ol::cr::Bindings bind = make_193_bindings(true);
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+    auto fn = exports.find_by_ordinal<int32_t(intptr_t, intptr_t, intptr_t, intptr_t)>(193);
+
+    FakeConnNode node{};
+    node.client_id = 3;
+    const intptr_t decoder = reinterpret_cast<intptr_t>(&node.decoder);
+    const std::vector<uint8_t> frame = make_plugin_frame({0x42});
+    std::vector<uint8_t> bytes = {0x01};
+    bytes.insert(bytes.end(), frame.begin(), frame.end());
+    bytes.push_back(0x02);
+    bytes.insert(bytes.end(), frame.begin(), frame.end());
+    bytes.push_back(0x03);
+    TestPacketSpan span{bytes.data(), bytes.data() + bytes.size()};
+
+    /* Stock calls in order: prefix {01}, frame, run {02}, frame, tail {03}; each frame is declined. */
+    for (int fail = 1; fail <= 5; ++fail) {
+        g_plugin_server_call = PluginServerCall{};
+        g_plugin_server_call.result = 0;
+        g_outbound_capture = DispatchCapture{};
+        g_outbound_capture.fail_on_call = fail;
+        CR_CHECK_EQ(fn(decoder, reinterpret_cast<intptr_t>(&span), 0, 0), 1);
+        CR_CHECK_EQ(g_outbound_capture.calls, fail);
+        CR_CHECK_EQ(g_plugin_server_call.calls, fail / 2);
+    }
+
+    /* Frames the core consumes leave only prefix, run and tail; the error still stops the scan. */
+    for (int fail = 1; fail <= 3; ++fail) {
+        g_plugin_server_call = PluginServerCall{};
+        g_plugin_server_call.result = 1;
+        g_outbound_capture = DispatchCapture{};
+        g_outbound_capture.fail_on_call = fail;
+        CR_CHECK_EQ(fn(decoder, reinterpret_cast<intptr_t>(&span), 0, 0), 1);
+        CR_CHECK_EQ(g_outbound_capture.calls, fail);
+        CR_CHECK_EQ(g_plugin_server_call.calls, fail - 1);
+        CR_CHECK_EQ(g_plugin_server_call.client_id, fail == 1 ? 0u : 3u);
+    }
+
+    g_plugin_server_call = PluginServerCall{};
+    g_outbound_capture = DispatchCapture{};
+    CR_CHECK_EQ(fn(decoder, reinterpret_cast<intptr_t>(&span), 0, 0), 0);
+    CR_CHECK_EQ(g_outbound_capture.calls, 3);
+    CR_CHECK_EQ(g_plugin_server_call.calls, 2);
+}
+
+static void test_193_pass_through() {
+    std::fprintf(stderr, "193: unbound node layout or core hook passes the span through untouched\n");
+    reset_state();
+    g_log_levels.clear();
+    g_log_text.clear();
+    g_plugin_server_call = PluginServerCall{};
+
+    const std::vector<uint8_t> frame = make_plugin_frame({0x10});
+    TestPacketSpan span{frame.data(), frame.data() + frame.size()};
+    FakeConnNode node{};
+    const intptr_t decoder = reinterpret_cast<intptr_t>(&node.decoder);
+
+    ol::cr::Bindings no_layout = make_193_bindings(false);
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), no_layout.get());
+    auto fn = exports.find_by_ordinal<int32_t(intptr_t, intptr_t, intptr_t, intptr_t)>(193);
+    for (const int32_t stock : {0, 1}) {
+        g_outbound_capture = DispatchCapture{};
+        g_outbound_capture.result = stock;
+        CR_CHECK_EQ(fn(decoder, reinterpret_cast<intptr_t>(&span), 7, 8), stock);
+        CR_CHECK_EQ(g_outbound_capture.calls, 1);
+        CR_CHECK_EQ(g_outbound_capture.last_b, reinterpret_cast<intptr_t>(&span));
+        CR_CHECK_EQ(g_outbound_capture.last_c, intptr_t{7});
+        CR_CHECK_EQ(g_outbound_capture.last_d, intptr_t{8});
+    }
+    CR_CHECK_EQ(g_plugin_server_call.calls, 0);
+    CR_CHECK_EQ(g_log_levels, std::string("ERROR;"));
+    CR_CHECK(g_log_text.find("ServerReceive: game.field.net_conn_node.client_id is unbound") != std::string::npos);
+
+    g_log_levels.clear();
+    g_log_text.clear();
+    ol::cr::Bindings no_decoder = make_193_bindings(false);
+    no_decoder.set_field("game.field.net_conn_node.client_id", offsetof(FakeConnNode, client_id));
+    ol::cr::ExportTable no_decoder_exports;
+    ol_cr_register_noname(no_decoder_exports.get(), no_decoder.get());
+    auto no_decoder_fn = no_decoder_exports.find_by_ordinal<int32_t(intptr_t, intptr_t, intptr_t, intptr_t)>(193);
+    g_outbound_capture = DispatchCapture{};
+    CR_CHECK_EQ(no_decoder_fn(decoder, reinterpret_cast<intptr_t>(&span), 0, 0), 0);
+    CR_CHECK_EQ(g_outbound_capture.calls, 1);
+    CR_CHECK_EQ(g_plugin_server_call.calls, 0);
+    CR_CHECK(g_log_text.find("ServerReceive: game.field.net_conn_node.decoder is unbound") != std::string::npos);
+
+    /* Without the core hook, or with a null decoder or span, the stock status passes straight through. */
+    ol::cr::Bindings no_core = make_bindings();
+    no_core.set_fn("game.slot.dispatch_outbound", reinterpret_cast<void(*)(void)>(&fake_capture_outbound));
+    ol::cr::ExportTable no_core_exports;
+    ol_cr_register_noname(no_core_exports.get(), no_core.get());
+    auto no_core_fn = no_core_exports.find_by_ordinal<int32_t(intptr_t, intptr_t, intptr_t, intptr_t)>(193);
+    g_outbound_capture = DispatchCapture{};
+    g_outbound_capture.result = 1;
+    CR_CHECK_EQ(no_core_fn(decoder, reinterpret_cast<intptr_t>(&span), 0, 0), 1);
+    CR_CHECK_EQ(g_outbound_capture.calls, 1);
+    CR_CHECK_EQ(g_outbound_capture.last_b, reinterpret_cast<intptr_t>(&span));
+    g_outbound_capture = DispatchCapture{};
+    CR_CHECK_EQ(fn(0, reinterpret_cast<intptr_t>(&span), 0, 0), 0);
+    CR_CHECK_EQ(fn(decoder, 0, 0, 0), 0);
+    CR_CHECK_EQ(g_outbound_capture.calls, 2);
+
+    ol::cr::Bindings no_stock = make_bindings();
+    no_stock.set_const("game.const.plugin_channel_packet_id", 0xD0);
+    no_stock.set_fn("core.fn.plugin_channel_server_packet",
+                    reinterpret_cast<void(*)(void)>(&fake_plugin_channel_server_packet));
+    no_stock.set_field("game.field.net_conn_node.client_id", offsetof(FakeConnNode, client_id));
+    no_stock.set_field("game.field.net_conn_node.decoder", offsetof(FakeConnNode, decoder));
+    ol::cr::ExportTable no_stock_exports;
+    ol_cr_register_noname(no_stock_exports.get(), no_stock.get());
+    auto no_stock_fn = no_stock_exports.find_by_ordinal<int32_t(intptr_t, intptr_t, intptr_t, intptr_t)>(193);
+    const uint8_t normal[] = {0x15, 0x16};
+    TestPacketSpan normal_span{normal, normal + sizeof(normal)};
+    CR_CHECK_EQ(no_stock_fn(decoder, reinterpret_cast<intptr_t>(&normal_span), 0, 0), 0);
+    CR_CHECK_EQ(no_stock_fn(decoder, reinterpret_cast<intptr_t>(&span), 0, 0), 0);
+    CR_CHECK_EQ(g_plugin_server_call.calls, 1);
+}
+
+extern "C" uint32_t ol_compat_tcpip_join_attempts(void);
+
+int g_session_start_calls = 0;
+static void* fake_join_session_start(int32_t, const char*, uint16_t) {
+    ++g_session_start_calls;
+    return &g_session_start_calls;
+}
+
+static void test_206_counts_join_attempts() {
+    std::fprintf(stderr, "206: every join attempt advances the counter, bound or not, across registrations\n");
+    reset_state();
+    g_log_levels.clear();
+    g_session_start_calls = 0;
+    const uint32_t before = ol_compat_tcpip_join_attempts();
+
+    ol::cr::Bindings bind = make_bindings();
+    bind.set_fn("game.fn.net_client_session_start", reinterpret_cast<void(*)(void)>(&fake_join_session_start));
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+    CR_CHECK_EQ(ol_compat_tcpip_join_attempts(), before);
+    auto fn = exports.find_by_ordinal<void*(int32_t, const char*, uint16_t)>(206);
+    CR_CHECK(fn(0, "127.0.0.1", 4000) == &g_session_start_calls);
+    CR_CHECK_EQ(ol_compat_tcpip_join_attempts(), before + 1u);
+    CR_CHECK(fn(1, nullptr, 4000) == &g_session_start_calls);
+    CR_CHECK_EQ(ol_compat_tcpip_join_attempts(), before + 2u);
+    CR_CHECK_EQ(g_session_start_calls, 2);
+
+    ol::cr::Bindings unbound = make_bindings();
+    unbound.set_fn("core.fn.log", reinterpret_cast<void(*)(void)>(&fake_core_log));
+    ol::cr::ExportTable unbound_exports;
+    ol_cr_register_noname(unbound_exports.get(), unbound.get());
+    CR_CHECK_EQ(ol_compat_tcpip_join_attempts(), before + 2u);
+    auto unbound_fn = unbound_exports.find_by_ordinal<void*(int32_t, const char*, uint16_t)>(206);
+    CR_CHECK(unbound_fn(0, "h", 4000) == nullptr);
+    CR_CHECK_EQ(ol_compat_tcpip_join_attempts(), before + 3u);
+    CR_CHECK_EQ(g_session_start_calls, 2);
+    CR_CHECK_EQ(g_log_levels, std::string("ERROR;"));
 }
 
 static void test_194_plugin_channel_inbound() {
@@ -5113,6 +5543,224 @@ static void test_103_plugin_layout_serving() {
     }
 }
 
+static std::vector<std::string> g_fake_child_layout_names;
+static int g_visit_child_calls = 0;
+static uint32_t g_visit_last_stock_panel = 0xFFFFFFFFu;
+static uint8_t g_visit_last_controller = 0xFFu;
+static std::vector<std::string> g_105_warn_logs;
+
+static uint8_t fake_visit_child_layouts(uint32_t stock_panel, uint8_t controller_layout,
+                                        void (*visitor)(const char*, void*), void* ud) {
+    ++g_visit_child_calls;
+    g_visit_last_stock_panel = stock_panel;
+    g_visit_last_controller = controller_layout;
+    if (visitor) {
+        for (const auto& name : g_fake_child_layout_names) {
+            visitor(name.c_str(), ud);
+        }
+    }
+    return g_fake_child_layout_names.empty() ? 0u : 1u;
+}
+
+static void fake_105_log(const char* level, const char* msg) {
+    if (level && std::strcmp(level, "WARN") == 0 && msg) {
+        g_105_warn_logs.emplace_back(msg);
+    }
+}
+
+static void reset_105_fakes() {
+    reset_panel_resource_fakes();
+    g_fake_child_layout_names.clear();
+    g_visit_child_calls = 0;
+    g_visit_last_stock_panel = 0xFFFFFFFFu;
+    g_visit_last_controller = 0xFFu;
+    g_105_warn_logs.clear();
+}
+
+static void test_105_child_layout_splicing() {
+    using Fn103 = bool(intptr_t, intptr_t, intptr_t, intptr_t);
+    using Fn105 = bool(intptr_t, intptr_t, intptr_t, intptr_t);
+
+    /* Multi-plugin splice onto trailing-comma MXL-style parent layout. */
+    {
+        reset_105_fakes();
+        g_fake_child_layout_names = {"PluginA/PanelA", "PluginB/PanelB"};
+        g_fake_resources.push_back({"data/global/ui/layouts/plugina/panelahd.json",
+                                    "\xEF\xBB\xBF  {\"type\":\"Widget\",\"name\":\"ChildA\"} \n"});
+        g_fake_resources.push_back({"data/global/ui/layouts/pluginb/panelbhd.json",
+                                    "{\"type\":\"Widget\",\"name\":\"ChildB\"}"});
+
+        ol::cr::Bindings b;
+        b.set_fn("core.fn.read_plugin_resource", reinterpret_cast<void(*)(void)>(&fake_read_plugin_resource));
+        b.set_fn("svc.panel.visit_child_layouts", reinterpret_cast<void(*)(void)>(&fake_visit_child_layouts));
+        b.set_fn("game.slot.build_layout", reinterpret_cast<void(*)(void)>(&fake_slot_build_layout));
+        b.set_fn("core.fn.log", reinterpret_cast<void(*)(void)>(&fake_105_log));
+        ol::cr::ExportTable exports;
+        ol_cr_register_noname(exports.get(), b.get());
+        auto fn105 = exports.find_by_ordinal<Fn105>(105);
+        CR_CHECK(fn105 != nullptr);
+        if (!fn105) return;
+
+        const std::string parent =
+            "{\n"
+            "  // trailing comma in parent layout\n"
+            "  \"type\": \"PlayerInventoryPanel\",\n"
+            "  \"fields\": { \"children\": [\"nested_ignored\"] },\n"
+            "  \"children\": [\n"
+            "    { \"type\": \"ButtonWidget\", \"name\": \"ExistingChild\" }, /* keep */\n"
+            "  ]\n"
+            "}";
+        const char* path = "Global\\UI\\Layouts\\PlayerInventoryExpansionLayoutHD.json";
+        CR_CHECK(fn105(0x42, reinterpret_cast<intptr_t>(parent.data()),
+                       static_cast<intptr_t>(parent.size()), reinterpret_cast<intptr_t>(path)));
+        CR_CHECK_EQ(g_visit_child_calls, 1);
+        CR_CHECK_EQ(g_visit_last_stock_panel, 1u);
+        CR_CHECK_EQ(g_visit_last_controller, uint8_t{0});
+        CR_CHECK_EQ(g_build_layout_calls, 1);
+        CR_CHECK(g_build_layout_bytes.find("\"ExistingChild\"") != std::string::npos);
+        CR_CHECK(g_build_layout_bytes.find("\"ChildA\"") != std::string::npos);
+        CR_CHECK(g_build_layout_bytes.find("\"ChildB\"") != std::string::npos);
+        CR_CHECK(g_build_layout_bytes.find(",,") == std::string::npos);
+        CR_CHECK(g_105_warn_logs.empty());
+    }
+
+    /* Parent without trailing comma and parent with no top-level children key. */
+    {
+        reset_105_fakes();
+        g_fake_child_layout_names = {"PluginA/PanelA"};
+        g_fake_resources.push_back({"data/global/ui/layouts/plugina/panelahd.json", "{\"name\":\"ChildA\"}"});
+
+        ol::cr::Bindings b;
+        b.set_fn("core.fn.read_plugin_resource", reinterpret_cast<void(*)(void)>(&fake_read_plugin_resource));
+        b.set_fn("svc.panel.visit_child_layouts", reinterpret_cast<void(*)(void)>(&fake_visit_child_layouts));
+        b.set_fn("game.slot.build_layout", reinterpret_cast<void(*)(void)>(&fake_slot_build_layout));
+        ol::cr::ExportTable exports;
+        ol_cr_register_noname(exports.get(), b.get());
+        auto fn105 = exports.find_by_ordinal<Fn105>(105);
+        CR_CHECK(fn105 != nullptr);
+        if (!fn105) return;
+
+        const std::string parent_no_comma = "{\"children\":[{\"name\":\"Existing\"}]}";
+        const char* path = "data/global/ui/layouts/playerinventoryoriginallayouthd.json";
+        CR_CHECK(fn105(1, reinterpret_cast<intptr_t>(parent_no_comma.data()),
+                       static_cast<intptr_t>(parent_no_comma.size()), reinterpret_cast<intptr_t>(path)));
+        CR_CHECK_EQ(g_build_layout_bytes,
+                    std::string("{\"children\":[{\"name\":\"Existing\"}, {\"name\":\"ChildA\"}]}"));
+
+        const std::string parent_no_children = "{\"type\":\"Panel\",\"nested\":{\"children\":[]}}";
+        CR_CHECK(fn105(1, reinterpret_cast<intptr_t>(parent_no_children.data()),
+                       static_cast<intptr_t>(parent_no_children.size()), reinterpret_cast<intptr_t>(path)));
+        CR_CHECK_EQ(g_build_layout_bytes,
+                    std::string("{\"type\":\"Panel\",\"nested\":{\"children\":[]}, \"children\": [{\"name\":\"ChildA\"}]}"));
+    }
+
+    /* Controller path prefers controller/<child>hd.json and falls back to <child>hd.json. */
+    {
+        reset_105_fakes();
+        g_fake_child_layout_names = {"PluginA/CtrlSpecific", "PluginB/SharedChild"};
+        g_fake_resources.push_back({"data/global/ui/layouts/controller/plugina/ctrlspecifichd.json",
+                                    "{\"name\":\"CtrlOnly\"}"});
+        g_fake_resources.push_back({"data/global/ui/layouts/plugina/ctrlspecifichd.json",
+                                    "{\"name\":\"KbmShadowed\"}"});
+        g_fake_resources.push_back({"data/global/ui/layouts/pluginb/sharedchildhd.json",
+                                    "{\"name\":\"FallbackShared\"}"});
+
+        ol::cr::Bindings b;
+        b.set_fn("core.fn.read_plugin_resource", reinterpret_cast<void(*)(void)>(&fake_read_plugin_resource));
+        b.set_fn("svc.panel.visit_child_layouts", reinterpret_cast<void(*)(void)>(&fake_visit_child_layouts));
+        b.set_fn("game.slot.build_layout", reinterpret_cast<void(*)(void)>(&fake_slot_build_layout));
+        ol::cr::ExportTable exports;
+        ol_cr_register_noname(exports.get(), b.get());
+        auto fn105 = exports.find_by_ordinal<Fn105>(105);
+        CR_CHECK(fn105 != nullptr);
+        if (!fn105) return;
+
+        const std::string parent = "{\"children\":[]}";
+        const char* path = "data/global/ui/layouts/controller/playerinventoryexpansionlayouthd.json";
+        CR_CHECK(fn105(2, reinterpret_cast<intptr_t>(parent.data()),
+                       static_cast<intptr_t>(parent.size()), reinterpret_cast<intptr_t>(path)));
+        CR_CHECK_EQ(g_visit_last_controller, uint8_t{1});
+        CR_CHECK(g_build_layout_bytes.find("\"CtrlOnly\"") != std::string::npos);
+        CR_CHECK(g_build_layout_bytes.find("\"KbmShadowed\"") == std::string::npos);
+        CR_CHECK(g_build_layout_bytes.find("\"FallbackShared\"") != std::string::npos);
+    }
+
+    /* Missing and malformed children are skipped with WARN without breaking valid siblings. */
+    {
+        reset_105_fakes();
+        g_fake_child_layout_names = {"Plugin/Missing", "Plugin/Malformed", "Plugin/Good"};
+        g_fake_resources.push_back({"data/global/ui/layouts/plugin/malformedhd.json", "not-an-object"});
+        g_fake_resources.push_back({"data/global/ui/layouts/plugin/goodhd.json", "{\"name\":\"Good\"}"});
+
+        ol::cr::Bindings b;
+        b.set_fn("core.fn.read_plugin_resource", reinterpret_cast<void(*)(void)>(&fake_read_plugin_resource));
+        b.set_fn("svc.panel.visit_child_layouts", reinterpret_cast<void(*)(void)>(&fake_visit_child_layouts));
+        b.set_fn("game.slot.build_layout", reinterpret_cast<void(*)(void)>(&fake_slot_build_layout));
+        b.set_fn("core.fn.log", reinterpret_cast<void(*)(void)>(&fake_105_log));
+        ol::cr::ExportTable exports;
+        ol_cr_register_noname(exports.get(), b.get());
+        auto fn105 = exports.find_by_ordinal<Fn105>(105);
+        CR_CHECK(fn105 != nullptr);
+        if (!fn105) return;
+
+        const std::string parent = "{\"children\":[]}";
+        const char* path = "data/global/ui/layouts/playerinventoryexpansionlayouthd.json";
+        CR_CHECK(fn105(3, reinterpret_cast<intptr_t>(parent.data()),
+                       static_cast<intptr_t>(parent.size()), reinterpret_cast<intptr_t>(path)));
+        CR_CHECK_EQ(g_build_layout_bytes, std::string("{\"children\":[{\"name\":\"Good\"}]}"));
+        CR_CHECK_EQ(g_105_warn_logs.size(), size_t{2});
+    }
+
+    /* Non-target layout passes through unmodified without visiting child layouts. */
+    {
+        reset_105_fakes();
+        g_fake_child_layout_names = {"Plugin/Good"};
+        g_fake_resources.push_back({"data/global/ui/layouts/plugin/goodhd.json", "{\"name\":\"Good\"}"});
+
+        ol::cr::Bindings b;
+        b.set_fn("core.fn.read_plugin_resource", reinterpret_cast<void(*)(void)>(&fake_read_plugin_resource));
+        b.set_fn("svc.panel.visit_child_layouts", reinterpret_cast<void(*)(void)>(&fake_visit_child_layouts));
+        b.set_fn("game.slot.build_layout", reinterpret_cast<void(*)(void)>(&fake_slot_build_layout));
+        ol::cr::ExportTable exports;
+        ol_cr_register_noname(exports.get(), b.get());
+        auto fn105 = exports.find_by_ordinal<Fn105>(105);
+        CR_CHECK(fn105 != nullptr);
+        if (!fn105) return;
+
+        const std::string parent = "{\"children\":[]}";
+        const char* path = "data/global/ui/layouts/characterselectpanelhd.json";
+        CR_CHECK(fn105(4, reinterpret_cast<intptr_t>(parent.data()),
+                       static_cast<intptr_t>(parent.size()), reinterpret_cast<intptr_t>(path)));
+        CR_CHECK_EQ(g_visit_child_calls, 0);
+        CR_CHECK_EQ(g_build_layout_bytes, parent);
+    }
+
+    /* NONAME_103 plugin-overridden stock layout routes through NONAME_105 and gets child injection. */
+    {
+        reset_105_fakes();
+        g_fake_child_layout_names = {"Plugin/Good"};
+        g_fake_resources.push_back({"data/global/ui/layouts/playerinventoryoriginallayouthd.json",
+                                    "{\"children\":[{\"name\":\"StockOverride\"}]}"});
+        g_fake_resources.push_back({"data/global/ui/layouts/plugin/goodhd.json", "{\"name\":\"Good\"}"});
+
+        ol::cr::Bindings b;
+        b.set_fn("core.fn.read_plugin_resource", reinterpret_cast<void(*)(void)>(&fake_read_plugin_resource));
+        b.set_fn("svc.panel.visit_child_layouts", reinterpret_cast<void(*)(void)>(&fake_visit_child_layouts));
+        b.set_fn("game.slot.build_layout", reinterpret_cast<void(*)(void)>(&fake_slot_build_layout));
+        ol::cr::ExportTable exports;
+        ol_cr_register_noname(exports.get(), b.get());
+        auto fn103 = exports.find_by_ordinal<Fn103>(103);
+        CR_CHECK(fn103 != nullptr);
+        if (!fn103) return;
+
+        const char* raw_path = "Global\\UI\\Layouts\\PlayerInventoryOriginalLayoutHD.json";
+        CR_CHECK(fn103(5, reinterpret_cast<intptr_t>(&raw_path), 0, 0));
+        CR_CHECK_EQ(g_visit_child_calls, 1);
+        CR_CHECK_EQ(g_build_layout_bytes,
+                    std::string("{\"children\":[{\"name\":\"StockOverride\"}, {\"name\":\"Good\"}]}"));
+    }
+}
+
 static bool g_qol_enable_respec = false;
 static bool g_qol_always_new_maps = false;
 static bool g_qol_rotw_legacy_keybind = false;
@@ -5134,11 +5782,59 @@ static int32_t fake_qol_locale_lookup(const char* code) {
 static std::vector<int32_t> g_qol_set_text_calls;
 static std::vector<int32_t> g_qol_set_audio_calls;
 static uint32_t g_qol_cur_text_locale = 0xFFFFFFFFu;
+static uint32_t g_qol_cur_audio_locale = 0xFFFFFFFFu;
 static int32_t g_qol_default_text_locale = -1;
+static int g_qol_text_locale_calls = 0;
+static int g_qol_audio_locale_calls = 0;
+static ol::cr::noname::LocaleCode g_qol_settings_text_locale{};
+static ol::cr::noname::LocaleCode g_qol_settings_audio_locale{};
 static void fake_qol_set_text_locale(int32_t idx) { g_qol_set_text_calls.push_back(idx); }
 static void fake_qol_set_audio_locale(int32_t idx) { g_qol_set_audio_calls.push_back(idx); }
-static uint32_t fake_qol_text_locale() { return g_qol_cur_text_locale; }
+static uint32_t fake_qol_text_locale() { ++g_qol_text_locale_calls; return g_qol_cur_text_locale; }
+static uint32_t fake_qol_audio_locale() { ++g_qol_audio_locale_calls; return g_qol_cur_audio_locale; }
 static int32_t fake_qol_default_text_locale() { return g_qol_default_text_locale; }
+static ol::cr::noname::LocaleCode fake_qol_settings_text_locale() { return g_qol_settings_text_locale; }
+static ol::cr::noname::LocaleCode fake_qol_settings_audio_locale() { return g_qol_settings_audio_locale; }
+
+struct FakeGameString {
+    const char* data;
+    size_t size;
+    char buf[256];
+};
+
+struct FakeMpPanel {
+    uint8_t flags[16];
+    FakeGameString info_text;
+};
+
+static std::string g_qol_mp_initial_text;
+static bool g_qol_mp_null_data = false;
+static int g_qol_string_assign_calls = 0;
+static const char* g_qol_mod_name = nullptr;
+static const char* g_qol_session_game_id = nullptr;
+
+static const char* fake_qol_mp_panel_build_text_buf(void* panel) {
+    auto* p = static_cast<FakeMpPanel*>(panel);
+    const size_t n = std::min(g_qol_mp_initial_text.size(), sizeof(p->info_text.buf) - 1);
+    std::memcpy(p->info_text.buf, g_qol_mp_initial_text.data(), n);
+    p->info_text.buf[n] = '\0';
+    p->info_text.data = g_qol_mp_null_data ? nullptr : p->info_text.buf;
+    p->info_text.size = n;
+    return p->info_text.data ? p->info_text.data : "";
+}
+
+static void fake_qol_string_assign(void* str, const char* data, size_t size) {
+    ++g_qol_string_assign_calls;
+    auto* s = static_cast<FakeGameString*>(str);
+    const size_t n = std::min(size, sizeof(s->buf) - 1);
+    if (data && n > 0) std::memcpy(s->buf, data, n);
+    s->buf[n] = '\0';
+    s->data = s->buf;
+    s->size = n;
+}
+
+static const char* fake_qol_mod_name() { return g_qol_mod_name; }
+static const char* fake_qol_session_game_id() { return g_qol_session_game_id; }
 
 static void* g_qol_render_ctx = nullptr;
 static void* fake_qol_get_render_context() { return g_qol_render_ctx; }
@@ -5284,6 +5980,58 @@ static void test_111_locale_overrides() {
     CR_CHECK_EQ(g_qol_set_audio_calls.size(), size_t{1});
     CR_CHECK_EQ(g_qol_set_audio_calls[0], 5);
 
+    // Audio locale only defaults preserved text locale to 0 (enUS) when default_text_locale is also invalid.
+    g_qol_set_text_calls.clear();
+    g_qol_set_audio_calls.clear();
+    g_qol_cur_text_locale = 0xFFFFFFFFu;
+    g_qol_default_text_locale = -1;
+    fn_111(0, nullptr, params);
+    CR_CHECK_EQ(g_qol_set_text_calls.size(), size_t{1});
+    CR_CHECK_EQ(g_qol_set_text_calls[0], 0);
+    CR_CHECK_EQ(g_qol_set_audio_calls.size(), size_t{1});
+    CR_CHECK_EQ(g_qol_set_audio_calls[0], 5);
+
+    // Settings-function locale bindings win over legacy config variables.
+    {
+        ol::cr::Bindings bs = make_bindings();
+        bind_forwards(bs);
+        bs.set_fn("game.fn.locale_code_to_index", reinterpret_cast<void(*)(void)>(&fake_qol_locale_lookup));
+        bs.set_fn("game.fn.set_text_locale", reinterpret_cast<void(*)(void)>(&fake_qol_set_text_locale));
+        bs.set_fn("game.fn.set_audio_locale", reinterpret_cast<void(*)(void)>(&fake_qol_set_audio_locale));
+        bs.set_fn("game.fn.text_locale", reinterpret_cast<void(*)(void)>(&fake_qol_text_locale));
+        bs.set_fn("core.settings.text_locale", reinterpret_cast<void(*)(void)>(&fake_qol_settings_text_locale));
+        bs.set_fn("core.settings.audio_locale", reinterpret_cast<void(*)(void)>(&fake_qol_settings_audio_locale));
+        bs.set_var("core.config.text_locale", text_cfg);
+        bs.set_var("core.config.audio_locale", audio_cfg);
+        ol::cr::ExportTable exp_s;
+        ol_cr_register_noname(exp_s.get(), bs.get());
+        auto fn_111_s = exp_s.find_by_ordinal<intptr_t(uint32_t, void*, void*)>(111);
+        CR_CHECK(fn_111_s != nullptr);
+        std::strcpy(text_cfg, "deDE");
+        std::strcpy(audio_cfg, "frFR");
+        g_qol_cur_text_locale = 0xFFFFFFFFu;
+        g_qol_settings_text_locale = {};
+        g_qol_settings_audio_locale = {};
+        std::strcpy(g_qol_settings_audio_locale.value, "koKR");
+        g_qol_set_text_calls.clear();
+        g_qol_set_audio_calls.clear();
+        fn_111_s(0, nullptr, params);
+        CR_CHECK_EQ(g_qol_set_text_calls.size(), size_t{1});
+        CR_CHECK_EQ(g_qol_set_text_calls[0], 0);
+        CR_CHECK_EQ(g_qol_set_audio_calls.size(), size_t{1});
+        CR_CHECK_EQ(g_qol_set_audio_calls[0], 5);
+
+        std::strcpy(g_qol_settings_text_locale.value, "frFR");
+        g_qol_set_text_calls.clear();
+        g_qol_set_audio_calls.clear();
+        fn_111_s(0, nullptr, params);
+        CR_CHECK_EQ(g_qol_set_text_calls.size(), size_t{1});
+        CR_CHECK_EQ(g_qol_set_text_calls[0], 3);
+        CR_CHECK_EQ(g_qol_set_audio_calls.size(), size_t{1});
+        CR_CHECK_EQ(g_qol_set_audio_calls[0], 5);
+    }
+    ol_cr_register_noname(exports.get(), b.get());
+
     // Both text_locale and audio_locale set: no extra preserve call.
     g_qol_set_text_calls.clear();
     g_qol_set_audio_calls.clear();
@@ -5378,6 +6126,200 @@ static void test_164_rotw_legacy_graphics_keybind() {
     CR_CHECK_EQ(ctx[16], uint8_t{0});
 }
 
+static void test_126_127_132_locale_settings() {
+    std::fprintf(stderr, "126/127/132: Configured text/audio locale overrides\n");
+    reset_state();
+    reset_locale_state();
+
+    char legacy_text[32] = {};
+    char legacy_audio[32] = {};
+
+    // Settings-function bindings override 126, 127, and 132 even when game getters are unbound.
+    {
+        ol::cr::Bindings b = make_bindings();
+        b.set_fn("core.fn.log", reinterpret_cast<void(*)(void)>(&fake_core_log));
+        b.set_fn("game.fn.locale_code_to_index", reinterpret_cast<void(*)(void)>(&fake_qol_locale_lookup));
+        b.set_fn("game.fn.set_text_locale", reinterpret_cast<void(*)(void)>(&fake_set_text_locale));
+        b.set_fn("game.fn.launcher_text_locale", reinterpret_cast<void(*)(void)>(&fake_launcher_locale));
+        b.set_fn("core.settings.text_locale", reinterpret_cast<void(*)(void)>(&fake_qol_settings_text_locale));
+        b.set_fn("core.settings.audio_locale", reinterpret_cast<void(*)(void)>(&fake_qol_settings_audio_locale));
+        b.set_var("core.config.text_locale", legacy_text);
+        b.set_var("core.config.audio_locale", legacy_audio);
+
+        ol::cr::ExportTable exports;
+        ol_cr_register_noname(exports.get(), b.get());
+        auto fn_126 = exports.find_by_ordinal<uint32_t(void)>(126);
+        auto fn_127 = exports.find_by_ordinal<uint32_t(void)>(127);
+        auto fn_132 = exports.find_by_ordinal<ApplyLocaleExport>(132);
+        CR_CHECK(fn_126 && fn_127 && fn_132);
+
+        std::strcpy(legacy_text, "deDE");
+        std::strcpy(legacy_audio, "deDE");
+        g_qol_settings_text_locale = {};
+        g_qol_settings_audio_locale = {};
+        std::strcpy(g_qol_settings_text_locale.value, "frFR");
+        std::strcpy(g_qol_settings_audio_locale.value, "koKR");
+        g_launcher_locale = 8;
+
+        CR_CHECK_EQ(fn_126(), static_cast<uint32_t>(3));
+        CR_CHECK_EQ(fn_127(), static_cast<uint32_t>(5));
+        fn_132(1);
+        CR_CHECK_EQ(g_locale_applied.size(), size_t{1});
+        CR_CHECK_EQ(g_locale_applied[0], 3);
+        CR_CHECK(g_log_text.empty());
+
+        // Empty settings value does not fall back to legacy config variables.
+        g_qol_settings_text_locale.value[0] = '\0';
+        g_qol_settings_audio_locale.value[0] = '\0';
+        fn_132(1);
+        CR_CHECK_EQ(g_locale_applied.back(), 8);
+        CR_CHECK_EQ(fn_126(), 0xFFFFFFFFu);
+        CR_CHECK_EQ(fn_127(), 0xFFFFFFFFu);
+    }
+
+    // With game getters bound, empty settings fall through cleanly and valid settings short-circuit them.
+    {
+        g_log_levels.clear();
+        g_log_text.clear();
+        g_qol_text_locale_calls = 0;
+        g_qol_audio_locale_calls = 0;
+        g_qol_cur_text_locale = 4;
+        g_qol_cur_audio_locale = 7;
+
+        ol::cr::Bindings b = make_bindings();
+        b.set_fn("core.fn.log", reinterpret_cast<void(*)(void)>(&fake_core_log));
+        b.set_fn("game.fn.locale_code_to_index", reinterpret_cast<void(*)(void)>(&fake_qol_locale_lookup));
+        b.set_fn("game.fn.text_locale", reinterpret_cast<void(*)(void)>(&fake_qol_text_locale));
+        b.set_fn("game.fn.audio_locale", reinterpret_cast<void(*)(void)>(&fake_qol_audio_locale));
+        b.set_fn("core.settings.text_locale", reinterpret_cast<void(*)(void)>(&fake_qol_settings_text_locale));
+        b.set_fn("core.settings.audio_locale", reinterpret_cast<void(*)(void)>(&fake_qol_settings_audio_locale));
+
+        ol::cr::ExportTable exports;
+        ol_cr_register_noname(exports.get(), b.get());
+        auto fn_126 = exports.find_by_ordinal<uint32_t(void)>(126);
+        auto fn_127 = exports.find_by_ordinal<uint32_t(void)>(127);
+
+        std::strcpy(g_qol_settings_text_locale.value, "deDE");
+        std::strcpy(g_qol_settings_audio_locale.value, "frFR");
+        CR_CHECK_EQ(fn_126(), static_cast<uint32_t>(2));
+        CR_CHECK_EQ(fn_127(), static_cast<uint32_t>(3));
+        CR_CHECK_EQ(g_qol_text_locale_calls, 0);
+        CR_CHECK_EQ(g_qol_audio_locale_calls, 0);
+
+        g_qol_settings_text_locale.value[0] = '\0';
+        g_qol_settings_audio_locale.value[0] = '\0';
+        CR_CHECK_EQ(fn_126(), static_cast<uint32_t>(4));
+        CR_CHECK_EQ(fn_127(), static_cast<uint32_t>(7));
+        CR_CHECK_EQ(g_qol_text_locale_calls, 1);
+        CR_CHECK_EQ(g_qol_audio_locale_calls, 1);
+
+        // Invalid codes warn and fall through to game getters (preserving kLocaleNone).
+        g_qol_cur_text_locale = 0xFFFFFFFFu;
+        g_qol_cur_audio_locale = 0xFFFFFFFFu;
+        std::strcpy(g_qol_settings_text_locale.value, "xxXX");
+        std::strcpy(g_qol_settings_audio_locale.value, "yyYY");
+        CR_CHECK_EQ(fn_126(), 0xFFFFFFFFu);
+        CR_CHECK_EQ(fn_127(), 0xFFFFFFFFu);
+        CR_CHECK_EQ(g_log_levels, std::string("WARN;WARN;"));
+    }
+
+    // Legacy core.config.*_locale fallback works for 126 and 127 when settings functions are unbound.
+    {
+        g_qol_text_locale_calls = 0;
+        g_qol_audio_locale_calls = 0;
+        g_qol_cur_text_locale = 1;
+        g_qol_cur_audio_locale = 2;
+
+        ol::cr::Bindings b = make_bindings();
+        b.set_fn("game.fn.locale_code_to_index", reinterpret_cast<void(*)(void)>(&fake_qol_locale_lookup));
+        b.set_fn("game.fn.text_locale", reinterpret_cast<void(*)(void)>(&fake_qol_text_locale));
+        b.set_fn("game.fn.audio_locale", reinterpret_cast<void(*)(void)>(&fake_qol_audio_locale));
+        b.set_var("core.config.text_locale", legacy_text);
+        b.set_var("core.config.audio_locale", legacy_audio);
+
+        ol::cr::ExportTable exports;
+        ol_cr_register_noname(exports.get(), b.get());
+        auto fn_126 = exports.find_by_ordinal<uint32_t(void)>(126);
+        auto fn_127 = exports.find_by_ordinal<uint32_t(void)>(127);
+
+        std::strcpy(legacy_text, "frFR");
+        std::strcpy(legacy_audio, "koKR");
+        CR_CHECK_EQ(fn_126(), static_cast<uint32_t>(3));
+        CR_CHECK_EQ(fn_127(), static_cast<uint32_t>(5));
+        CR_CHECK_EQ(g_qol_text_locale_calls, 0);
+        CR_CHECK_EQ(g_qol_audio_locale_calls, 0);
+
+        legacy_text[0] = '\0';
+        legacy_audio[0] = '\0';
+        CR_CHECK_EQ(fn_126(), static_cast<uint32_t>(1));
+        CR_CHECK_EQ(fn_127(), static_cast<uint32_t>(2));
+    }
+
+    // Audio-only override in 111 preserves text locale across the one-shot startup
+    // audio->text sync call to 132, while still allowing subsequent explicit changes.
+    {
+        reset_forward_state();
+        g_qol_settings_text_locale = {};
+        g_qol_settings_audio_locale = {};
+        g_qol_cur_text_locale = 0xFFFFFFFFu;
+        g_qol_default_text_locale = -1;
+        g_qol_set_text_calls.clear();
+        g_qol_set_audio_calls.clear();
+
+        ol::cr::Bindings b = make_bindings();
+        bind_forwards(b);
+        b.set_fn("game.fn.locale_code_to_index", reinterpret_cast<void(*)(void)>(&fake_qol_locale_lookup));
+        b.set_fn("game.fn.set_text_locale", reinterpret_cast<void(*)(void)>(&fake_qol_set_text_locale));
+        b.set_fn("game.fn.set_audio_locale", reinterpret_cast<void(*)(void)>(&fake_qol_set_audio_locale));
+        b.set_fn("game.fn.text_locale", reinterpret_cast<void(*)(void)>(&fake_qol_text_locale));
+        b.set_fn("game.fn.default_text_locale", reinterpret_cast<void(*)(void)>(&fake_qol_default_text_locale));
+        b.set_fn("core.settings.text_locale", reinterpret_cast<void(*)(void)>(&fake_qol_settings_text_locale));
+        b.set_fn("core.settings.audio_locale", reinterpret_cast<void(*)(void)>(&fake_qol_settings_audio_locale));
+
+        ol::cr::ExportTable exports;
+        ol_cr_register_noname(exports.get(), b.get());
+        auto fn_111 = exports.find_by_ordinal<intptr_t(uint32_t, void*, void*)>(111);
+        auto fn_132 = exports.find_by_ordinal<void(int32_t)>(132);
+        CR_CHECK(fn_111 != nullptr);
+        CR_CHECK(fn_132 != nullptr);
+
+        uint8_t params[64] = {};
+        std::strcpy(g_qol_settings_audio_locale.value, "deDE"); // index 2 in fake_qol_locale_lookup
+        fn_111(0, nullptr, params);
+        CR_CHECK_EQ(g_qol_set_text_calls.size(), size_t{1});
+        CR_CHECK_EQ(g_qol_set_text_calls[0], 0);
+        CR_CHECK_EQ(g_qol_set_audio_calls.size(), size_t{1});
+        CR_CHECK_EQ(g_qol_set_audio_calls[0], 2);
+
+        // An earlier matching Settings load (0 == preserved) keeps the one-shot guard intact.
+        fn_132(0);
+        CR_CHECK_EQ(g_qol_set_text_calls.size(), size_t{2});
+        CR_CHECK_EQ(g_qol_set_text_calls[1], 0);
+
+        // Startup audio->text sync (2 == audio_idx) is overridden back to preserved 0 and consumed.
+        fn_132(2);
+        CR_CHECK_EQ(g_qol_set_text_calls.size(), size_t{3});
+        CR_CHECK_EQ(g_qol_set_text_calls[2], 0);
+
+        // A later explicit user change in Options to 2 succeeds now that the guard was consumed.
+        fn_132(2);
+        CR_CHECK_EQ(g_qol_set_text_calls.size(), size_t{4});
+        CR_CHECK_EQ(g_qol_set_text_calls[3], 2);
+
+        // Re-arming via 111 followed by an unrelated explicit selection clears the guard.
+        g_qol_set_text_calls.clear();
+        fn_111(0, nullptr, params);
+        CR_CHECK_EQ(g_qol_set_text_calls.size(), size_t{1});
+        CR_CHECK_EQ(g_qol_set_text_calls[0], 0);
+        fn_132(3);
+        CR_CHECK_EQ(g_qol_set_text_calls.size(), size_t{2});
+        CR_CHECK_EQ(g_qol_set_text_calls[1], 3);
+        fn_132(2);
+        CR_CHECK_EQ(g_qol_set_text_calls.size(), size_t{3});
+        CR_CHECK_EQ(g_qol_set_text_calls[2], 2);
+    }
+}
+
 static void test_214_automap_flags() {
     std::fprintf(stderr, "214: MultiplayerPanelText automap HUD flags\n");
     reset_state();
@@ -5402,27 +6344,33 @@ static void test_214_automap_flags() {
     uint8_t lp[16] = {};
     g_qol_launch_params = lp;
 
-    // TCP/IP (game_mode == 8): show_game_ip_address is applied.
-    lp[5] = 8;
-    g_qol_automap = ol::cr::noname::AutomapSettings{false, true, false, true, true, true, true};
-    std::memset(panel, 0x55, sizeof(panel));
-    CR_CHECK(std::strcmp(fn_214(panel), "panel-text") == 0);
-    CR_CHECK_EQ(panel[2], uint8_t{0});
-    CR_CHECK_EQ(panel[4], uint8_t{1});
-    CR_CHECK_EQ(panel[6], uint8_t{0});
-    CR_CHECK_EQ(panel[8], uint8_t{1});
-    CR_CHECK_EQ(panel[10], uint8_t{1});
+    // TCP/IP and LAN host modes (5 and 7): show_game_ip_address is enabled.
+    for (uint32_t mode : {5u, 7u}) {
+        std::memset(lp, 0, sizeof(lp));
+        std::memcpy(lp + 5, &mode, sizeof(mode));
+        g_qol_automap = ol::cr::noname::AutomapSettings{false, true, false, true, true, true, true};
+        std::memset(panel, 0x55, sizeof(panel));
+        CR_CHECK(std::strcmp(fn_214(panel), "panel-text") == 0);
+        CR_CHECK_EQ(panel[2], uint8_t{0});
+        CR_CHECK_EQ(panel[4], uint8_t{1});
+        CR_CHECK_EQ(panel[6], uint8_t{0});
+        CR_CHECK_EQ(panel[8], uint8_t{1});
+        CR_CHECK_EQ(panel[10], uint8_t{1});
+    }
 
-    // Non-TCP/IP (game_mode != 8): show_game_ip_address is forced off.
-    lp[5] = 1;
-    g_qol_automap = ol::cr::noname::AutomapSettings{true, false, true, true, false, true, true};
-    std::memset(panel, 0x55, sizeof(panel));
-    CR_CHECK(std::strcmp(fn_214(panel), "panel-text") == 0);
-    CR_CHECK_EQ(panel[2], uint8_t{1});
-    CR_CHECK_EQ(panel[4], uint8_t{0});
-    CR_CHECK_EQ(panel[6], uint8_t{1});
-    CR_CHECK_EQ(panel[8], uint8_t{0});
-    CR_CHECK_EQ(panel[10], uint8_t{0});
+    // Other game modes (0, 1, 2, 8): show_game_ip_address is forced off.
+    for (uint32_t mode : {0u, 1u, 2u, 8u}) {
+        std::memset(lp, 0, sizeof(lp));
+        std::memcpy(lp + 5, &mode, sizeof(mode));
+        g_qol_automap = ol::cr::noname::AutomapSettings{true, false, true, true, false, true, true};
+        std::memset(panel, 0x55, sizeof(panel));
+        CR_CHECK(std::strcmp(fn_214(panel), "panel-text") == 0);
+        CR_CHECK_EQ(panel[2], uint8_t{1});
+        CR_CHECK_EQ(panel[4], uint8_t{0});
+        CR_CHECK_EQ(panel[6], uint8_t{1});
+        CR_CHECK_EQ(panel[8], uint8_t{0});
+        CR_CHECK_EQ(panel[10], uint8_t{0});
+    }
 
     // Unbound settings/fields leave panel untouched.
     ol::cr::Bindings bare = make_bindings();
@@ -5434,6 +6382,1821 @@ static void test_214_automap_flags() {
     CR_CHECK(std::strcmp(bare_214(panel), "panel-text") == 0);
     CR_CHECK_EQ(panel[2], uint8_t{0x77});
     CR_CHECK_EQ(panel[8], uint8_t{0x77});
+}
+
+static void test_214_automap_post_process() {
+    std::fprintf(stderr, "214: MultiplayerPanelText post-processing (ROTW, game ID, current mod)\n");
+    reset_state();
+
+    auto make_post_bindings = [](bool bind_mod, bool bind_game_id, bool bind_string_ops) {
+        ol::cr::Bindings b = make_bindings();
+        b.set_fn("game.fn.mp_panel_build_text", reinterpret_cast<void(*)(void)>(&fake_qol_mp_panel_build_text_buf));
+        b.set_fn("core.settings.automap", reinterpret_cast<void(*)(void)>(&fake_qol_automap));
+        if (bind_string_ops) {
+            b.set_field("game.field.mp_panel.info_text", static_cast<intptr_t>(offsetof(FakeMpPanel, info_text)));
+            b.set_field("game.field.string.data", static_cast<intptr_t>(offsetof(FakeGameString, data)));
+            b.set_field("game.field.string.size", static_cast<intptr_t>(offsetof(FakeGameString, size)));
+            b.set_fn("game.fn.string_assign", reinterpret_cast<void(*)(void)>(&fake_qol_string_assign));
+        }
+        if (bind_mod) {
+            b.set_fn("core.mod.name", reinterpret_cast<void(*)(void)>(&fake_qol_mod_name));
+        }
+        if (bind_game_id) {
+            b.set_fn("core.session.game_id", reinterpret_cast<void(*)(void)>(&fake_qol_session_game_id));
+        }
+        return b;
+    };
+
+    ol::cr::Bindings b = make_post_bindings(true, true, true);
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), b.get());
+    auto fn_214 = exports.find_by_ordinal<const char*(void*)>(214);
+    CR_CHECK(fn_214 != nullptr);
+
+    FakeMpPanel panel{};
+    g_qol_mp_null_data = false;
+
+    // Exact-line "Garden" rewrites to "ROTW"; non-exact lines stay untouched.
+    g_qol_automap = ol::cr::noname::AutomapSettings{true, false, true, false, true, false, false};
+    g_qol_mod_name = "TestMod";
+    g_qol_session_game_id = "4242";
+    g_qol_mp_initial_text = "Rogue Encampment\nGarden\nNormal";
+    g_qol_string_assign_calls = 0;
+    const char* out = fn_214(&panel);
+    CR_CHECK_EQ(g_qol_string_assign_calls, 1);
+    CR_CHECK(out == panel.info_text.data);
+    CR_CHECK_EQ(std::string(out), std::string("Rogue Encampment\nROTW\nNormal"));
+
+    g_qol_mp_initial_text = "Garden Path\nNormal";
+    g_qol_string_assign_calls = 0;
+    out = fn_214(&panel);
+    CR_CHECK_EQ(g_qol_string_assign_calls, 0);
+    CR_CHECK_EQ(std::string(out), std::string("Garden Path\nNormal"));
+
+    // show_game_id inserts right after "Game: " line when present, or appends when absent.
+    g_qol_automap = ol::cr::noname::AutomapSettings{true, false, true, false, false, true, false};
+    g_qol_session_game_id = "4242";
+    g_qol_mp_initial_text = "Rogue Encampment\nGame: Room1\nNormal";
+    g_qol_string_assign_calls = 0;
+    out = fn_214(&panel);
+    CR_CHECK_EQ(g_qol_string_assign_calls, 1);
+    CR_CHECK_EQ(std::string(out), std::string("Rogue Encampment\nGame: Room1\nID: 4242\nNormal"));
+
+    g_qol_mp_initial_text = "Rogue Encampment\nNormal";
+    g_qol_string_assign_calls = 0;
+    out = fn_214(&panel);
+    CR_CHECK_EQ(g_qol_string_assign_calls, 1);
+    CR_CHECK_EQ(std::string(out), std::string("Rogue Encampment\nNormal\nID: 4242"));
+
+    // Empty or null session game_id omits the ID line even when show_game_id is true.
+    g_qol_session_game_id = "";
+    g_qol_mp_initial_text = "Rogue Encampment\nNormal";
+    g_qol_string_assign_calls = 0;
+    out = fn_214(&panel);
+    CR_CHECK_EQ(g_qol_string_assign_calls, 0);
+    CR_CHECK_EQ(std::string(out), std::string("Rogue Encampment\nNormal"));
+
+    g_qol_session_game_id = nullptr;
+    g_qol_string_assign_calls = 0;
+    out = fn_214(&panel);
+    CR_CHECK_EQ(g_qol_string_assign_calls, 0);
+    CR_CHECK_EQ(std::string(out), std::string("Rogue Encampment\nNormal"));
+
+    // show_current_mod appends active mod name, or "OpenLoader" when empty or null.
+    g_qol_automap = ol::cr::noname::AutomapSettings{true, false, true, false, false, false, true};
+    g_qol_mod_name = "TestMod";
+    g_qol_mp_initial_text = "Rogue Encampment\nNormal";
+    g_qol_string_assign_calls = 0;
+    out = fn_214(&panel);
+    CR_CHECK_EQ(g_qol_string_assign_calls, 1);
+    CR_CHECK_EQ(std::string(out), std::string("Rogue Encampment\nNormal\nTestMod"));
+
+    g_qol_mod_name = "";
+    g_qol_string_assign_calls = 0;
+    out = fn_214(&panel);
+    CR_CHECK_EQ(g_qol_string_assign_calls, 1);
+    CR_CHECK_EQ(std::string(out), std::string("Rogue Encampment\nNormal\nOpenLoader"));
+
+    g_qol_mod_name = nullptr;
+    g_qol_string_assign_calls = 0;
+    out = fn_214(&panel);
+    CR_CHECK_EQ(g_qol_string_assign_calls, 1);
+    CR_CHECK_EQ(std::string(out), std::string("Rogue Encampment\nNormal\nOpenLoader"));
+
+    // Combined: Garden rewrite, trailing newline trim, show_game_id, and show_current_mod.
+    g_qol_automap = ol::cr::noname::AutomapSettings{true, false, true, false, true, true, true};
+    g_qol_mod_name = "TestMod";
+    g_qol_session_game_id = "7777";
+    g_qol_mp_initial_text = "Game: Alpha\nGarden\nHell\n";
+    g_qol_string_assign_calls = 0;
+    out = fn_214(&panel);
+    CR_CHECK_EQ(g_qol_string_assign_calls, 1);
+    CR_CHECK_EQ(std::string(out), std::string("Game: Alpha\nID: 7777\nROTW\nHell\nTestMod"));
+
+    // Empty initial info_text (both empty string and null data pointer).
+    g_qol_mp_initial_text.clear();
+    g_qol_string_assign_calls = 0;
+    out = fn_214(&panel);
+    CR_CHECK_EQ(g_qol_string_assign_calls, 1);
+    CR_CHECK_EQ(std::string(out), std::string("ID: 7777\nTestMod"));
+
+    g_qol_mp_null_data = true;
+    g_qol_string_assign_calls = 0;
+    out = fn_214(&panel);
+    g_qol_mp_null_data = false;
+    CR_CHECK_EQ(g_qol_string_assign_calls, 1);
+    CR_CHECK_EQ(std::string(out), std::string("ID: 7777\nTestMod"));
+
+    // Unbound core.mod.name falls back to "OpenLoader"; unbound core.session.game_id omits ID.
+    {
+        ol::cr::Bindings b_unb = make_post_bindings(false, false, true);
+        ol::cr::ExportTable exp_unb;
+        ol_cr_register_noname(exp_unb.get(), b_unb.get());
+        auto fn_unb = exp_unb.find_by_ordinal<const char*(void*)>(214);
+        g_qol_automap = ol::cr::noname::AutomapSettings{true, false, true, false, false, true, true};
+        g_qol_mp_initial_text = "Game: Beta\nNormal";
+        g_qol_string_assign_calls = 0;
+        out = fn_unb(&panel);
+        CR_CHECK_EQ(g_qol_string_assign_calls, 1);
+        CR_CHECK_EQ(std::string(out), std::string("Game: Beta\nNormal\nOpenLoader"));
+    }
+
+    // Unbound info_text/string_assign skips post-processing and returns raw builder text.
+    {
+        ol::cr::Bindings b_nostr = make_post_bindings(true, true, false);
+        ol::cr::ExportTable exp_nostr;
+        ol_cr_register_noname(exp_nostr.get(), b_nostr.get());
+        auto fn_nostr = exp_nostr.find_by_ordinal<const char*(void*)>(214);
+        g_qol_automap = ol::cr::noname::AutomapSettings{true, false, true, false, true, true, true};
+        g_qol_mp_initial_text = "Garden";
+        g_qol_string_assign_calls = 0;
+        out = fn_nostr(&panel);
+        CR_CHECK_EQ(g_qol_string_assign_calls, 0);
+        CR_CHECK_EQ(std::string(out), std::string("Garden"));
+    }
+
+    // Localized string-table entries are used for game ID label, vanilla mod label, and game-name prefix.
+    {
+        struct StringStoreResetGuard {
+            ~StringStoreResetGuard() {
+                (void)ol_cr_set_plugin_string_sources(nullptr, 0);
+                auto& st = ol::cr::tables::get_store(0);
+                std::lock_guard<std::mutex> lk(st.mtx);
+                st.by_key.clear();
+                st.native_by_key.clear();
+                st.id_to_key.clear();
+                st.id_text_cache.clear();
+                st.pool_cursor = 1;
+                st.loaded = false;
+            }
+        } reset_guard;
+
+        {
+            auto& st = ol::cr::tables::get_store(0);
+            std::lock_guard<std::mutex> lk(st.mtx);
+            st.native_by_key["d2r:automapgame"] = {"Game: ", 1, true, true};
+        }
+        static constexpr char kLocJson[] =
+            "["
+            "{\"Key\":\"d2rloader:D2RLoaderAutomapGameId\",\"enUS\":\"Partie ID\"},"
+            "{\"Key\":\"d2rloader:D2RLoaderAutomapVanilla\",\"enUS\":\"Mode Base\"},"
+            "{\"Key\":\"d2r:automapgame\",\"enUS\":\"Partie : \"}"
+            "]";
+        const ol_plugin_string_source src[] = {{
+            "testloc",
+            "data/local/lng/strings/testloc/automap.json",
+            kLocJson,
+            sizeof(kLocJson) - 1,
+        }};
+        CR_CHECK_EQ(ol_cr_set_plugin_string_sources(src, 1), 1);
+
+        ol::cr::ExportTable exp_loc;
+        ol_cr_register_noname(exp_loc.get(), b.get());
+        auto fn_loc = exp_loc.find_by_ordinal<const char*(void*)>(214);
+        CR_CHECK(fn_loc != nullptr);
+
+        g_qol_automap = ol::cr::noname::AutomapSettings{true, false, true, false, true, true, true};
+        g_qol_session_game_id = "8888";
+        g_qol_mod_name = "";
+        g_qol_mp_initial_text = "Camp des Rogues\nPartie : Salon1\nGarden\nEnfer";
+        g_qol_string_assign_calls = 0;
+        out = fn_loc(&panel);
+        CR_CHECK_EQ(g_qol_string_assign_calls, 1);
+        CR_CHECK(out == panel.info_text.data);
+        CR_CHECK_EQ(std::string(out),
+                    std::string("Camp des Rogues\nPartie : Salon1\nPartie ID: 8888\nROTW\nEnfer\nMode Base"));
+
+        // Non-matching English prefix appends the localized game ID instead of inserting after it.
+        g_qol_mp_initial_text = "Camp des Rogues\nGame: Salon1\nEnfer";
+        g_qol_string_assign_calls = 0;
+        out = fn_loc(&panel);
+        CR_CHECK_EQ(g_qol_string_assign_calls, 1);
+        CR_CHECK_EQ(std::string(out),
+                    std::string("Camp des Rogues\nGame: Salon1\nEnfer\nPartie ID: 8888\nMode Base"));
+    }
+    CR_CHECK(ol::cr::tables::text_lookup("d2r", "d2rloader:D2RLoaderAutomapGameId", true) == nullptr);
+    CR_CHECK(ol::cr::tables::text_lookup("d2r", "d2rloader:D2RLoaderAutomapVanilla", true) == nullptr);
+    CR_CHECK(ol::cr::tables::text_lookup("d2r", "d2r:automapgame", true) == nullptr);
+}
+
+namespace {
+
+struct TestControllerRouteWire {
+    uint32_t structSize;
+    uint32_t placement;
+    uint32_t flags;
+    uint32_t reserved;
+    const char* panelName;
+    const char* labelKey;
+    uint8_t dirty;
+    uint8_t applied;
+    uint8_t active;
+    uint8_t reserved2[5];
+};
+
+using TestControllerRouteVisitorFn = void (*)(const TestControllerRouteWire*, void*);
+
+constexpr intptr_t kCrStringInlineCap = 15;
+constexpr intptr_t kCrAllocFreeSlot = 4;
+constexpr int32_t kCrPanelChar = 10;
+constexpr int32_t kCrPanelInventory = 11;
+constexpr int32_t kCrPanelSkills = 12;
+constexpr int32_t kCrPanelQuest = 13;
+constexpr int32_t kCrPanelParty = 14;
+constexpr int32_t kCrPanelMerc = 15;
+constexpr int32_t kCrActionAccept = 0;
+constexpr int32_t kCrActionCancel = 1;
+constexpr int32_t kCrActionPrevTab = 19;
+constexpr int32_t kCrActionNextTab = 20;
+constexpr int32_t kCrActionToggleMenu = 21;
+
+struct CrFakeGameString {
+    char* data;
+    uint64_t size;
+    uint64_t capacity;
+    char inline_buffer[kCrStringInlineCap + 1];
+};
+
+struct CrFakeTabBar {
+    uint8_t visible;
+    int32_t hovered_tab_index;
+    int32_t tab_count;
+    uint8_t tab_enabled[8];
+};
+
+struct CrFakeOverlay {
+    uint8_t visible;
+    uint32_t single_bg_frame;
+    uint32_t dual_bg_frame;
+    void* switcher_tabs;
+};
+
+struct CrFakeSwitcher {
+    uint8_t visible;
+    int32_t panels[8];
+    int32_t panel_count;
+    int32_t active_index;
+};
+
+struct CrFakeCustomPanel {
+    uint8_t visible;
+};
+static_assert(offsetof(CrFakeSwitcher, visible) == offsetof(CrFakeCustomPanel, visible));
+
+struct CrFakeFocusManager {
+    uint8_t text_input_active;
+};
+
+struct CrFakeInputEvent {
+    int32_t action;
+    uint8_t is_repeat;
+};
+
+struct CrFakeUiMessage {
+    char target[64];
+    char command[64];
+    void* text_payload;
+};
+
+struct CrAddedTab {
+    bool is_custom = false;
+    int32_t panel_id = -1;
+    std::string panel_name;
+    std::string label;
+    bool opt_was_empty = false;
+};
+
+struct CrFixture {
+    int root_sentinel = 1;
+    void* root_ui = &root_sentinel;
+    CrFakeTabBar tab_bar{};
+    CrFakeOverlay overlay{};
+    CrFakeSwitcher switcher{};
+    CrFakeSwitcher alt_switcher{};
+    CrFakeCustomPanel custom_panel{};
+    CrFakeFocusManager focus_mgr{};
+
+    bool has_route = false;
+    uint32_t route_placement = 1u;
+    uint32_t route_flags = 1u;
+    std::string route_panel_name = "CustomPagePanel";
+    std::string route_label_key = "test:CustomTabLabel";
+    uint8_t route_dirty = 0u;
+    uint8_t route_applied = 0u;
+    uint8_t route_active = 1u;
+
+    uint8_t set_route_active_return = 1u;
+    bool modal_blocked = false;
+    bool tab_bar_hovered = false;
+    bool lookup_returns_value = true;
+    std::string lookup_value = "Custom Tab";
+
+    int visit_calls = 0;
+    std::vector<uint8_t> visit_clear_dirty_args;
+    std::vector<uint8_t> set_route_active_args;
+    std::vector<CrAddedTab> tabs;
+    int clear_tabs_calls = 0;
+    int show_active_tab_bar_calls = 0;
+    std::vector<uint32_t> refresh_frames;
+    std::vector<void*> focus_calls;
+    std::vector<void*> unfocus_calls;
+    std::vector<std::pair<int32_t, bool>> select_tab_calls;
+    std::vector<std::pair<int32_t, bool>> highlight_tab_calls;
+    std::vector<std::pair<int32_t, bool>> set_active_index_calls;
+    std::vector<std::pair<int32_t, bool>> open_panel_calls;
+    std::vector<std::pair<int32_t, bool>> close_panel_calls;
+    int consume_message_calls = 0;
+    int fn_187_calls = 0;
+    int fn_188_calls = 0;
+    int fn_189_calls = 0;
+    int fn_190_calls = 0;
+    int fn_1068_calls = 0;
+    int heap_allocs = 0;
+    int heap_frees = 0;
+    std::vector<std::string> log_levels;
+    std::vector<std::string> log_messages;
+
+    // Populated by fn_188 before RebuildSwitcherTabs snapshots stock_enabled.
+    uint8_t stock_enabled_on_show[8] = {1, 1, 1, 1, 1, 1, 1, 1};
+    bool set_active_index_triggers_1068 = false;
+    void (*hook_1068)(void*) = nullptr;
+    bool use_alt_switcher = false;
+};
+
+CrFixture* g_cr = nullptr;
+
+void cr_fake_alloc_free(void* /*allocator*/, void* ptr) {
+    if (g_cr) ++g_cr->heap_frees;
+    delete[] static_cast<char*>(ptr);
+}
+
+void* g_cr_alloc_vtable[kCrAllocFreeSlot + 1] = {};
+void** g_cr_allocator = g_cr_alloc_vtable;
+
+void* cr_fake_default_allocator() {
+    g_cr_alloc_vtable[kCrAllocFreeSlot] = reinterpret_cast<void*>(&cr_fake_alloc_free);
+    return &g_cr_allocator;
+}
+
+void cr_fake_string_assign(void* str, const char* data, size_t len) {
+    auto* s = static_cast<CrFakeGameString*>(str);
+    constexpr uint64_t kNotOwned = uint64_t{1} << 63;
+    if (len > static_cast<size_t>(kCrStringInlineCap)) {
+        char* heap = new char[len + 1];
+        if (len > 0) std::memcpy(heap, data, len);
+        heap[len] = '\0';
+        s->data = heap;
+        s->size = len;
+        s->capacity = len;
+        if (g_cr) ++g_cr->heap_allocs;
+    } else {
+        if (len > 0) std::memcpy(s->inline_buffer, data, len);
+        s->inline_buffer[len] = '\0';
+        s->data = s->inline_buffer;
+        s->size = len;
+        s->capacity = static_cast<uint64_t>(kCrStringInlineCap) | kNotOwned;
+    }
+}
+
+const char* cr_fake_string_lookup(const char* /*ns*/, const char* /*key*/, bool /*platform*/) {
+    if (!g_cr || !g_cr->lookup_returns_value) return nullptr;
+    return g_cr->lookup_value.c_str();
+}
+
+uint8_t cr_fake_visit_routes(uint8_t clear_dirty, TestControllerRouteVisitorFn visitor, void* ud) {
+    if (!g_cr) return 0u;
+    ++g_cr->visit_calls;
+    g_cr->visit_clear_dirty_args.push_back(clear_dirty);
+    if (!g_cr->has_route) {
+        if (clear_dirty != 0u) g_cr->route_dirty = 0u;
+        return 0u;
+    }
+    TestControllerRouteWire wire{};
+    wire.structSize = sizeof(TestControllerRouteWire);
+    wire.placement = g_cr->route_placement;
+    wire.flags = g_cr->route_flags;
+    wire.panelName = g_cr->route_panel_name.c_str();
+    wire.labelKey = g_cr->route_label_key.c_str();
+    wire.dirty = g_cr->route_dirty;
+    wire.applied = g_cr->route_applied;
+    wire.active = g_cr->route_active;
+    if (visitor) visitor(&wire, ud);
+    if (clear_dirty != 0u) g_cr->route_dirty = 0u;
+    return 1u;
+}
+
+uint8_t cr_fake_set_route_active(uint8_t active) {
+    if (!g_cr) return 0u;
+    g_cr->set_route_active_args.push_back(active);
+    if (active != 0u) {
+        if (g_cr->set_route_active_return == 0u) return 0u;
+        g_cr->custom_panel.visible = 1u;
+        return 1u;
+    }
+    g_cr->custom_panel.visible = 0u;
+    return 1u;
+}
+
+void* cr_fake_ui_find_panel(void* root, const char* name) {
+    if (!g_cr || !root || !name) return nullptr;
+    if (std::strcmp(name, "ControllerOverlay") == 0) return &g_cr->overlay;
+    if (std::strcmp(name, "UISwitcher") == 0) {
+        return g_cr->use_alt_switcher ? &g_cr->alt_switcher : &g_cr->switcher;
+    }
+    if (std::strcmp(name, g_cr->route_panel_name.c_str()) == 0) return &g_cr->custom_panel;
+    return nullptr;
+}
+
+void cr_fake_overlay_refresh(void* /*overlay*/, uint32_t frame) {
+    if (g_cr) g_cr->refresh_frames.push_back(frame);
+}
+
+void cr_fake_panel_focus(void* panel) {
+    if (g_cr) g_cr->focus_calls.push_back(panel);
+}
+
+void cr_fake_widget_unfocus(void* panel) {
+    if (g_cr) g_cr->unfocus_calls.push_back(panel);
+}
+
+bool cr_fake_widget_is_hovered(void* widget) {
+    return g_cr && widget == &g_cr->tab_bar && g_cr->tab_bar_hovered;
+}
+
+void cr_fake_tab_bar_select_tab(void* /*tab_bar*/, int32_t idx, bool play_sound) {
+    if (g_cr) g_cr->select_tab_calls.emplace_back(idx, play_sound);
+}
+
+void cr_fake_tab_bar_set_highlight(void* /*tab_bar*/, int32_t idx, bool hl) {
+    if (g_cr) g_cr->highlight_tab_calls.emplace_back(idx, hl);
+}
+
+void cr_fake_overlay_clear_tabs(void* /*overlay*/) {
+    if (!g_cr) return;
+    ++g_cr->clear_tabs_calls;
+    g_cr->tabs.clear();
+    std::memset(g_cr->tab_bar.tab_enabled, 0, sizeof(g_cr->tab_bar.tab_enabled));
+}
+
+void cr_fake_overlay_add_tab(void* /*overlay*/, int32_t panel_id) {
+    if (!g_cr) return;
+    CrAddedTab t{};
+    t.is_custom = false;
+    t.panel_id = panel_id;
+    g_cr->tabs.push_back(std::move(t));
+}
+
+void cr_fake_overlay_add_custom_tab(void* /*overlay*/, const void* panel_name_str,
+                                    const void* label_str, void* opt_panel_id) {
+    if (!g_cr) return;
+    const auto* pn = static_cast<const CrFakeGameString*>(panel_name_str);
+    const auto* lb = static_cast<const CrFakeGameString*>(label_str);
+    uint8_t opt_bytes[8] = {};
+    if (opt_panel_id) std::memcpy(opt_bytes, opt_panel_id, sizeof(opt_bytes));
+    bool all_zero = true;
+    for (uint8_t b : opt_bytes) {
+        if (b != 0u) all_zero = false;
+    }
+    CrAddedTab t{};
+    t.is_custom = true;
+    if (pn && pn->data) t.panel_name.assign(pn->data, static_cast<size_t>(pn->size));
+    if (lb && lb->data) t.label.assign(lb->data, static_cast<size_t>(lb->size));
+    t.opt_was_empty = all_zero;
+    g_cr->tabs.push_back(std::move(t));
+}
+
+void cr_fake_overlay_set_tab_enabled(void* /*overlay*/, int32_t idx, bool enabled) {
+    if (!g_cr || idx < 0 || idx >= 8) return;
+    g_cr->tab_bar.tab_enabled[idx] = enabled ? 1u : 0u;
+}
+
+void cr_fake_overlay_show_active_tab_bar(void* /*overlay*/) {
+    if (g_cr) ++g_cr->show_active_tab_bar_calls;
+}
+
+void cr_fake_uiswitcher_set_active_index(void* switcher, int32_t idx, bool forward) {
+    if (!g_cr) return;
+    g_cr->set_active_index_calls.emplace_back(idx, forward);
+    static_cast<CrFakeSwitcher*>(switcher)->active_index = idx;
+    if (g_cr->set_active_index_triggers_1068 && g_cr->hook_1068) {
+        g_cr->hook_1068(&g_cr->overlay);
+    }
+}
+
+bool cr_fake_panel_manager_open(int32_t panel_id, bool arg2) {
+    if (g_cr) g_cr->open_panel_calls.emplace_back(panel_id, arg2);
+    return true;
+}
+
+void cr_fake_panel_manager_close(int32_t panel_id, bool arg2) {
+    if (g_cr) g_cr->close_panel_calls.emplace_back(panel_id, arg2);
+}
+
+void cr_fake_ui_consume_message() {
+    if (g_cr) ++g_cr->consume_message_calls;
+}
+
+bool cr_fake_ui_modal_blocked() {
+    return g_cr && g_cr->modal_blocked;
+}
+
+void* cr_fake_focus_manager_get() {
+    return g_cr ? &g_cr->focus_mgr : nullptr;
+}
+
+void cr_fake_fn_187(void* /*panel*/, void* /*msg*/) {
+    if (g_cr) ++g_cr->fn_187_calls;
+}
+
+void cr_fake_fn_188(void* panel) {
+    if (!g_cr) return;
+    ++g_cr->fn_188_calls;
+    auto* sw = static_cast<CrFakeSwitcher*>(panel);
+    g_cr->tabs.clear();
+    for (int32_t i = 0; i < sw->panel_count && i < 8; ++i) {
+        CrAddedTab t{};
+        t.is_custom = false;
+        t.panel_id = sw->panels[i];
+        g_cr->tabs.push_back(std::move(t));
+        g_cr->tab_bar.tab_enabled[i] = g_cr->stock_enabled_on_show[i];
+    }
+}
+
+void cr_fake_fn_189(void* /*panel*/) {
+    if (g_cr) ++g_cr->fn_189_calls;
+}
+
+void cr_fake_fn_190(void* /*panel*/, void* /*msg*/) {
+    if (g_cr) ++g_cr->fn_190_calls;
+}
+
+void cr_fake_fn_1068(void* /*panel*/) {
+    if (g_cr) ++g_cr->fn_1068_calls;
+}
+
+void cr_fake_log(const char* level, const char* msg) {
+    if (!g_cr) return;
+    g_cr->log_levels.emplace_back(level ? level : "");
+    g_cr->log_messages.emplace_back(msg ? msg : "");
+}
+
+void init_cr_fixture(CrFixture& f) {
+    f.root_ui = &f.root_sentinel;
+    f.tab_bar = {};
+    f.tab_bar.visible = 1u;
+    f.tab_bar.hovered_tab_index = -1;
+    f.tab_bar.tab_count = 8;
+    for (uint8_t& en : f.tab_bar.tab_enabled) en = 1u;
+
+    f.overlay = {};
+    f.overlay.visible = 1u;
+    f.overlay.single_bg_frame = 101u;
+    f.overlay.dual_bg_frame = 202u;
+    f.overlay.switcher_tabs = &f.tab_bar;
+
+    f.switcher = {};
+    f.switcher.visible = 1u;
+    f.switcher.panels[0] = kCrPanelChar;
+    f.switcher.panels[1] = kCrPanelInventory;
+    f.switcher.panels[2] = kCrPanelSkills;
+    f.switcher.panels[3] = kCrPanelQuest;
+    f.switcher.panels[4] = kCrPanelParty;
+    f.switcher.panels[5] = kCrPanelMerc;
+    f.switcher.panel_count = 6;
+    f.switcher.active_index = 1;
+
+    f.alt_switcher = f.switcher;
+    f.custom_panel = {};
+    f.focus_mgr = {};
+    f.has_route = true;
+}
+
+ol::cr::Bindings make_controller_route_bindings(CrFixture& f, const char* omit = nullptr) {
+    ol::cr::Bindings b = make_bindings();
+    auto keep = [&](const char* name) { return !omit || std::strcmp(omit, name) != 0; };
+    auto bind_fn = [&](const char* name, auto* ptr) {
+        if (keep(name)) b.set_fn(name, reinterpret_cast<void (*)(void)>(ptr));
+    };
+    auto bind_fld = [&](const char* name, size_t off) {
+        if (keep(name)) b.set_field(name, static_cast<intptr_t>(off));
+    };
+    auto bind_cst = [&](const char* name, intptr_t val) {
+        if (keep(name)) b.set_const(name, val);
+    };
+
+    bind_fn("core.fn.log", &cr_fake_log);
+    bind_fn("game.fn.panel_187", &cr_fake_fn_187);
+    bind_fn("game.fn.panel_188", &cr_fake_fn_188);
+    bind_fn("game.fn.panel_189", &cr_fake_fn_189);
+    bind_fn("game.fn.panel_190", &cr_fake_fn_190);
+    bind_fn("game.fn.panel_1068", &cr_fake_fn_1068);
+
+    bind_fn("svc.panel.visit_controller_routes", &cr_fake_visit_routes);
+    bind_fn("svc.panel.set_controller_route_active", &cr_fake_set_route_active);
+    if (keep("game.var.root_ui")) b.set_var("game.var.root_ui", &f.root_ui);
+    bind_fn("game.fn.ui_find_panel", &cr_fake_ui_find_panel);
+    bind_fn("game.fn.string_lookup_by_key", &cr_fake_string_lookup);
+    bind_fn("game.fn.string_assign", &cr_fake_string_assign);
+    bind_fn("game.fn.default_allocator", &cr_fake_default_allocator);
+    bind_fn("game.fn.controller_overlay_refresh", &cr_fake_overlay_refresh);
+    bind_fn("game.fn.panel_focus", &cr_fake_panel_focus);
+    bind_fn("game.fn.tab_bar_select_tab", &cr_fake_tab_bar_select_tab);
+    bind_fn("game.fn.controller_overlay_clear_tabs", &cr_fake_overlay_clear_tabs);
+    bind_fn("game.fn.controller_overlay_add_tab", &cr_fake_overlay_add_tab);
+    bind_fn("game.fn.controller_overlay_add_custom_tab", &cr_fake_overlay_add_custom_tab);
+    bind_fn("game.fn.controller_overlay_set_tab_enabled", &cr_fake_overlay_set_tab_enabled);
+    bind_fn("game.fn.controller_overlay_show_active_tab_bar", &cr_fake_overlay_show_active_tab_bar);
+    bind_fn("game.fn.uiswitcher_set_active_index", &cr_fake_uiswitcher_set_active_index);
+    bind_fn("game.fn.widget_unfocus", &cr_fake_widget_unfocus);
+    bind_fn("game.fn.widget_is_hovered", &cr_fake_widget_is_hovered);
+    bind_fn("game.fn.tab_bar_set_highlight", &cr_fake_tab_bar_set_highlight);
+    bind_fn("game.fn.panel_manager_open_panel", &cr_fake_panel_manager_open);
+    bind_fn("game.fn.panel_manager_close_panel", &cr_fake_panel_manager_close);
+    bind_fn("game.fn.ui_consume_message", &cr_fake_ui_consume_message);
+    bind_fn("game.fn.ui_modal_blocked", &cr_fake_ui_modal_blocked);
+    bind_fn("game.fn.focus_manager_get", &cr_fake_focus_manager_get);
+
+    bind_fld("game.field.controller_overlay.refresh_arg", offsetof(CrFakeOverlay, single_bg_frame));
+    bind_fld("game.field.controller_overlay.dual_bg_frame", offsetof(CrFakeOverlay, dual_bg_frame));
+    bind_fld("game.field.controller_overlay.switcher_tabs", offsetof(CrFakeOverlay, switcher_tabs));
+    bind_fld("game.field.widget.visible", offsetof(CrFakeSwitcher, visible));
+    bind_fld("game.field.ui_message.target", offsetof(CrFakeUiMessage, target));
+    bind_fld("game.field.ui_message.command", offsetof(CrFakeUiMessage, command));
+    bind_fld("game.field.ui_message.text", offsetof(CrFakeUiMessage, text_payload));
+    bind_fld("game.field.string.data", offsetof(CrFakeGameString, data));
+    bind_fld("game.field.string.size", offsetof(CrFakeGameString, size));
+    bind_fld("game.field.string.capacity", offsetof(CrFakeGameString, capacity));
+    bind_fld("game.field.string.inline_buffer", offsetof(CrFakeGameString, inline_buffer));
+    bind_fld("game.field.uiswitcher.panels", offsetof(CrFakeSwitcher, panels));
+    bind_fld("game.field.uiswitcher.panel_count", offsetof(CrFakeSwitcher, panel_count));
+    bind_fld("game.field.uiswitcher.active_index", offsetof(CrFakeSwitcher, active_index));
+    bind_fld("game.field.tab_bar.hovered_tab_index", offsetof(CrFakeTabBar, hovered_tab_index));
+    bind_fld("game.field.tab_bar.tab_count", offsetof(CrFakeTabBar, tab_count));
+    bind_fld("game.field.tab_bar.tab_enabled", offsetof(CrFakeTabBar, tab_enabled));
+    bind_fld("game.field.focus_manager.text_input_active", offsetof(CrFakeFocusManager, text_input_active));
+    bind_fld("game.field.input_event.action", offsetof(CrFakeInputEvent, action));
+    bind_fld("game.field.input_event.is_repeat", offsetof(CrFakeInputEvent, is_repeat));
+
+    bind_cst("game.const.string_inline_capacity", kCrStringInlineCap);
+    bind_cst("game.const.allocator_free_slot", kCrAllocFreeSlot);
+    bind_cst("game.const.ui_panel_inventory", kCrPanelInventory);
+    bind_cst("game.const.ctrl_action_accept", kCrActionAccept);
+    bind_cst("game.const.ctrl_action_cancel", kCrActionCancel);
+    bind_cst("game.const.ctrl_action_prev_tab", kCrActionPrevTab);
+    bind_cst("game.const.ctrl_action_next_tab", kCrActionNextTab);
+    bind_cst("game.const.ctrl_action_toggle_menu", kCrActionToggleMenu);
+    return b;
+}
+
+CrFakeUiMessage make_cr_msg(const char* target, const char* command, void* payload = nullptr) {
+    CrFakeUiMessage m{};
+    std::strncpy(m.target, target, sizeof(m.target) - 1);
+    std::strncpy(m.command, command, sizeof(m.command) - 1);
+    m.text_payload = payload;
+    return m;
+}
+
+} // namespace
+
+static void test_105_controller_overlay_tab_count() {
+    std::fprintf(stderr, "105: ControllerOverlay UISwitcherTabs tabCount patch\n");
+    using Fn105 = bool(intptr_t, intptr_t, intptr_t, intptr_t);
+    CrFixture f{};
+    init_cr_fixture(f);
+    g_cr = &f;
+
+    ol::cr::Bindings b;
+    b.set_fn("game.slot.build_layout", reinterpret_cast<void (*)(void)>(&fake_slot_build_layout));
+    b.set_fn("svc.panel.visit_controller_routes", reinterpret_cast<void (*)(void)>(&cr_fake_visit_routes));
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), b.get());
+    auto fn105 = exports.find_by_ordinal<Fn105>(105);
+    CR_CHECK(fn105 != nullptr);
+
+    const std::string layout_six =
+        "\xEF\xBB\xBF{\n"
+        "  // relaxed JSON with sibling TabBarWidget\n"
+        "  \"type\": \"ControllerOverlayPanel\",\n"
+        "  \"children\": [\n"
+        "    { \"type\": \"TabBarWidget\", \"name\": \"OtherTabs\", \"fields\": { \"tabCount\": 4 } },\n"
+        "    { \"type\": \"Widget\", \"name\": \"Container\", \"children\": [\n"
+        "      { \"fields\": { \"tabCount\": 6, }, \"name\": \"UISwitcherTabs\", \"type\": \"TabBarWidget\" },\n"
+        "    ] }\n"
+        "  ]\n"
+        "}";
+
+    // Staged route (active == 0) still bumps tabCount 6 -> 8 without clearing dirty.
+    reset_105_fakes();
+    f.has_route = true;
+    f.route_active = 0u;
+    f.route_dirty = 1u;
+    f.visit_clear_dirty_args.clear();
+    const char* path_hd = "Global\\UI\\Layouts\\Controller\\ControllerOverlayHD.json";
+    CR_CHECK(fn105(1, reinterpret_cast<intptr_t>(layout_six.data()),
+                   static_cast<intptr_t>(layout_six.size()), reinterpret_cast<intptr_t>(path_hd)));
+    CR_CHECK_EQ(g_build_layout_calls, 1);
+    CR_CHECK(g_build_layout_bytes.find("\"OtherTabs\", \"fields\": { \"tabCount\": 4 }") != std::string::npos);
+    CR_CHECK(g_build_layout_bytes.find("\"fields\": { \"tabCount\": 8, }") != std::string::npos);
+    CR_CHECK_EQ(f.route_dirty, uint8_t{1});
+    CR_CHECK_EQ(f.visit_clear_dirty_args.size(), size_t{1});
+    CR_CHECK_EQ(f.visit_clear_dirty_args[0], uint8_t{0});
+
+    // Active route patches controlleroverlaylayouthd.json too.
+    reset_105_fakes();
+    f.route_active = 1u;
+    const char* path_layout = "data/global/ui/layouts/controller/controlleroverlaylayouthd.json";
+    CR_CHECK(fn105(2, reinterpret_cast<intptr_t>(layout_six.data()),
+                   static_cast<intptr_t>(layout_six.size()), reinterpret_cast<intptr_t>(path_layout)));
+    CR_CHECK(g_build_layout_bytes.find("\"fields\": { \"tabCount\": 8, }") != std::string::npos);
+
+    // Already 8: untouched.
+    reset_105_fakes();
+    const std::string layout_eight =
+        "{\"children\":[{\"name\":\"UISwitcherTabs\",\"fields\":{\"tabCount\":8}}]}";
+    CR_CHECK(fn105(3, reinterpret_cast<intptr_t>(layout_eight.data()),
+                   static_cast<intptr_t>(layout_eight.size()), reinterpret_cast<intptr_t>(path_hd)));
+    CR_CHECK_EQ(g_build_layout_bytes, layout_eight);
+
+    // No route registered: untouched.
+    reset_105_fakes();
+    f.has_route = false;
+    CR_CHECK(fn105(4, reinterpret_cast<intptr_t>(layout_six.data()),
+                   static_cast<intptr_t>(layout_six.size()), reinterpret_cast<intptr_t>(path_hd)));
+    CR_CHECK_EQ(g_build_layout_bytes, layout_six);
+
+    // Non-overlay path: untouched even with route registered.
+    reset_105_fakes();
+    f.has_route = true;
+    const char* other_path = "data/global/ui/layouts/controller/otherpanelhd.json";
+    CR_CHECK(fn105(5, reinterpret_cast<intptr_t>(layout_six.data()),
+                   static_cast<intptr_t>(layout_six.size()), reinterpret_cast<intptr_t>(other_path)));
+    CR_CHECK_EQ(g_build_layout_bytes, layout_six);
+
+    // NONAME_103 serving plugin-overridden ControllerOverlayHD.json routes through 105 and bumps tabCount.
+    {
+        using Fn103 = bool(intptr_t, intptr_t, intptr_t, intptr_t);
+        reset_105_fakes();
+        g_fake_resources.push_back({"data/global/ui/layouts/controller/controlleroverlayhd.json", layout_six});
+        ol::cr::Bindings b103;
+        b103.set_fn("core.fn.read_plugin_resource", reinterpret_cast<void (*)(void)>(&fake_read_plugin_resource));
+        b103.set_fn("game.slot.build_layout", reinterpret_cast<void (*)(void)>(&fake_slot_build_layout));
+        b103.set_fn("svc.panel.visit_controller_routes", reinterpret_cast<void (*)(void)>(&cr_fake_visit_routes));
+        ol::cr::ExportTable exp103;
+        ol_cr_register_noname(exp103.get(), b103.get());
+        auto fn103 = exp103.find_by_ordinal<Fn103>(103);
+        CR_CHECK(fn103 != nullptr);
+        const char* raw_override = "Global\\UI\\Layouts\\Controller\\ControllerOverlayHD.json";
+        CR_CHECK(fn103(6, reinterpret_cast<intptr_t>(&raw_override), 0, 0));
+        CR_CHECK(g_build_layout_bytes.find("\"fields\": { \"tabCount\": 8, }") != std::string::npos);
+    }
+    g_cr = nullptr;
+}
+
+namespace {
+
+struct MiniJsonNode {
+    enum Kind { kNull, kBool, kNumber, kString, kArray, kObject } kind = kNull;
+    std::string str;
+    std::vector<MiniJsonNode> arr;
+    std::vector<std::pair<std::string, MiniJsonNode>> obj;
+
+    const MiniJsonNode* get(std::string_view key) const {
+        if (kind != kObject) return nullptr;
+        for (const auto& kv : obj) {
+            if (kv.first == key) return &kv.second;
+        }
+        return nullptr;
+    }
+};
+
+struct MiniJsonParser {
+    std::string_view s;
+    bool relaxed = false;
+    size_t pos = 0;
+
+    void skip_ws() {
+        while (pos < s.size()) {
+            const char c = s[pos];
+            if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
+                ++pos;
+                continue;
+            }
+            if (relaxed && pos + 1 < s.size() && c == '/' && s[pos + 1] == '/') {
+                pos += 2;
+                while (pos < s.size() && s[pos] != '\n') ++pos;
+                continue;
+            }
+            if (relaxed && pos + 1 < s.size() && c == '/' && s[pos + 1] == '*') {
+                pos += 2;
+                const size_t end = s.find("*/", pos);
+                pos = (end == std::string_view::npos) ? s.size() : end + 2;
+                continue;
+            }
+            break;
+        }
+    }
+
+    bool parse_string(std::string& out) {
+        if (pos >= s.size() || s[pos] != '"') return false;
+        ++pos;
+        out.clear();
+        while (pos < s.size()) {
+            const char c = s[pos++];
+            if (c == '"') return true;
+            if (c == '\\') {
+                if (pos >= s.size()) return false;
+                out.push_back(s[pos++]);
+            } else {
+                out.push_back(c);
+            }
+        }
+        return false;
+    }
+
+    bool parse_value(MiniJsonNode& out) {
+        skip_ws();
+        if (pos >= s.size()) return false;
+        const char c = s[pos];
+        if (c == '{') return parse_object(out);
+        if (c == '[') return parse_array(out);
+        if (c == '"') {
+            out.kind = MiniJsonNode::kString;
+            return parse_string(out.str);
+        }
+        if (s.compare(pos, 4, "true") == 0) {
+            pos += 4;
+            out.kind = MiniJsonNode::kBool;
+            out.str = "true";
+            return true;
+        }
+        if (s.compare(pos, 5, "false") == 0) {
+            pos += 5;
+            out.kind = MiniJsonNode::kBool;
+            out.str = "false";
+            return true;
+        }
+        if (s.compare(pos, 4, "null") == 0) {
+            pos += 4;
+            out.kind = MiniJsonNode::kNull;
+            return true;
+        }
+        if (c == '-' || (c >= '0' && c <= '9')) {
+            const size_t start = pos;
+            if (s[pos] == '-') ++pos;
+            if (pos >= s.size() || s[pos] < '0' || s[pos] > '9') return false;
+            while (pos < s.size() && s[pos] >= '0' && s[pos] <= '9') ++pos;
+            if (pos < s.size() && s[pos] == '.') {
+                ++pos;
+                if (pos >= s.size() || s[pos] < '0' || s[pos] > '9') return false;
+                while (pos < s.size() && s[pos] >= '0' && s[pos] <= '9') ++pos;
+            }
+            out.kind = MiniJsonNode::kNumber;
+            out.str = std::string(s.substr(start, pos - start));
+            return true;
+        }
+        return false;
+    }
+
+    bool parse_array(MiniJsonNode& out) {
+        out.kind = MiniJsonNode::kArray;
+        out.arr.clear();
+        ++pos;
+        skip_ws();
+        if (pos < s.size() && s[pos] == ']') {
+            ++pos;
+            return true;
+        }
+        while (pos < s.size()) {
+            MiniJsonNode elem;
+            if (!parse_value(elem)) return false;
+            out.arr.push_back(std::move(elem));
+            skip_ws();
+            if (pos < s.size() && s[pos] == ',') {
+                ++pos;
+                skip_ws();
+                if (relaxed && pos < s.size() && s[pos] == ']') {
+                    ++pos;
+                    return true;
+                }
+                continue;
+            }
+            if (pos < s.size() && s[pos] == ']') {
+                ++pos;
+                return true;
+            }
+            return false;
+        }
+        return false;
+    }
+
+    bool parse_object(MiniJsonNode& out) {
+        out.kind = MiniJsonNode::kObject;
+        out.obj.clear();
+        ++pos;
+        skip_ws();
+        if (pos < s.size() && s[pos] == '}') {
+            ++pos;
+            return true;
+        }
+        while (pos < s.size()) {
+            std::string key;
+            if (!parse_string(key)) return false;
+            for (const auto& kv : out.obj) {
+                if (kv.first == key) return false;
+            }
+            skip_ws();
+            if (pos >= s.size() || s[pos] != ':') return false;
+            ++pos;
+            MiniJsonNode val;
+            if (!parse_value(val)) return false;
+            out.obj.emplace_back(std::move(key), std::move(val));
+            skip_ws();
+            if (pos < s.size() && s[pos] == ',') {
+                ++pos;
+                skip_ws();
+                if (relaxed && pos < s.size() && s[pos] == '}') {
+                    ++pos;
+                    return true;
+                }
+                continue;
+            }
+            if (pos < s.size() && s[pos] == '}') {
+                ++pos;
+                return true;
+            }
+            return false;
+        }
+        return false;
+    }
+};
+
+bool parse_mini_json(std::string_view src, bool relaxed, MiniJsonNode& out) {
+    size_t start = 0;
+    if (relaxed && src.size() >= 3 &&
+        static_cast<unsigned char>(src[0]) == 0xEF &&
+        static_cast<unsigned char>(src[1]) == 0xBB &&
+        static_cast<unsigned char>(src[2]) == 0xBF) {
+        start = 3;
+    }
+    MiniJsonParser p{src, relaxed, start};
+    if (!p.parse_value(out)) return false;
+    p.skip_ws();
+    return p.pos == src.size();
+}
+
+const MiniJsonNode* find_child_by_name(const MiniJsonNode& arr, std::string_view name) {
+    if (arr.kind != MiniJsonNode::kArray) return nullptr;
+    for (const auto& elem : arr.arr) {
+        const MiniJsonNode* n = elem.get("name");
+        if (n && n->kind == MiniJsonNode::kString && n->str == name) return &elem;
+    }
+    return nullptr;
+}
+
+} // namespace
+
+static void test_105_controller_main_menu_settings_button() {
+    std::fprintf(stderr, "105: Controller MainMenuPanelHD OnlinePlaySettingsButton re-parenting\n");
+    using Fn103 = bool(intptr_t, intptr_t, intptr_t, intptr_t);
+    using Fn105 = bool(intptr_t, intptr_t, intptr_t, intptr_t);
+
+    // Only game.slot.build_layout bound (no svc.panel.* or plugin resource bindings).
+    ol::cr::Bindings b;
+    b.set_fn("game.slot.build_layout", reinterpret_cast<void (*)(void)>(&fake_slot_build_layout));
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), b.get());
+    auto fn105 = exports.find_by_ordinal<Fn105>(105);
+    CR_CHECK(fn105 != nullptr);
+    if (!fn105) return;
+
+    const char* win_path = "Global\\UI\\Layouts\\Controller\\MainMenuPanelHD.json";
+    const char* norm_path = "data/global/ui/layouts/controller/mainmenupanelhd.json";
+
+    // OnlinePlaySettingsButton before QuickPlayButton with BOM, comments, and trailing commas.
+    {
+        const std::string layout_before =
+            "\xEF\xBB\xBF{\n"
+            "  // controller main menu override\n"
+            "  \"type\": \"MainMenuPanel\",\n"
+            "  \"basedOn\": \"MainMenuPanelHD.json\",\n"
+            "  \"children\": [\n"
+            "    { \"type\": \"Widget\", \"name\": \"TopBanner\" },\n"
+            "    // misplaced sibling override\n"
+            "    {\n"
+            "      \"type\": \"ButtonWidget\",\n"
+            "      \"fields\": {\n"
+            "        \"focusIndicatorFilename\": \"Controller/Hover\",\n"
+            "        \"focusIndicatorOffset\": { \"x\": -12, \"y\": 4 },\n"
+            "        \"navigation\": { \"left\": { \"name\": \"QuickPlayButton\" } },\n"
+            "        \"customOption\": true,\n"
+            "      },\n"
+            "      \"name\": \"OnlinePlaySettingsButton\",\n"
+            "    }, // trailing comment\n"
+            "    {\n"
+            "      \"type\": \"ButtonWidget\",\n"
+            "      \"name\": \"QuickPlayButton\",\n"
+            "      \"fields\": { \"rect\": { \"x\": 10, \"y\": 20 }, },\n"
+            "    },\n"
+            "  ]\n"
+            "}";
+
+        reset_105_fakes();
+        CR_CHECK(fn105(1, reinterpret_cast<intptr_t>(layout_before.data()),
+                       static_cast<intptr_t>(layout_before.size()), reinterpret_cast<intptr_t>(win_path)));
+        CR_CHECK_EQ(g_build_layout_calls, 1);
+        CR_CHECK(g_build_layout_bytes.find(",,") == std::string::npos);
+
+        MiniJsonNode root;
+        CR_CHECK(parse_mini_json(g_build_layout_bytes, true, root));
+        const MiniJsonNode* children = root.get("children");
+        CR_CHECK(children != nullptr && children->kind == MiniJsonNode::kArray);
+        CR_CHECK_EQ(children->arr.size(), size_t{2});
+        CR_CHECK(find_child_by_name(*children, "TopBanner") != nullptr);
+        CR_CHECK(find_child_by_name(*children, "OnlinePlaySettingsButton") == nullptr);
+
+        const MiniJsonNode* quick = find_child_by_name(*children, "QuickPlayButton");
+        CR_CHECK(quick != nullptr);
+        const MiniJsonNode* quick_children = quick ? quick->get("children") : nullptr;
+        CR_CHECK(quick_children != nullptr && quick_children->kind == MiniJsonNode::kArray);
+        CR_CHECK_EQ(quick_children->arr.size(), size_t{1});
+
+        const MiniJsonNode* settings = find_child_by_name(*quick_children, "OnlinePlaySettingsButton");
+        CR_CHECK(settings != nullptr);
+        const MiniJsonNode* fields = settings ? settings->get("fields") : nullptr;
+        CR_CHECK(fields != nullptr);
+        const MiniJsonNode* hover = fields ? fields->get("focusIndicatorFilename") : nullptr;
+        CR_CHECK(hover != nullptr && hover->str == "Controller/Hover");
+        const MiniJsonNode* offset = fields ? fields->get("focusIndicatorOffset") : nullptr;
+        CR_CHECK(offset != nullptr && offset->get("x") != nullptr && offset->get("x")->str == "-12");
+        const MiniJsonNode* nav = fields ? fields->get("navigation") : nullptr;
+        CR_CHECK(nav != nullptr && nav->get("left") != nullptr);
+        const MiniJsonNode* custom = fields ? fields->get("customOption") : nullptr;
+        CR_CHECK(custom != nullptr && custom->str == "true");
+
+        // Second pass on already-patched output is a no-op (idempotent).
+        const std::string once_patched = g_build_layout_bytes;
+        reset_105_fakes();
+        CR_CHECK(fn105(2, reinterpret_cast<intptr_t>(once_patched.data()),
+                       static_cast<intptr_t>(once_patched.size()), reinterpret_cast<intptr_t>(win_path)));
+        CR_CHECK_EQ(g_build_layout_bytes, once_patched);
+    }
+
+    // OnlinePlaySettingsButton after QuickPlayButton as last element (strict JSON, no trailing comma).
+    {
+        const std::string layout_after_last =
+            "{\"type\":\"MainMenuPanel\",\"basedOn\":\"MainMenuPanelHD.json\",\"children\":["
+            "{\"type\":\"ButtonWidget\",\"name\":\"QuickPlayButton\",\"fields\":{\"rect\":{\"x\":0,\"y\":0}}},"
+            "{\"type\":\"ButtonWidget\",\"name\":\"OnlinePlaySettingsButton\",\"fields\":"
+            "{\"focusIndicatorFilename\":\"Controller/Hover\",\"focusIndicatorOffset\":{\"x\":5,\"y\":-3},"
+            "\"navigation\":{\"left\":{\"name\":\"QuickPlayButton\"}}}}"
+            "]}";
+
+        reset_105_fakes();
+        CR_CHECK(fn105(3, reinterpret_cast<intptr_t>(layout_after_last.data()),
+                       static_cast<intptr_t>(layout_after_last.size()), reinterpret_cast<intptr_t>(norm_path)));
+
+        MiniJsonNode root;
+        CR_CHECK(parse_mini_json(g_build_layout_bytes, false, root));
+        const MiniJsonNode* children = root.get("children");
+        CR_CHECK(children != nullptr && children->arr.size() == size_t{1});
+        CR_CHECK(find_child_by_name(*children, "OnlinePlaySettingsButton") == nullptr);
+        const MiniJsonNode* quick = find_child_by_name(*children, "QuickPlayButton");
+        CR_CHECK(quick != nullptr);
+        const MiniJsonNode* quick_children = quick ? quick->get("children") : nullptr;
+        CR_CHECK(quick_children != nullptr && quick_children->arr.size() == size_t{1});
+        CR_CHECK(find_child_by_name(*quick_children, "OnlinePlaySettingsButton") != nullptr);
+
+        const std::string once_patched = g_build_layout_bytes;
+        reset_105_fakes();
+        CR_CHECK(fn105(4, reinterpret_cast<intptr_t>(once_patched.data()),
+                       static_cast<intptr_t>(once_patched.size()), reinterpret_cast<intptr_t>(norm_path)));
+        CR_CHECK_EQ(g_build_layout_bytes, once_patched);
+    }
+
+    // OnlinePlaySettingsButton after QuickPlayButton as last element with trailing comma and comments.
+    {
+        const std::string layout_after_trailing =
+            "{\n"
+            "  \"children\": [\n"
+            "    { \"name\": \"QuickPlayButton\", \"fields\": { \"x\": 1 } }, // keep\n"
+            "    { \"name\": \"Sibling\", \"fields\": {} },\n"
+            "    { \"name\": \"OnlinePlaySettingsButton\", \"fields\": { \"focusIndicatorFilename\": \"F\" } }, // end\n"
+            "  ]\n"
+            "}";
+
+        reset_105_fakes();
+        CR_CHECK(fn105(5, reinterpret_cast<intptr_t>(layout_after_trailing.data()),
+                       static_cast<intptr_t>(layout_after_trailing.size()), reinterpret_cast<intptr_t>(norm_path)));
+
+        MiniJsonNode root;
+        CR_CHECK(parse_mini_json(g_build_layout_bytes, true, root));
+        const MiniJsonNode* children = root.get("children");
+        CR_CHECK(children != nullptr && children->arr.size() == size_t{2});
+        CR_CHECK(find_child_by_name(*children, "Sibling") != nullptr);
+        CR_CHECK(find_child_by_name(*children, "OnlinePlaySettingsButton") == nullptr);
+        const MiniJsonNode* quick = find_child_by_name(*children, "QuickPlayButton");
+        CR_CHECK(quick != nullptr && quick->get("children") != nullptr);
+        CR_CHECK(find_child_by_name(*quick->get("children"), "OnlinePlaySettingsButton") != nullptr);
+    }
+
+    // OnlinePlaySettingsButton after QuickPlayButton in the middle of children (strict JSON).
+    {
+        const std::string layout_after_mid =
+            "{\"children\":["
+            "{\"name\":\"QuickPlayButton\",\"fields\":{}},"
+            "{\"name\":\"OnlinePlaySettingsButton\",\"fields\":{\"focusIndicatorFilename\":\"Mid\"}},"
+            "{\"name\":\"FooterWidget\"}"
+            "]}";
+
+        reset_105_fakes();
+        CR_CHECK(fn105(6, reinterpret_cast<intptr_t>(layout_after_mid.data()),
+                       static_cast<intptr_t>(layout_after_mid.size()), reinterpret_cast<intptr_t>(norm_path)));
+
+        MiniJsonNode root;
+        CR_CHECK(parse_mini_json(g_build_layout_bytes, false, root));
+        const MiniJsonNode* children = root.get("children");
+        CR_CHECK(children != nullptr && children->arr.size() == size_t{2});
+        CR_CHECK(find_child_by_name(*children, "FooterWidget") != nullptr);
+        CR_CHECK(find_child_by_name(*children, "OnlinePlaySettingsButton") == nullptr);
+        const MiniJsonNode* quick = find_child_by_name(*children, "QuickPlayButton");
+        CR_CHECK(quick != nullptr && quick->get("children") != nullptr);
+        const MiniJsonNode* settings = find_child_by_name(*quick->get("children"), "OnlinePlaySettingsButton");
+        const MiniJsonNode* fields = settings ? settings->get("fields") : nullptr;
+        const MiniJsonNode* hover = fields ? fields->get("focusIndicatorFilename") : nullptr;
+        CR_CHECK(hover != nullptr && hover->str == "Mid");
+    }
+
+    // QuickPlayButton already has children (non-empty or empty): untouched.
+    {
+        const std::string already_fixed =
+            "{\"children\":["
+            "{\"name\":\"OnlinePlaySettingsButton\",\"fields\":{}},"
+            "{\"name\":\"QuickPlayButton\",\"children\":[{\"name\":\"ExistingChild\"}]}"
+            "]}";
+        reset_105_fakes();
+        CR_CHECK(fn105(7, reinterpret_cast<intptr_t>(already_fixed.data()),
+                       static_cast<intptr_t>(already_fixed.size()), reinterpret_cast<intptr_t>(norm_path)));
+        CR_CHECK_EQ(g_build_layout_bytes, already_fixed);
+
+        const std::string empty_children =
+            "{\"children\":["
+            "{\"name\":\"OnlinePlaySettingsButton\",\"fields\":{}},"
+            "{\"name\":\"QuickPlayButton\",\"children\":[]}"
+            "]}";
+        reset_105_fakes();
+        CR_CHECK(fn105(7, reinterpret_cast<intptr_t>(empty_children.data()),
+                       static_cast<intptr_t>(empty_children.size()), reinterpret_cast<intptr_t>(norm_path)));
+        CR_CHECK_EQ(g_build_layout_bytes, empty_children);
+    }
+
+    // KB/M MainMenuPanelHD path and missing sibling cases: untouched.
+    {
+        const std::string base_layout =
+            "{\"children\":["
+            "{\"name\":\"OnlinePlaySettingsButton\",\"fields\":{}},"
+            "{\"name\":\"QuickPlayButton\",\"fields\":{}}"
+            "]}";
+        const char* kbm_path = "data/global/ui/layouts/mainmenupanelhd.json";
+        reset_105_fakes();
+        CR_CHECK(fn105(8, reinterpret_cast<intptr_t>(base_layout.data()),
+                       static_cast<intptr_t>(base_layout.size()), reinterpret_cast<intptr_t>(kbm_path)));
+        CR_CHECK_EQ(g_build_layout_bytes, base_layout);
+
+        const std::string no_settings = "{\"children\":[{\"name\":\"QuickPlayButton\",\"fields\":{}}]}";
+        reset_105_fakes();
+        CR_CHECK(fn105(9, reinterpret_cast<intptr_t>(no_settings.data()),
+                       static_cast<intptr_t>(no_settings.size()), reinterpret_cast<intptr_t>(norm_path)));
+        CR_CHECK_EQ(g_build_layout_bytes, no_settings);
+
+        const std::string no_quick = "{\"children\":[{\"name\":\"OnlinePlaySettingsButton\",\"fields\":{}}]}";
+        reset_105_fakes();
+        CR_CHECK(fn105(9, reinterpret_cast<intptr_t>(no_quick.data()),
+                       static_cast<intptr_t>(no_quick.size()), reinterpret_cast<intptr_t>(norm_path)));
+        CR_CHECK_EQ(g_build_layout_bytes, no_quick);
+    }
+
+    // NONAME_103 serving plugin-overridden Controller/MainMenuPanelHD.json routes through 105 without svc.panel.*.
+    {
+        const std::string plugin_layout =
+            "{\"children\":["
+            "{\"name\":\"OnlinePlaySettingsButton\",\"fields\":{\"focusIndicatorFilename\":\"PluginHover\"}},"
+            "{\"name\":\"QuickPlayButton\",\"fields\":{}}"
+            "]}";
+        reset_105_fakes();
+        g_fake_resources.push_back({norm_path, plugin_layout});
+        ol::cr::Bindings b103;
+        b103.set_fn("core.fn.read_plugin_resource", reinterpret_cast<void (*)(void)>(&fake_read_plugin_resource));
+        b103.set_fn("game.slot.build_layout", reinterpret_cast<void (*)(void)>(&fake_slot_build_layout));
+        ol::cr::ExportTable exp103;
+        ol_cr_register_noname(exp103.get(), b103.get());
+        auto fn103 = exp103.find_by_ordinal<Fn103>(103);
+        CR_CHECK(fn103 != nullptr);
+        const char* raw_override = "Global\\UI\\Layouts\\Controller\\MainMenuPanelHD.json";
+        CR_CHECK(fn103(10, reinterpret_cast<intptr_t>(&raw_override), 0, 0));
+
+        MiniJsonNode root;
+        CR_CHECK(parse_mini_json(g_build_layout_bytes, false, root));
+        const MiniJsonNode* children = root.get("children");
+        CR_CHECK(children != nullptr && children->arr.size() == size_t{1});
+        const MiniJsonNode* quick = find_child_by_name(*children, "QuickPlayButton");
+        CR_CHECK(quick != nullptr && quick->get("children") != nullptr);
+        const MiniJsonNode* settings = find_child_by_name(*quick->get("children"), "OnlinePlaySettingsButton");
+        const MiniJsonNode* fields = settings ? settings->get("fields") : nullptr;
+        const MiniJsonNode* hover = fields ? fields->get("focusIndicatorFilename") : nullptr;
+        CR_CHECK(hover != nullptr && hover->str == "PluginHover");
+    }
+}
+
+static void test_188_controller_route_inject_and_capacity() {
+    std::fprintf(stderr, "188: Controller route tab injection, localization, allocator free, capacity guard\n");
+    CrFixture f{};
+    init_cr_fixture(f);
+    g_cr = &f;
+
+    ol::cr::Bindings b = make_controller_route_bindings(f);
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), b.get());
+    auto fn188 = exports.find_by_ordinal<void(void*)>(188);
+    CR_CHECK(fn188 != nullptr);
+
+    // Inject right after UI::Inventory (index 1 -> custom at index 2), preserving disabled stock tab 3 -> slot 4.
+    f.stock_enabled_on_show[3] = 0u;
+    f.route_panel_name = "LongCustomControllerPanelName";
+    f.lookup_returns_value = true;
+    f.lookup_value = "Localized Long Custom Tab Name";
+    f.route_dirty = 1u;
+
+    fn188(&f.switcher);
+    CR_CHECK_EQ(f.fn_188_calls, 1);
+    CR_CHECK_EQ(f.clear_tabs_calls, 1);
+    CR_CHECK_EQ(f.route_dirty, uint8_t{0});
+    CR_CHECK_EQ(f.tabs.size(), size_t{7});
+    CR_CHECK(!f.tabs[0].is_custom && f.tabs[0].panel_id == kCrPanelChar);
+    CR_CHECK(!f.tabs[1].is_custom && f.tabs[1].panel_id == kCrPanelInventory);
+    CR_CHECK(f.tabs[2].is_custom);
+    CR_CHECK_EQ(f.tabs[2].panel_name, std::string("LongCustomControllerPanelName"));
+    CR_CHECK_EQ(f.tabs[2].label, std::string("Localized Long Custom Tab Name"));
+    CR_CHECK(f.tabs[2].opt_was_empty);
+    CR_CHECK(!f.tabs[3].is_custom && f.tabs[3].panel_id == kCrPanelSkills);
+    CR_CHECK(!f.tabs[4].is_custom && f.tabs[4].panel_id == kCrPanelQuest);
+    CR_CHECK_EQ(f.tab_bar.tab_enabled[2], uint8_t{1});
+    CR_CHECK_EQ(f.tab_bar.tab_enabled[4], uint8_t{0});
+    CR_CHECK_EQ(f.tab_bar.tab_enabled[3], uint8_t{1});
+    CR_CHECK_EQ(f.heap_allocs, 2);
+    CR_CHECK_EQ(f.heap_frees, 2);
+    CR_CHECK_EQ(f.fn_1068_calls, 1);
+
+    // Inline strings and localization fallback to raw labelKey when lookup returns null.
+    f.heap_allocs = 0;
+    f.heap_frees = 0;
+    f.route_panel_name = "ShortPanel";
+    f.route_label_key = "RawKey";
+    f.lookup_returns_value = false;
+    fn188(&f.switcher);
+    CR_CHECK_EQ(f.tabs[2].panel_name, std::string("ShortPanel"));
+    CR_CHECK_EQ(f.tabs[2].label, std::string("RawKey"));
+    CR_CHECK_EQ(f.heap_allocs, 0);
+    CR_CHECK_EQ(f.heap_frees, 0);
+
+    // Non-AfterPlayerInventory placement appends at panelCount.
+    f.route_placement = 0u;
+    fn188(&f.switcher);
+    CR_CHECK_EQ(f.tabs.size(), size_t{7});
+    CR_CHECK(f.tabs[6].is_custom);
+    f.route_placement = 1u;
+
+    // Re-showing UISwitcher while custom route is open deactivates custom route before fn_188.
+    auto fn187 = exports.find_by_ordinal<void(void*, void*)>(187);
+    CR_CHECK(fn187 != nullptr);
+    fn188(&f.switcher);
+    f.switcher.active_index = 1;
+    CrFakeInputEvent ev_next{kCrActionNextTab, 0u};
+    CrFakeUiMessage msg_next = make_cr_msg("InputMessage", "ControllerActionBegin", &ev_next);
+    fn187(&f.switcher, &msg_next);
+    CR_CHECK_EQ(f.switcher.active_index, -1);
+    f.set_route_active_args.clear();
+    f.close_panel_calls.clear();
+    f.unfocus_calls.clear();
+    fn188(&f.switcher);
+    CR_CHECK_EQ(f.unfocus_calls.size(), size_t{1});
+    CR_CHECK_EQ(f.set_route_active_args.size(), size_t{1});
+    CR_CHECK_EQ(f.set_route_active_args[0], uint8_t{0});
+    CR_CHECK_EQ(f.close_panel_calls.size(), size_t{1});
+
+    // Insufficient tabBar capacity (panelCount 6 + 1 > tabCount 6): fail closed with one-shot WARN.
+    f.tab_bar.tab_count = 6;
+    f.clear_tabs_calls = 0;
+    f.log_levels.clear();
+    f.log_messages.clear();
+    fn188(&f.switcher);
+    CR_CHECK_EQ(f.clear_tabs_calls, 0);
+    CR_CHECK_EQ(f.tabs.size(), size_t{6});
+    CR_CHECK_EQ(f.log_levels.size(), size_t{1});
+    CR_CHECK_EQ(f.log_levels[0], std::string("WARN"));
+
+    fn188(&f.switcher);
+    CR_CHECK_EQ(f.log_levels.size(), size_t{1});
+
+    ol_cr_noname_reset_for_tests();
+    g_cr = nullptr;
+}
+
+static void test_187_controller_route_cycling_and_guards() {
+    std::fprintf(stderr, "187: PrevTab/NextTab cycling, companion pairing, rollback, cancel, FocusPanel\n");
+    CrFixture f{};
+    init_cr_fixture(f);
+    g_cr = &f;
+
+    ol::cr::Bindings b = make_controller_route_bindings(f);
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), b.get());
+    auto fn187 = exports.find_by_ordinal<void(void*, void*)>(187);
+    auto fn188 = exports.find_by_ordinal<void(void*)>(188);
+    auto fn1068 = exports.find_by_ordinal<void(void*)>(1068);
+    CR_CHECK(fn187 && fn188 && fn1068);
+
+    // Trigger re-entrant SyncActiveTab inside uiswitcher_set_active_index(-1) to verify crash prevention.
+    f.set_active_index_triggers_1068 = true;
+    f.hook_1068 = fn1068;
+    // Disable Skills (stock index 2 -> virtual index 3) to verify skipping disabled tabs.
+    f.stock_enabled_on_show[2] = 0u;
+    f.switcher.active_index = 1;
+    fn188(&f.switcher);
+    f.fn_1068_calls = 0;
+    f.show_active_tab_bar_calls = 0;
+
+    // NextTab from Inventory (v=1) enters custom route (v=2), opens companion Inventory, uses dualBgFrame.
+    CrFakeInputEvent ev_next{kCrActionNextTab, 0u};
+    CrFakeUiMessage msg_next = make_cr_msg("InputMessage", "ControllerActionBegin", &ev_next);
+    fn187(&f.switcher, &msg_next);
+    CR_CHECK_EQ(f.fn_187_calls, 0);
+    CR_CHECK_EQ(f.consume_message_calls, 1);
+    CR_CHECK_EQ(f.switcher.active_index, -1);
+    CR_CHECK_EQ(f.fn_1068_calls, 0);
+    CR_CHECK_EQ(f.show_active_tab_bar_calls, 1);
+    CR_CHECK_EQ(f.open_panel_calls.size(), size_t{1});
+    CR_CHECK_EQ(f.open_panel_calls[0].first, kCrPanelInventory);
+    CR_CHECK_EQ(f.set_route_active_args.size(), size_t{1});
+    CR_CHECK_EQ(f.set_route_active_args[0], uint8_t{1});
+    CR_CHECK_EQ(f.refresh_frames.size(), size_t{1});
+    CR_CHECK_EQ(f.refresh_frames[0], 202u);
+    CR_CHECK_EQ(f.focus_calls.size(), size_t{1});
+    CR_CHECK(f.focus_calls[0] == &f.custom_panel);
+    CR_CHECK_EQ(f.select_tab_calls.back().first, 2);
+    CR_CHECK_EQ(f.highlight_tab_calls.back().first, 2);
+    CR_CHECK(!f.highlight_tab_calls.back().second);
+
+    // FocusPanel while route_open focuses custom panel before forwarding.
+    CrFakeUiMessage msg_focus = make_cr_msg("InputMessage", "FocusPanel", nullptr);
+    fn187(&f.switcher, &msg_focus);
+    CR_CHECK_EQ(f.focus_calls.size(), size_t{2});
+    CR_CHECK(f.focus_calls[1] == &f.custom_panel);
+    CR_CHECK_EQ(f.fn_187_calls, 1);
+
+    // NextTab from custom route skips disabled Skills (v=3) and lands on Quest (v=4 -> stockIdx 3).
+    fn187(&f.switcher, &msg_next);
+    CR_CHECK_EQ(f.fn_187_calls, 1);
+    CR_CHECK_EQ(f.consume_message_calls, 2);
+    CR_CHECK_EQ(f.unfocus_calls.size(), size_t{1});
+    CR_CHECK(f.unfocus_calls[0] == &f.custom_panel);
+    CR_CHECK_EQ(f.set_route_active_args.back(), uint8_t{0});
+    CR_CHECK_EQ(f.close_panel_calls.size(), size_t{1});
+    CR_CHECK_EQ(f.close_panel_calls[0].first, kCrPanelInventory);
+    CR_CHECK_EQ(f.switcher.active_index, 3);
+
+    // PrevTab from Quest (v=4) skips disabled Skills (v=3) and re-enters custom route (v=2) without pairing.
+    f.route_flags = 0u;
+    f.open_panel_calls.clear();
+    f.refresh_frames.clear();
+    CrFakeInputEvent ev_prev{kCrActionPrevTab, 0u};
+    CrFakeUiMessage msg_prev = make_cr_msg("InputMessage", "ControllerActionBegin", &ev_prev);
+    fn187(&f.switcher, &msg_prev);
+    CR_CHECK_EQ(f.open_panel_calls.size(), size_t{0});
+    CR_CHECK_EQ(f.refresh_frames.size(), size_t{1});
+    CR_CHECK_EQ(f.refresh_frames[0], 101u);
+    CR_CHECK_EQ(f.switcher.active_index, -1);
+
+    // PrevTab from custom route lands on Inventory (v=1 -> stockIdx 1); unpaired does not close Inventory.
+    f.close_panel_calls.clear();
+    fn187(&f.switcher, &msg_prev);
+    CR_CHECK_EQ(f.close_panel_calls.size(), size_t{0});
+    CR_CHECK_EQ(f.switcher.active_index, 1);
+
+    // Circular wrap: PrevTab from Character (v=0) wraps to Mercenary (v=6 -> stockIdx 5).
+    f.switcher.active_index = 0;
+    fn187(&f.switcher, &msg_prev);
+    CR_CHECK_EQ(f.switcher.active_index, 5);
+    fn187(&f.switcher, &msg_next);
+    CR_CHECK_EQ(f.switcher.active_index, 0);
+
+    // Rollback when set_controller_route_active(1) returns 0.
+    f.route_flags = 1u;
+    f.switcher.active_index = 1;
+    f.set_route_active_return = 0u;
+    f.open_panel_calls.clear();
+    f.close_panel_calls.clear();
+    f.set_active_index_calls.clear();
+    fn187(&f.switcher, &msg_next);
+    CR_CHECK_EQ(f.open_panel_calls.size(), size_t{1});
+    CR_CHECK_EQ(f.close_panel_calls.size(), size_t{1});
+    CR_CHECK_EQ(f.switcher.active_index, 1);
+    CR_CHECK_EQ(f.set_active_index_calls.back().first, 1);
+
+    // Repeat, modal-blocked, and text-input-active events forward without hijacking.
+    f.set_route_active_return = 1u;
+    int prev_187 = f.fn_187_calls;
+    CrFakeInputEvent ev_repeat{kCrActionNextTab, 1u};
+    CrFakeUiMessage msg_repeat = make_cr_msg("InputMessage", "ControllerActionBegin", &ev_repeat);
+    fn187(&f.switcher, &msg_repeat);
+    CR_CHECK_EQ(f.fn_187_calls, prev_187 + 1);
+
+    f.modal_blocked = true;
+    fn187(&f.switcher, &msg_next);
+    CR_CHECK_EQ(f.fn_187_calls, prev_187 + 2);
+    f.modal_blocked = false;
+
+    f.focus_mgr.text_input_active = 1u;
+    fn187(&f.switcher, &msg_next);
+    CR_CHECK_EQ(f.fn_187_calls, prev_187 + 3);
+    f.focus_mgr.text_input_active = 0u;
+
+    // Cancel, ToggleMenu, and InputMethodChanged deactivate an open route and forward.
+    for (int mode = 0; mode < 3; ++mode) {
+        f.switcher.active_index = 1;
+        fn187(&f.switcher, &msg_next);
+        CR_CHECK_EQ(f.switcher.active_index, -1);
+        f.close_panel_calls.clear();
+        f.set_route_active_args.clear();
+        prev_187 = f.fn_187_calls;
+        if (mode == 0) {
+            CrFakeInputEvent ev_cancel{kCrActionCancel, 0u};
+            CrFakeUiMessage msg_c = make_cr_msg("InputMessage", "ControllerActionBegin", &ev_cancel);
+            fn187(&f.switcher, &msg_c);
+        } else if (mode == 1) {
+            CrFakeInputEvent ev_toggle{kCrActionToggleMenu, 0u};
+            CrFakeUiMessage msg_t = make_cr_msg("InputMessage", "ControllerActionBegin", &ev_toggle);
+            fn187(&f.switcher, &msg_t);
+        } else {
+            CrFakeUiMessage msg_im = make_cr_msg("SystemMessage", "InputMethodChanged", nullptr);
+            fn187(&f.switcher, &msg_im);
+        }
+        CR_CHECK_EQ(f.set_route_active_args.size(), size_t{1});
+        CR_CHECK_EQ(f.set_route_active_args[0], uint8_t{0});
+        CR_CHECK_EQ(f.close_panel_calls.size(), size_t{1});
+        CR_CHECK_EQ(f.fn_187_calls, prev_187 + 1);
+    }
+
+    ol_cr_noname_reset_for_tests();
+    g_cr = nullptr;
+}
+
+static void test_190_and_1068_controller_route() {
+    std::fprintf(stderr, "190/1068: Hovered tab activation/deactivation and SyncActiveTab guard\n");
+    CrFixture f{};
+    init_cr_fixture(f);
+    g_cr = &f;
+
+    ol::cr::Bindings b = make_controller_route_bindings(f);
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), b.get());
+    auto fn188 = exports.find_by_ordinal<void(void*)>(188);
+    auto fn190 = exports.find_by_ordinal<void(void*, void*)>(190);
+    auto fn1068 = exports.find_by_ordinal<void(void*)>(1068);
+    CR_CHECK(fn188 && fn190 && fn1068);
+
+    fn188(&f.switcher);
+    f.fn_1068_calls = 0;
+
+    // Accept on hovered custom tab (index 2) activates route and consumes message.
+    f.tab_bar_hovered = true;
+    f.tab_bar.hovered_tab_index = 2;
+    CrFakeInputEvent ev_accept{kCrActionAccept, 0u};
+    CrFakeUiMessage msg_accept = make_cr_msg("InputMessage", "ControllerActionBegin", &ev_accept);
+    fn190(&f.overlay, &msg_accept);
+    CR_CHECK_EQ(f.fn_190_calls, 0);
+    CR_CHECK_EQ(f.consume_message_calls, 1);
+    CR_CHECK_EQ(f.switcher.active_index, -1);
+    CR_CHECK_EQ(f.set_route_active_args.size(), size_t{1});
+    CR_CHECK_EQ(f.set_route_active_args[0], uint8_t{1});
+
+    // Accept again while already open re-selects tab and consumes without re-activating.
+    f.select_tab_calls.clear();
+    fn190(&f.overlay, &msg_accept);
+    CR_CHECK_EQ(f.fn_190_calls, 0);
+    CR_CHECK_EQ(f.consume_message_calls, 2);
+    CR_CHECK_EQ(f.set_route_active_args.size(), size_t{1});
+    CR_CHECK_EQ(f.select_tab_calls.size(), size_t{1});
+    CR_CHECK_EQ(f.select_tab_calls[0].first, 2);
+
+    // Non-hovered tab bar forwards directly to fn_190 without modifying route state.
+    f.tab_bar_hovered = false;
+    fn190(&f.overlay, &msg_accept);
+    CR_CHECK_EQ(f.fn_190_calls, 1);
+    CR_CHECK_EQ(f.set_route_active_args.size(), size_t{1});
+    f.tab_bar_hovered = true;
+    f.fn_190_calls = 0;
+
+    // 1068 while route_open syncs custom tab WITHOUT calling fn_panel_1068.
+    f.show_active_tab_bar_calls = 0;
+    f.select_tab_calls.clear();
+    f.highlight_tab_calls.clear();
+    fn1068(&f.overlay);
+    CR_CHECK_EQ(f.fn_1068_calls, 0);
+    CR_CHECK_EQ(f.show_active_tab_bar_calls, 1);
+    CR_CHECK_EQ(f.select_tab_calls.size(), size_t{1});
+    CR_CHECK_EQ(f.select_tab_calls[0].first, 2);
+    CR_CHECK_EQ(f.highlight_tab_calls.size(), size_t{1});
+    CR_CHECK_EQ(f.highlight_tab_calls[0].first, 2);
+    CR_CHECK(!f.highlight_tab_calls[0].second);
+
+    // Accept on a disabled hovered stock tab does NOT deactivate the active custom route.
+    f.tab_bar.tab_enabled[4] = 0u;
+    f.tab_bar.hovered_tab_index = 4;
+    f.set_route_active_args.clear();
+    f.close_panel_calls.clear();
+    f.fn_190_calls = 0;
+    fn190(&f.overlay, &msg_accept);
+    CR_CHECK(f.set_route_active_args.empty());
+    CR_CHECK(f.close_panel_calls.empty());
+    CR_CHECK_EQ(f.switcher.active_index, -1);
+    CR_CHECK_EQ(f.fn_190_calls, 1);
+    f.tab_bar.tab_enabled[4] = 1u;
+
+    // Accept on an out-of-range hovered tab index does NOT deactivate the active custom route.
+    f.tab_bar.hovered_tab_index = f.tab_bar.tab_count;
+    f.fn_190_calls = 0;
+    fn190(&f.overlay, &msg_accept);
+    CR_CHECK(f.set_route_active_args.empty());
+    CR_CHECK(f.close_panel_calls.empty());
+    CR_CHECK_EQ(f.fn_190_calls, 1);
+
+    // Accept on another hovered enabled stock tab (index 3) deactivates custom route before forwarding to fn_190.
+    f.tab_bar.hovered_tab_index = 3;
+    f.fn_190_calls = 0;
+    fn190(&f.overlay, &msg_accept);
+    CR_CHECK_EQ(f.set_route_active_args.back(), uint8_t{0});
+    CR_CHECK_EQ(f.close_panel_calls.size(), size_t{1});
+    CR_CHECK_EQ(f.fn_190_calls, 1);
+
+    // 1068 when !route_open and activeIndex == -1 still skips fn_panel_1068 (prevents null-deref).
+    f.switcher.active_index = -1;
+    f.show_active_tab_bar_calls = 0;
+    f.select_tab_calls.clear();
+    fn1068(&f.overlay);
+    CR_CHECK_EQ(f.fn_1068_calls, 0);
+    CR_CHECK_EQ(f.show_active_tab_bar_calls, 1);
+    CR_CHECK_EQ(f.select_tab_calls.size(), size_t{0});
+
+    // 1068 when !route_open and activeIndex >= 0 forwards to fn_panel_1068.
+    f.switcher.active_index = 1;
+    fn1068(&f.overlay);
+    CR_CHECK_EQ(f.fn_1068_calls, 1);
+
+    ol_cr_noname_reset_for_tests();
+    g_cr = nullptr;
+}
+
+static void test_189_controller_route_update_and_unbound() {
+    std::fprintf(stderr, "189: Cleanup on external hide, live dirty rebuild, removal, and unbound fail-closed\n");
+    CrFixture f{};
+    init_cr_fixture(f);
+    g_cr = &f;
+
+    ol::cr::Bindings b = make_controller_route_bindings(f);
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), b.get());
+    auto fn187 = exports.find_by_ordinal<void(void*, void*)>(187);
+    auto fn188 = exports.find_by_ordinal<void(void*)>(188);
+    auto fn189 = exports.find_by_ordinal<void(void*)>(189);
+    auto fn190 = exports.find_by_ordinal<void(void*, void*)>(190);
+    auto fn1068 = exports.find_by_ordinal<void(void*)>(1068);
+    CR_CHECK(fn187 && fn188 && fn189 && fn190 && fn1068);
+
+    f.stock_enabled_on_show[4] = 0u;
+    fn188(&f.switcher);
+    CrFakeInputEvent ev_next{kCrActionNextTab, 0u};
+    CrFakeUiMessage msg_next = make_cr_msg("InputMessage", "ControllerActionBegin", &ev_next);
+    fn187(&f.switcher, &msg_next);
+    CR_CHECK_EQ(f.switcher.active_index, -1);
+
+    // While switcher and custom panel remain visible and activeIndex == -1, 189 keeps route open.
+    f.set_route_active_args.clear();
+    f.close_panel_calls.clear();
+    fn189(&f.overlay);
+    CR_CHECK(f.set_route_active_args.empty());
+    CR_CHECK_EQ(f.fn_189_calls, 1);
+
+    // Switcher hides externally: 189 deactivates and closes companion inventory.
+    f.switcher.visible = 0u;
+    fn189(&f.overlay);
+    CR_CHECK_EQ(f.set_route_active_args.size(), size_t{1});
+    CR_CHECK_EQ(f.set_route_active_args[0], uint8_t{0});
+    CR_CHECK_EQ(f.close_panel_calls.size(), size_t{1});
+
+    // Custom panel hides externally while switcher stays visible and route remains registered:
+    // 189 deactivates, closes companion inventory, AND restores switcher to first enabled stock tab so LB/RB keeps working.
+    f.switcher.visible = 1u;
+    f.switcher.active_index = 1;
+    fn187(&f.switcher, &msg_next);
+    CR_CHECK_EQ(f.switcher.active_index, -1);
+    f.set_route_active_args.clear();
+    f.close_panel_calls.clear();
+    f.tab_bar.tab_enabled[0] = 0u;
+    f.custom_panel.visible = 0u;
+    fn189(&f.overlay);
+    CR_CHECK_EQ(f.set_route_active_args.size(), size_t{1});
+    CR_CHECK_EQ(f.set_route_active_args[0], uint8_t{0});
+    CR_CHECK_EQ(f.close_panel_calls.size(), size_t{1});
+    CR_CHECK_EQ(f.switcher.active_index, 1);
+    f.tab_bar.tab_enabled[0] = 1u;
+    f.custom_panel.visible = 1u;
+
+    // Immediately after external hide recovery, LB/RB cycling works without any manual active_index reset.
+    fn187(&f.switcher, &msg_next);
+    CR_CHECK_EQ(f.switcher.active_index, -1);
+
+    // Live dirty rebuild hitting capacity guard while route_open deactivates and restores stock index.
+    f.set_route_active_args.clear();
+    f.close_panel_calls.clear();
+    f.route_dirty = 1u;
+    f.tab_bar.tab_count = 6;
+    fn189(&f.overlay);
+    CR_CHECK_EQ(f.set_route_active_args.size(), size_t{1});
+    CR_CHECK_EQ(f.set_route_active_args[0], uint8_t{0});
+    CR_CHECK_EQ(f.close_panel_calls.size(), size_t{1});
+    CR_CHECK_EQ(f.switcher.active_index, 0);
+    CR_CHECK_EQ(f.tabs.size(), size_t{6});
+    CR_CHECK_EQ(f.tab_bar.tab_enabled[4], uint8_t{0});
+    f.tab_bar.tab_count = 8;
+    f.route_dirty = 1u;
+    fn189(&f.overlay);
+    CR_CHECK_EQ(f.tabs.size(), size_t{7});
+    CR_CHECK_EQ(f.tab_bar.tab_enabled[5], uint8_t{0});
+
+    // External switch straight to Inventory (invIdx == 1): deactivates WITHOUT closing companion inventory.
+    f.switcher.visible = 1u;
+    f.switcher.active_index = 1;
+    fn187(&f.switcher, &msg_next);
+    CR_CHECK_EQ(f.switcher.active_index, -1);
+    f.set_route_active_args.clear();
+    f.close_panel_calls.clear();
+    f.switcher.active_index = 1;
+    fn189(&f.overlay);
+    CR_CHECK_EQ(f.set_route_active_args.size(), size_t{1});
+    CR_CHECK_EQ(f.set_route_active_args[0], uint8_t{0});
+    CR_CHECK_EQ(f.close_panel_calls.size(), size_t{0});
+    CR_CHECK_EQ(f.switcher.active_index, 1);
+
+    // Live routeDirty_ flip rebuilds tabs, updates label, consumes dirty, preserves disabled stock tab 4 -> slot 5.
+    f.lookup_value = "Updated Live Label";
+    f.route_dirty = 1u;
+    f.clear_tabs_calls = 0;
+    fn189(&f.overlay);
+    CR_CHECK_EQ(f.clear_tabs_calls, 1);
+    CR_CHECK_EQ(f.route_dirty, uint8_t{0});
+    CR_CHECK_EQ(f.tabs.size(), size_t{7});
+    CR_CHECK_EQ(f.tabs[2].label, std::string("Updated Live Label"));
+    CR_CHECK_EQ(f.tab_bar.tab_enabled[5], uint8_t{0});
+    CR_CHECK_EQ(f.tab_bar.tab_enabled[4], uint8_t{1});
+
+    // Route removal while open: deactivates, restores stock index 0, rebuilds 6 stock tabs with disabled slot 4.
+    f.switcher.active_index = 1;
+    fn187(&f.switcher, &msg_next);
+    CR_CHECK_EQ(f.switcher.active_index, -1);
+    f.has_route = false;
+    f.clear_tabs_calls = 0;
+    f.set_route_active_args.clear();
+    f.close_panel_calls.clear();
+    fn189(&f.overlay);
+    CR_CHECK_EQ(f.set_route_active_args.size(), size_t{1});
+    CR_CHECK_EQ(f.set_route_active_args[0], uint8_t{0});
+    CR_CHECK_EQ(f.close_panel_calls.size(), size_t{1});
+    CR_CHECK_EQ(f.switcher.active_index, 0);
+    CR_CHECK_EQ(f.clear_tabs_calls, 1);
+    CR_CHECK_EQ(f.tabs.size(), size_t{6});
+    CR_CHECK_EQ(f.tab_bar.tab_enabled[4], uint8_t{0});
+
+    // Switcher pointer change resets state and clears active route.
+    f.has_route = true;
+    f.route_active = 1u;
+    fn189(&f.overlay);
+    CR_CHECK_EQ(f.tabs.size(), size_t{7});
+    f.switcher.active_index = 1;
+    fn187(&f.switcher, &msg_next);
+    CR_CHECK_EQ(f.switcher.active_index, -1);
+    f.set_route_active_args.clear();
+    f.use_alt_switcher = true;
+    fn189(&f.overlay);
+    CR_CHECK_EQ(f.set_route_active_args.size(), size_t{1});
+    CR_CHECK_EQ(f.set_route_active_args[0], uint8_t{0});
+    f.use_alt_switcher = false;
+
+    // Session reset (NONAME_108) resets controller route tracking state cleanly.
+    auto fn108 = exports.find_by_ordinal<void*(void*, void*)>(108);
+    CR_CHECK(fn108 != nullptr);
+    fn188(&f.switcher);
+    f.switcher.active_index = 1;
+    fn187(&f.switcher, &msg_next);
+    CR_CHECK_EQ(f.switcher.active_index, -1);
+    (void)fn108(nullptr, nullptr);
+    f.fn_187_calls = 0;
+    f.consume_message_calls = 0;
+    f.switcher.active_index = 1;
+    fn187(&f.switcher, &msg_next);
+    CR_CHECK_EQ(f.fn_187_calls, 1);
+    CR_CHECK_EQ(f.consume_message_calls, 0);
+
+    // Missing any required route binding fails closed across 187/188/189/190/1068.
+    for (const char* omit : {"svc.panel.visit_controller_routes", "game.fn.controller_overlay_add_custom_tab",
+                             "game.field.ui_message.text", "game.const.ctrl_action_next_tab"}) {
+        CrFixture uf{};
+        init_cr_fixture(uf);
+        g_cr = &uf;
+        ol::cr::Bindings ub = make_controller_route_bindings(uf, omit);
+        ol::cr::ExportTable uexp;
+        ol_cr_register_noname(uexp.get(), ub.get());
+        uf.switcher.active_index = -1;
+        uexp.find_by_ordinal<void(void*)>(188)(&uf.switcher);
+        uexp.find_by_ordinal<void(void*, void*)>(187)(&uf.switcher, &msg_next);
+        uexp.find_by_ordinal<void(void*)>(189)(&uf.overlay);
+        uexp.find_by_ordinal<void(void*, void*)>(190)(&uf.overlay, &msg_next);
+        uexp.find_by_ordinal<void(void*)>(1068)(&uf.overlay);
+        CR_CHECK_EQ(uf.fn_188_calls, 1);
+        CR_CHECK_EQ(uf.fn_187_calls, 1);
+        CR_CHECK_EQ(uf.fn_189_calls, 1);
+        CR_CHECK_EQ(uf.fn_190_calls, 1);
+        CR_CHECK_EQ(uf.fn_1068_calls, 1);
+        CR_CHECK_EQ(uf.clear_tabs_calls, 0);
+        CR_CHECK_EQ(uf.consume_message_calls, 0);
+    }
+
+    ol_cr_noname_reset_for_tests();
+    g_cr = nullptr;
+}
+
+static int g_overlay_tick_panel_189_calls = 0;
+static int g_overlay_tick_calls = 0;
+
+static void fake_overlay_tick_panel_189(void* /*panel*/) {
+    ++g_overlay_tick_panel_189_calls;
+}
+
+static void fake_overlay_tick(void) {
+    ++g_overlay_tick_calls;
+}
+
+static void test_189_overlay_tick_callback() {
+    std::fprintf(stderr, "189: Overlay tick callback runs unconditionally and resets for tests\n");
+    ol_cr_noname_reset_for_tests();
+    g_overlay_tick_panel_189_calls = 0;
+    g_overlay_tick_calls = 0;
+
+    ol::cr::Bindings bind;
+    bind.set_fn("game.fn.panel_189", reinterpret_cast<void(*)(void)>(&fake_overlay_tick_panel_189));
+    ol::cr::ExportTable exports;
+    ol_cr_register_noname(exports.get(), bind.get());
+
+    auto fn189 = exports.find_by_ordinal<void(void*)>(189);
+    CR_CHECK(fn189 != nullptr);
+
+    int dummy_overlay = 0;
+    fn189(&dummy_overlay);
+    CR_CHECK_EQ(g_overlay_tick_panel_189_calls, 1);
+    CR_CHECK_EQ(g_overlay_tick_calls, 0);
+
+    ol_cr_noname_set_overlay_tick(&fake_overlay_tick);
+    fn189(&dummy_overlay);
+    CR_CHECK_EQ(g_overlay_tick_panel_189_calls, 2);
+    CR_CHECK_EQ(g_overlay_tick_calls, 1);
+
+    fn189(nullptr);
+    CR_CHECK_EQ(g_overlay_tick_panel_189_calls, 3);
+    CR_CHECK_EQ(g_overlay_tick_calls, 2);
+
+    ol_cr_noname_reset_for_tests();
+    fn189(&dummy_overlay);
+    CR_CHECK_EQ(g_overlay_tick_panel_189_calls, 4);
+    CR_CHECK_EQ(g_overlay_tick_calls, 2);
 }
 
 int main() {
@@ -5451,6 +8214,7 @@ int main() {
     test_V15_07();
     test_V15_08();
     test_V15_08b();
+    test_V15_08c();
     test_V15_09();
     test_V15_12();
     test_V15_13();
@@ -5523,6 +8287,9 @@ int main() {
     test_191_unbound();
     test_192_plugin_channel_client_packet();
     test_193_plugin_channel_outbound();
+    test_193_stock_error_stops_the_span();
+    test_193_pass_through();
+    test_206_counts_join_attempts();
     test_194_plugin_channel_inbound();
     test_212_forwards_panel();
     test_220_box_transform();
@@ -5530,10 +8297,20 @@ int main() {
     test_128_returns_success();
     test_102_plugin_panel_resources();
     test_103_plugin_layout_serving();
+    test_105_child_layout_splicing();
     test_111_launch_params_toggles();
     test_111_locale_overrides();
+    test_126_127_132_locale_settings();
     test_164_rotw_legacy_graphics_keybind();
     test_214_automap_flags();
+    test_214_automap_post_process();
+    test_105_controller_overlay_tab_count();
+    test_105_controller_main_menu_settings_button();
+    test_188_controller_route_inject_and_capacity();
+    test_187_controller_route_cycling_and_guards();
+    test_190_and_1068_controller_route();
+    test_189_controller_route_update_and_unbound();
+    test_189_overlay_tick_callback();
 
     std::fprintf(stderr, "\n%d/%d passed\n",
                  cr_test::g_tests_run - cr_test::g_tests_failed,

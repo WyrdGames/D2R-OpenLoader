@@ -160,6 +160,28 @@ public:
     virtual bool onPanelGridAcceptsPage(void* /*grid*/, const ol_resolved_page* /*page*/) noexcept { return false; }
     virtual bool onPanelPlayerPageOpenWithStockInventory() noexcept { return false; }
     virtual bool onSharedEventRunItemTooltipListeners(void* /*item*/, ol_item_tooltip_contribution_visitor_fn /*visitor*/, void* /*userData*/) noexcept { return false; }
+    virtual bool onPanelVisitChildLayouts(uint32_t /*stockPanel*/, bool /*controllerLayout*/, ol_panel_child_layout_visitor_fn /*visitor*/, void* /*visitorUserData*/) noexcept { return false; }
+    virtual uint32_t onKeybindEnumActions(ol_keybind_action_visitor_fn /*visitor*/, void* /*visitorUserData*/) noexcept { return 0u; }
+    virtual bool onKeybindAssign(int32_t /*actionId*/, int32_t /*slot*/, uint32_t /*encodedKey*/, const char** errOut) noexcept {
+        if (errOut != nullptr) {
+            *errOut = nullptr;
+        }
+        return false;
+    }
+    virtual bool onKeybindClear(int32_t /*actionId*/, int32_t /*slot*/) noexcept { return false; }
+    virtual const char* onKeybindActionName(int32_t /*actionId*/) noexcept { return nullptr; }
+    virtual const char* onKeybindKeyText(int32_t /*actionId*/, int32_t /*slot*/) noexcept { return nullptr; }
+    virtual bool onKeybindIsBound(int32_t /*actionId*/, int32_t /*slot*/) noexcept { return false; }
+    virtual void onKeybindPanelEvent(uint32_t /*eventKind*/, uint32_t /*arg*/) noexcept {}
+    virtual bool onPanelVisitControllerRoutes(bool /*clearDirty*/, ol_panel_controller_route_visitor_fn /*visitor*/, void* /*visitorUserData*/) noexcept { return false; }
+    virtual bool onPanelSetControllerRouteActive(bool /*active*/) noexcept { return false; }
+    // TCP/IP environment handshake (ol_core_callbacks tcpenv*). Unhandled, every check fails closed.
+    virtual bool onTcpEnvDeliverClientManifest() noexcept { return false; }
+    virtual bool onTcpEnvClassifyOutgoing(const uint8_t* /*packet*/, uint32_t /*size*/, int32_t* /*outVerdict*/) noexcept { return false; }
+    virtual bool onTcpEnvAdmit(uint32_t /*clientId*/) noexcept { return false; }
+    virtual bool onTcpEnvIsAdmitted(uint32_t /*clientId*/) noexcept { return false; }
+    virtual void onTcpEnvForgetClient(uint32_t /*clientId*/) noexcept {}
+    virtual void onTcpEnvReset() noexcept {}
 };
 
 template <class T>

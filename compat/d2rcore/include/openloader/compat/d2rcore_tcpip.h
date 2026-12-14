@@ -28,6 +28,8 @@ typedef struct ol_compat_selected_character {
 
 void ol_compat_set_tcpip_host_port(uint16_t port);
 uint16_t ol_compat_get_tcpip_host_port(void);
+uint32_t ol_compat_tcpip_join_attempts(void);
+int32_t ol_compat_tcpip_listener_state(uint16_t *port, int32_t *error, uint32_t *generation);
 bool ol_compat_get_selected_offline_character(ol_compat_selected_character_t *out);
 
 #ifdef __cplusplus

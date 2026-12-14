@@ -93,8 +93,24 @@ OverlayService::~OverlayService() {
 
 void OverlayService::SetBackend(const ol_ui_backend* backend, void* userData) {
     std::lock_guard lock(mutex_);
-    backend_ = backend;
-    backendUserData_ = userData;
+    backend_ = {backend, userData};
+}
+
+void OverlayService::SetUiThread(std::thread::id id, std::function<void(std::function<void()>)> post) {
+    std::lock_guard lock(mutex_);
+    uiThread_ = id;
+    postToUi_ = std::move(post);
+}
+
+bool OverlayService::OnUiThread() const {
+    std::lock_guard lock(mutex_);
+    return uiThread_ == std::thread::id {} || uiThread_ == std::this_thread::get_id();
+}
+
+void OverlayService::SetCallbackGuard(CallbackGuard guard, FaultFn onFault) {
+    std::lock_guard lock(mutex_);
+    guard_ = guard;
+    onFault_ = std::move(onFault);
 }
 
 void OverlayService::SetDrawApi(const ol_draw_api* drawApi) {
@@ -102,30 +118,71 @@ void OverlayService::SetDrawApi(const ol_draw_api* drawApi) {
     drawApi_ = IsCompleteDrawApi(drawApi) ? drawApi : nullptr;
 }
 
-void OverlayService::OnPluginUnload(ol_plugin plugin) {
-    std::lock_guard lock(mutex_);
-    auto it = overlays_.begin();
-    while (it != overlays_.end()) {
-        if (it->plugin == plugin.value) {
-            if (backend_ && backend_->destroyOverlay) {
-                backend_->destroyOverlay(it->backendId, backendUserData_);
-            }
-            it = overlays_.erase(it);
-        } else {
-            ++it;
-        }
+void OverlayService::DestroyBackendOverlays(Backend backend, std::function<void(std::function<void()>)> post,
+                                            std::vector<ol_ui_overlay_id> ids) const {
+    if (ids.empty() || backend.table == nullptr || backend.table->destroyOverlay == nullptr) return;
+    auto destroy = [backend, doomed = std::move(ids)] {
+        for (const ol_ui_overlay_id id : doomed) backend.table->destroyOverlay(id, backend.userData);
+    };
+    if (OnUiThread()) {
+        destroy();
+    } else if (post) {
+        post(std::move(destroy));
     }
-    std::erase_if(images_,
-                  [&](const ImageRecord& i) { return i.plugin == plugin.value; });
+}
+
+void OverlayService::ClosePlugin(ol_plugin plugin) noexcept {
+    try {
+        calls_.Close(plugin.value);
+        std::lock_guard lock(mutex_);
+        closedPlugins_.insert(plugin.value);
+    } catch (...) {
+    }
+}
+
+bool OverlayService::PluginIdle(ol_plugin plugin) const noexcept {
+    try {
+        return calls_.Idle(plugin.value);
+    } catch (...) {
+        return false;
+    }
+}
+
+void OverlayService::QuiescePlugin(ol_plugin plugin) noexcept {
+    ClosePlugin(plugin);
+    calls_.Drain(plugin.value);
+}
+
+void OverlayService::OnPluginUnload(ol_plugin plugin) {
+    ClosePlugin(plugin);
+    std::vector<ol_ui_overlay_id> doomed;
+    Backend backend;
+    std::function<void(std::function<void()>)> post;
+    {
+        std::lock_guard lock(mutex_);
+        std::erase_if(overlays_, [&](const OverlayRecord& o) {
+            if (o.plugin != plugin.value) return false;
+            if (o.backendId) doomed.push_back(*o.backendId);
+            return true;
+        });
+        std::erase_if(images_, [&](const ImageRecord& i) { return i.plugin == plugin.value; });
+        backend = backend_;
+        post = postToUi_;
+    }
+    DestroyBackendOverlays(backend, std::move(post), std::move(doomed));
 }
 
 void OverlayService::RunFrame(uint64_t frameIndex, int32_t viewportW,
                                int32_t viewportH) {
     std::vector<OverlayRecord> snapshot;
     const ol_draw_api* drawApi = &kNullDrawApi;
+    CallbackGuard guard = nullptr;
+    FaultFn onFault;
     {
         std::lock_guard lock(mutex_);
         if (drawApi_) drawApi = drawApi_;
+        guard = guard_;
+        onFault = onFault_;
         for (const auto& o : overlays_) {
             if (o.enabled && o.draw) snapshot.push_back(o);
         }
@@ -145,9 +202,45 @@ void OverlayService::RunFrame(uint64_t frameIndex, int32_t viewportW,
     dc.imguiContext = nullptr;
     dc.imguiVersion = 0;
 
+    api::FaultCapture fault;
     for (const auto& o : snapshot) {
-        dc.layer = o.layer;
-        o.draw(&dc, o.userData);
+        bool ok = true;
+        {
+            const api::PluginCallGate::Call call(calls_, o.plugin);
+            if (!call) continue;
+            {
+                std::lock_guard lock(mutex_);
+                if (!FindOverlayRecord(o.handle)) continue;
+            }
+            dc.layer = o.layer;
+            if (guard != nullptr) {
+                ok = guard(o.draw, &dc, o.userData, &fault);
+            } else {
+                o.draw(&dc, o.userData);
+            }
+        }
+        if (!ok) {
+            std::vector<ol_ui_overlay_id> doomed;
+            Backend backend;
+            std::function<void(std::function<void()>)> post;
+            {
+                std::lock_guard lock(mutex_);
+                std::erase_if(overlays_, [&](const OverlayRecord& rec) {
+                    if (rec.handle != o.handle) return false;
+                    if (rec.backendId) doomed.push_back(*rec.backendId);
+                    return true;
+                });
+                backend = backend_;
+                post = postToUi_;
+            }
+            DestroyBackendOverlays(backend, std::move(post), std::move(doomed));
+            if (onFault) {
+                try {
+                    onFault(ol_plugin {o.plugin}, fault);
+                } catch (...) {
+                }
+            }
+        }
     }
 }
 
@@ -177,36 +270,64 @@ ol_result OverlayService::AddOverlay(ol_plugin self,
     if (desc->layer > OL_LAYER_IMGUI) return OL_ERR_INVALID_ARG;
     if (desc->layer == OL_LAYER_IMGUI) return OL_ERR_UNSUPPORTED;
 
-    std::lock_guard lock(mutex_);
-
-    ol_ui_overlay_id backendId = 0;
-    if (backend_ && backend_->createOverlay) {
-        int32_t rc = backend_->createOverlay(desc->name, desc->flags,
-                                             &backendId, backendUserData_);
-        if (rc != OL_OK) return rc;
+    uint64_t handle = 0;
+    Backend backend;
+    std::function<void(std::function<void()>)> post;
+    {
+        std::lock_guard lock(mutex_);
+        if (closedPlugins_.count(self.value) != 0) return OL_ERR_STALE_HANDLE;
+        handle = nextOverlay_++;
+        overlays_.push_back({handle, self.value, std::nullopt, desc->layer, desc->zOrder,
+                             desc->draw, desc->userData, 1});
+        backend = backend_;
+        post = postToUi_;
     }
 
-    uint64_t h = nextOverlay_++;
-    overlays_.push_back(
-        {h, self.value, backendId, desc->layer, desc->zOrder, desc->draw,
-         desc->userData, 1});
-    outOverlay->value = h;
-    return OL_OK;
+    ol_ui_overlay_id backendId = 0;
+    bool createdInBackend = false;
+    int32_t rc = OL_OK;
+    if (backend.table && backend.table->createOverlay) {
+        rc = backend.table->createOverlay(desc->name, desc->flags, &backendId, backend.userData);
+        createdInBackend = (rc == OL_OK);
+    }
+
+    {
+        std::lock_guard lock(mutex_);
+        if (rc != OL_OK) {
+            std::erase_if(overlays_, [handle](const OverlayRecord& o) { return o.handle == handle; });
+            return rc;
+        }
+        if (auto* record = FindOverlayRecord(handle)) {
+            if (createdInBackend) record->backendId = backendId;
+            outOverlay->value = handle;
+            return OL_OK;
+        }
+    }
+    // Swept while createOverlay ran outside the lock.
+    if (createdInBackend) {
+        DestroyBackendOverlays(backend, std::move(post), {backendId});
+    }
+    return OL_ERR_STALE_HANDLE;
 }
 
 ol_result OverlayService::RemoveOverlay(ol_plugin self, ol_overlay overlay) {
     if (OL_HANDLE_IS_NULL(overlay)) return OL_ERR_INVALID_ARG;
-    std::lock_guard lock(mutex_);
-    auto* record = FindOverlayRecord(overlay.value);
-    if (!record) return OL_ERR_STALE_HANDLE;
-    if (record->plugin != self.value) return OL_ERR_DENIED;
-
-    if (backend_ && backend_->destroyOverlay) {
-        backend_->destroyOverlay(record->backendId, backendUserData_);
+    std::vector<ol_ui_overlay_id> doomed;
+    Backend backend;
+    std::function<void(std::function<void()>)> post;
+    {
+        std::lock_guard lock(mutex_);
+        auto* record = FindOverlayRecord(overlay.value);
+        if (!record) return OL_ERR_STALE_HANDLE;
+        if (record->plugin != self.value) return OL_ERR_DENIED;
+        if (record->backendId) doomed.push_back(*record->backendId);
+        std::erase_if(overlays_, [&](const OverlayRecord& o) {
+            return o.handle == overlay.value;
+        });
+        backend = backend_;
+        post = postToUi_;
     }
-    std::erase_if(overlays_, [&](const OverlayRecord& o) {
-        return o.handle == overlay.value;
-    });
+    DestroyBackendOverlays(backend, std::move(post), std::move(doomed));
     return OL_OK;
 }
 
@@ -242,6 +363,7 @@ ol_result OverlayService::CreateImage(ol_plugin self, uint32_t width,
 
     std::vector<uint32_t> copy(pixels, pixels + static_cast<size_t>(count));
     std::lock_guard lock(mutex_);
+    if (closedPlugins_.count(self.value) != 0) return OL_ERR_STALE_HANDLE;
     uint64_t h = nextImage_++;
     images_.push_back({h, self.value, width, height, std::move(copy)});
     outImage->value = h;

@@ -51,7 +51,7 @@ public:
 		int32_t     slot     = 0;
 		int32_t     priority = 0;
 		uint64_t    order    = 0;
-		std::string text; // starts with the neutral-white color code
+		std::string text; // item text starts with the neutral-white color code; footer text does not
 	};
 
 	// Item tooltip: runs the tooltip listeners
@@ -79,7 +79,7 @@ private:
 
 namespace shared_events {
 
-// The 4-byte prefix that starts each tooltip contribution in neutral white
+// The 4-byte prefix that starts each item-text tooltip contribution in neutral white
 // (D2R color code "ÿc0", UTF-8).
 inline constexpr std::string_view NeutralWhite = "\xC3\xBF" "c0";
 

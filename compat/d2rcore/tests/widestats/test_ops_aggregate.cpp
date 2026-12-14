@@ -14,8 +14,8 @@ using namespace wsfake;
 
 namespace {
 
-constexpr uint32_t kTarget = 20;    // outside the saturating band
-constexpr uint32_t kBandTarget = 9; // inside the saturating band
+constexpr uint32_t kTarget = 20;
+constexpr uint32_t kBandTarget = 9;
 constexpr uint32_t kSrc = 30;
 constexpr uint32_t kSrc2 = 31;
 constexpr uint32_t kBaseStat = 12;
@@ -33,8 +33,6 @@ void input(uint32_t target, int idx, uint16_t opBase, uint32_t stat, uint8_t op,
     r.hasOpInputs = 1;
     r.opInputs[idx] = {opBase, static_cast<uint16_t>(stat), op, param};
 }
-
-int32_t wrap(int64_t v) { return static_cast<int32_t>(static_cast<uint32_t>(v)); }
 
 void test_base_and_modifiers() {
     World world;
@@ -70,21 +68,58 @@ void test_base_and_modifiers() {
 
 void test_modifier_sum_width() {
     World world;
-    FakeStatList l;
-    FakeStatList m;
-    add_base_entry(&l, kBandTarget, 0, INT32_MAX - 1);
-    add_base_entry(&m, kBandTarget, 0, 10);
-    add_base_entry(&l, kTarget, 0, INT32_MAX - 1);
-    add_base_entry(&m, kTarget, 0, 10);
-    l.firstMod = &m;
-    CR_CHECK_EQ(agg(l, kBandTarget), INT32_MAX);
-    CR_CHECK_EQ(agg(l, kTarget), wrap(static_cast<int64_t>(INT32_MAX - 1) + 10));
+    for (uint32_t s : {kBandTarget, kTarget}) {
+        FakeStatList l;
+        FakeStatList m;
+        add_base_entry(&l, s, 0, INT32_MAX - 1);
+        add_base_entry(&m, s, 0, 10);
+        l.firstMod = &m;
+        CR_CHECK_EQ(agg(l, s), INT32_MAX);
 
-    FakeStatList n;
-    add_base_entry(&n, kBandTarget, 0, INT32_MIN + 1);
-    add_base_entry(&m, kBandTarget, 0, -10);
-    n.firstMod = &m;
-    CR_CHECK_EQ(agg(n, kBandTarget), INT32_MIN);
+        FakeStatList n;
+        FakeStatList nm;
+        add_base_entry(&n, s, 0, INT32_MIN + 1);
+        add_base_entry(&nm, s, 0, -10);
+        n.firstMod = &nm;
+        CR_CHECK_EQ(agg(n, s), INT32_MIN);
+
+        // Intermediate 64-bit sum must not clamp per step.
+        FakeStatList acc;
+        FakeStatList m1;
+        FakeStatList m2;
+        add_base_entry(&acc, s, 0, 2000000000);
+        add_base_entry(&m1, s, 0, 2000000000);
+        add_base_entry(&m2, s, 0, -1500000000);
+        FakeStatList m3;
+        add_base_entry(&m3, s, 0, -1500000000);
+        acc.firstMod = &m1;
+        m1.next = &m2;
+        m2.next = &m3;
+        CR_CHECK_EQ(agg(acc, s), 1000000000);
+
+        FakeStatList edge;
+        FakeStatList em1;
+        FakeStatList em2;
+        add_base_entry(&edge, s, 0, INT32_MAX);
+        add_base_entry(&em1, s, 0, 100);
+        add_base_entry(&em2, s, 0, -100);
+        edge.firstMod = &em1;
+        em1.next = &em2;
+        CR_CHECK_EQ(agg(edge, s), INT32_MAX);
+
+        FakeStatList negAcc;
+        FakeStatList nm1;
+        FakeStatList nm2;
+        FakeStatList nm3;
+        add_base_entry(&negAcc, s, 0, -2000000000);
+        add_base_entry(&nm1, s, 0, -2000000000);
+        add_base_entry(&nm2, s, 0, 1500000000);
+        add_base_entry(&nm3, s, 0, 1500000000);
+        negAcc.firstMod = &nm1;
+        nm1.next = &nm2;
+        nm2.next = &nm3;
+        CR_CHECK_EQ(agg(negAcc, s), -1000000000);
+    }
 }
 
 void test_inactive_modifier() {
@@ -326,18 +361,62 @@ void test_op2_skips() {
 void test_op2_widths() {
     World world;
     FakeUnit pu = make_unit(kPlayer, nullptr);
-    FakeStatList l(0, kPlayer, &pu);
-    add_base_entry(&l, kBaseStat, 0, 8);
-    add_base_entry(&l, kSrc, 0, INT32_MAX);
-    input(kTarget, 0, kBaseStat, kSrc, 2, 0);
-    input(kBandTarget, 0, kBaseStat, kSrc, 2, 0);
+    FakeStatList unitList;
+    add_base_entry(&unitList, kBaseStat, 0, 8);
+    pu.statList = &unitList;
 
-    // outside the band the product wraps to 32 bits before the shift
-    CR_CHECK_EQ(agg(l, kTarget), -8);
-    // inside it the product keeps 64 bits and the result clamps
-    CR_CHECK_EQ(agg(l, kBandTarget), INT32_MAX);
+    for (uint32_t s : {kBandTarget, kTarget}) {
+        FakeStatList l(0, kPlayer, &pu);
+        l.unit = &pu;
+        add_base_entry(&l, kBaseStat, 0, 8);
+        add_base_entry(&l, kSrc, 0, INT32_MAX);
+        input(s, 0, kBaseStat, kSrc, 2, 0);
+        CR_CHECK_EQ(agg(l, s), INT32_MAX);
 
-    // the shift is arithmetic
+        input(s, 0, kBaseStat, kSrc, 2, 3);
+        CR_CHECK_EQ(agg(l, s), INT32_MAX);
+
+        add_base_entry(&l, kSrc, 0, INT32_MIN);
+        input(s, 0, kBaseStat, kSrc, 2, 0);
+        CR_CHECK_EQ(agg(l, s), INT32_MIN);
+
+        // Saturating addition for ops 2 and 4.
+        FakeStatList addList(0, kPlayer, &pu);
+        addList.unit = &pu;
+        add_base_entry(&addList, kBaseStat, 0, 8);
+        add_base_entry(&addList, kSrc, 0, 16);
+        add_base_entry(&addList, s, 0, INT32_MAX - 1);
+        input(s, 0, kBaseStat, kSrc, 2, 3);
+        CR_CHECK_EQ(agg(addList, s), INT32_MAX);
+        input(s, 0, kBaseStat, kSrc, 4, 3);
+        CR_CHECK_EQ(agg(addList, s), INT32_MAX);
+
+        add_base_entry(&addList, kSrc, 0, -16);
+        add_base_entry(&addList, s, 0, INT32_MIN + 1);
+        input(s, 0, kBaseStat, kSrc, 2, 3);
+        CR_CHECK_EQ(agg(addList, s), INT32_MIN);
+        input(s, 0, kBaseStat, kSrc, 4, 3);
+        CR_CHECK_EQ(agg(addList, s), INT32_MIN);
+
+        // Saturating percentage scaling for ops 3 and 5.
+        FakeStatList pctList(0, kPlayer, &pu);
+        pctList.unit = &pu;
+        add_base_entry(&pctList, kBaseStat, 0, 8);
+        add_base_entry(&pctList, s, 0, 1000);
+        add_base_entry(&pctList, kSrc, 0, INT32_MAX);
+        input(s, 0, kBaseStat, kSrc, 3, 0);
+        CR_CHECK_EQ(agg(pctList, s), INT32_MAX);
+        input(s, 0, kBaseStat, kSrc, 5, 0);
+        CR_CHECK_EQ(agg(pctList, s), INT32_MAX);
+
+        add_base_entry(&pctList, kSrc, 0, INT32_MIN);
+        input(s, 0, kBaseStat, kSrc, 3, 0);
+        CR_CHECK_EQ(agg(pctList, s), INT32_MIN);
+        input(s, 0, kBaseStat, kSrc, 5, 0);
+        CR_CHECK_EQ(agg(pctList, s), INT32_MIN);
+    }
+
+    // Arithmetic right shift preserves sign.
     FakeStatList n(0, kPlayer, &pu);
     add_base_entry(&n, kBaseStat, 0, 8);
     add_base_entry(&n, kSrc, 0, -16);
@@ -450,33 +529,25 @@ void test_op4_unit_list_not_extended() {
 
 void test_percent_bands() {
     World world;
-    // base above the large band: the input scales the base / 100
-    CR_CHECK_EQ(ws::add_percent(1, 3, 0x100001, kTarget), 1 + 3 * (0x100001 / 100));
-    // base at the large band edge: the product wraps (0x10000 * 0x100000 is 2^36)
-    CR_CHECK_EQ(ws::add_percent(7, 0x10000, 0x100000, kTarget), 7);
-    // above 0x10000 the input / 100 scales the base
-    CR_CHECK_EQ(ws::add_percent(0, 0x10001, 0x100000, kTarget), (0x10001 / 100) * 0x100000);
+    CR_CHECK_EQ(ws::add_percent(1, 3, 0x100001, kTarget), 1 + static_cast<int32_t>(3LL * 0x100001 / 100));
+    CR_CHECK_EQ(ws::add_percent(7, 0x10000, 0x100000, kTarget), 7 + static_cast<int32_t>(0x10000LL * 0x100000 / 100));
+    CR_CHECK_EQ(ws::add_percent(0, 0x10001, 0x100000, kTarget), static_cast<int32_t>(0x10001LL * 0x100000 / 100));
     CR_CHECK_EQ(ws::add_percent(0, 0x10000, 100, kTarget), 0x10000);
-    CR_CHECK_EQ(ws::add_percent(0, 0x10001, 100, kTarget), (0x10001 / 100) * 100);
+    CR_CHECK_EQ(ws::add_percent(0, 0x10001, 100, kTarget), 0x10001);
     CR_CHECK_EQ(ws::add_percent(0, -50, 200, kTarget), -100);
     CR_CHECK_EQ(ws::add_percent(10, 50, 200, kTarget), 110);
 
-    CR_CHECK_EQ(ws::add_percent_of(1, 3, 0x100001, kTarget), 1 + 3 * (0x100001 / 100));
-    CR_CHECK_EQ(ws::add_percent_of(7, 0x10000, 0x100000, kTarget), 7);
-    CR_CHECK_EQ(ws::add_percent_of(0, 0x10001, 0x100000, kTarget), (0x10001 / 100) * 0x100000);
+    CR_CHECK_EQ(ws::add_percent_of(1, 3, 0x100001, kTarget), 1 + static_cast<int32_t>(3LL * 0x100001 / 100));
+    CR_CHECK_EQ(ws::add_percent_of(7, 0x10000, 0x100000, kTarget), 7 + static_cast<int32_t>(0x10000LL * 0x100000 / 100));
+    CR_CHECK_EQ(ws::add_percent_of(0, 0x10001, 0x100000, kTarget), static_cast<int32_t>(0x10001LL * 0x100000 / 100));
     CR_CHECK_EQ(ws::add_percent_of(0, 0x10000, 100, kTarget), 0x10000);
-    CR_CHECK_EQ(ws::add_percent_of(0, 0x10001, 100, kTarget), (0x10001 / 100) * 100);
+    CR_CHECK_EQ(ws::add_percent_of(0, 0x10001, 100, kTarget), 0x10001);
     CR_CHECK_EQ(ws::add_percent_of(10, 400, 200, kTarget), 810);
 }
 
 void test_percent_band_edges_by_stat() {
     World world;
-    // stats 5 and 12 use the 32-bit form, 6 and 11 the 64-bit form
-    for (uint32_t s : {5u, 12u}) {
-        CR_CHECK_EQ(ws::add_percent(0, 0x10001, 100, s), 65500);
-        CR_CHECK_EQ(ws::add_percent_of(0, 0x10001, 100, s), 65500);
-    }
-    for (uint32_t s : {6u, 11u}) {
+    for (uint32_t s : {5u, 6u, 11u, 12u, kTarget}) {
         CR_CHECK_EQ(ws::add_percent(0, 0x10001, 100, s), 0x10001);
         CR_CHECK_EQ(ws::add_percent_of(0, 0x10001, 100, s), 0x10001);
     }
@@ -484,20 +555,48 @@ void test_percent_band_edges_by_stat() {
 
 void test_percent_saturation() {
     World world;
-    for (uint32_t s : {6u, 9u, 11u}) {
+    for (uint32_t s : {5u, 6u, 9u, 11u, 12u, kTarget}) {
         CR_CHECK_EQ(ws::add_percent(1, INT32_MAX, 200, s), INT32_MAX);
         CR_CHECK_EQ(ws::add_percent(-1, INT32_MIN, 200, s), INT32_MIN);
         CR_CHECK_EQ(ws::add_percent(0, INT32_MIN, 200, s), INT32_MIN);
         CR_CHECK_EQ(ws::add_percent(INT32_MAX, 50, 100, s), INT32_MAX);
+        CR_CHECK_EQ(ws::add_percent(INT32_MAX, 100, 1, s), INT32_MAX);
+        CR_CHECK_EQ(ws::add_percent(INT32_MIN, 100, -1, s), INT32_MIN);
         CR_CHECK_EQ(ws::add_percent(5, -1, 50, s), 5);
         CR_CHECK_EQ(ws::add_percent_of(1, INT32_MAX, 200, s), INT32_MAX);
         CR_CHECK_EQ(ws::add_percent_of(-1, INT32_MIN, 200, s), INT32_MIN);
         CR_CHECK_EQ(ws::add_percent_of(INT32_MAX, 50, 100, s), INT32_MAX);
+        CR_CHECK_EQ(ws::add_percent_of(INT32_MAX, 100, 1, s), INT32_MAX);
+        CR_CHECK_EQ(ws::add_percent_of(INT32_MIN, 100, -1, s), INT32_MIN);
         CR_CHECK_EQ(ws::add_percent_of(5, -1, 50, s), 5);
     }
-    // outside the band the sum wraps
-    CR_CHECK_EQ(ws::add_percent(INT32_MAX, 100, 1, kTarget), INT32_MIN);
-    CR_CHECK_EQ(ws::add_percent_of(INT32_MAX, 100, 1, kTarget), INT32_MIN);
+
+    // End-to-end ops 1, 11, 13 saturation outside 6-11.
+    FakeUnit pu = make_unit(kPlayer, nullptr);
+    FakeStatList pl(0, kPlayer, &pu);
+    add_base_entry(&pl, kTarget, 0, 1000);
+    add_base_entry(&pl, kSrc, 0, INT32_MAX);
+    for (uint8_t op : {uint8_t{1}, uint8_t{11}}) {
+        input(kTarget, 0, kNoBase, kSrc, op);
+        CR_CHECK_EQ(agg(pl, kTarget), INT32_MAX);
+    }
+    add_base_entry(&pl, kSrc, 0, INT32_MIN);
+    for (uint8_t op : {uint8_t{1}, uint8_t{11}}) {
+        input(kTarget, 0, kNoBase, kSrc, op);
+        CR_CHECK_EQ(agg(pl, kTarget), INT32_MIN);
+    }
+
+    FakeUnit iu = make_unit(kItem, nullptr);
+    FakeStatList itemList;
+    add_base_entry(&itemList, kTarget, 0, 1000);
+    iu.statList = &itemList;
+    FakeStatList il(0, kItem, &iu);
+    add_base_entry(&il, kTarget, 0, 5);
+    add_base_entry(&il, kSrc, 0, INT32_MAX);
+    input(kTarget, 0, kNoBase, kSrc, 13);
+    CR_CHECK_EQ(agg(il, kTarget), INT32_MAX);
+    add_base_entry(&il, kSrc, 0, INT32_MIN);
+    CR_CHECK_EQ(agg(il, kTarget), INT32_MIN);
 }
 
 void test_op6_op7() {
@@ -575,27 +674,33 @@ void test_op6_op7_skips() {
 void test_op6_op7_widths() {
     World world;
     int actToken = 0;
-    g_time.statValue = 50;
     FakeUnit pu = make_unit(kPlayer, nullptr);
     pu.act = &actToken;
-    FakeStatList band(0, kPlayer, &pu);
-    add_base_entry(&band, kBandTarget, 0, INT32_MAX - 1);
-    add_base_entry(&band, kSrc, 0, 1);
-    input(kBandTarget, 0, kNoBase, kSrc, 6);
-    CR_CHECK_EQ(agg(band, kBandTarget), INT32_MAX);
 
-    FakeStatList plain(0, kPlayer, &pu);
-    add_base_entry(&plain, kTarget, 0, INT32_MAX - 1);
-    add_base_entry(&plain, kSrc, 0, 1);
-    input(kTarget, 0, kNoBase, kSrc, 6);
-    CR_CHECK_EQ(agg(plain, kTarget), wrap(static_cast<int64_t>(INT32_MAX - 1) + 50));
+    for (uint32_t s : {kBandTarget, kTarget}) {
+        g_time.statValue = 50;
+        FakeStatList pos(0, kPlayer, &pu);
+        add_base_entry(&pos, s, 0, INT32_MAX - 1);
+        add_base_entry(&pos, kSrc, 0, 1);
+        input(s, 0, kNoBase, kSrc, 6);
+        CR_CHECK_EQ(agg(pos, s), INT32_MAX);
 
-    g_time.statValue = INT32_MAX;
-    FakeStatList pct(0, kPlayer, &pu);
-    add_base_entry(&pct, kBandTarget, 0, 1000);
-    add_base_entry(&pct, kSrc, 0, 1);
-    input(kBandTarget, 0, kNoBase, kSrc, 7);
-    CR_CHECK_EQ(agg(pct, kBandTarget), INT32_MAX);
+        g_time.statValue = -50;
+        FakeStatList neg(0, kPlayer, &pu);
+        add_base_entry(&neg, s, 0, INT32_MIN + 1);
+        add_base_entry(&neg, kSrc, 0, 1);
+        CR_CHECK_EQ(agg(neg, s), INT32_MIN);
+
+        g_time.statValue = INT32_MAX;
+        FakeStatList pct(0, kPlayer, &pu);
+        add_base_entry(&pct, s, 0, 1000);
+        add_base_entry(&pct, kSrc, 0, 1);
+        input(s, 0, kNoBase, kSrc, 7);
+        CR_CHECK_EQ(agg(pct, s), INT32_MAX);
+
+        g_time.statValue = INT32_MIN;
+        CR_CHECK_EQ(agg(pct, s), INT32_MIN);
+    }
 }
 
 struct CharStatsEnv {
@@ -671,17 +776,23 @@ void test_op8_op9_widths() {
     World world;
     CharStatsEnv env;
     g_char_stats[1] = {255, 255, 255};
-    add_base_entry(&env.mod, kSrc, 0, 1000000);
-    add_base_entry(&env.l, kBandTarget, 0, 0);
-    input(kBandTarget, 0, kNoBase, kSrc, 8);
-    CR_CHECK_EQ(agg(env.l, kBandTarget), INT32_MAX);
-    add_base_entry(&env.mod, kSrc, 0, -1000000);
-    CR_CHECK_EQ(agg(env.l, kBandTarget), INT32_MIN);
-
-    add_base_entry(&env.mod, kSrc, 0, 1000000);
-    add_base_entry(&env.l, kTarget, 0, 0);
-    input(kTarget, 0, kNoBase, kSrc, 8);
-    CR_CHECK_EQ(agg(env.l, kTarget), wrap(static_cast<int64_t>(255) * 1000000 * 64));
+    for (uint32_t s : {kBandTarget, kTarget}) {
+        add_base_entry(&env.l, s, 0, 0);
+        for (uint8_t op : {uint8_t{8}, uint8_t{9}}) {
+            input(s, 0, kNoBase, kSrc, op);
+            add_base_entry(&env.mod, kSrc, 0, 1000000);
+            CR_CHECK_EQ(agg(env.l, s), INT32_MAX);
+            add_base_entry(&env.mod, kSrc, 0, -1000000);
+            CR_CHECK_EQ(agg(env.l, s), INT32_MIN);
+        }
+        add_base_entry(&env.l, s, 0, INT32_MAX - 1);
+        add_base_entry(&env.mod, kSrc, 0, 1);
+        input(s, 0, kNoBase, kSrc, 8);
+        CR_CHECK_EQ(agg(env.l, s), INT32_MAX);
+        add_base_entry(&env.l, s, 0, INT32_MIN + 1);
+        add_base_entry(&env.mod, kSrc, 0, -1);
+        CR_CHECK_EQ(agg(env.l, s), INT32_MIN);
+    }
 }
 
 void test_ops_without_term() {

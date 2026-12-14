@@ -27,6 +27,8 @@ ol_frontend_tests(network
         send_to_client_paths
         callback_depth
         host_receive
+        forget_client_drops_peers
+        forget_then_reconnect
         host_reject_reasons
         malformed_packet_logged_once
         session_change_resets

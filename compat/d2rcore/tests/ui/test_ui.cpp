@@ -1864,6 +1864,262 @@ static void test_V69() {
     CR_CHECK(g_m.updated_widgets == expected_frame2);
 }
 
+static std::vector<void *> g_vslot_updated;
+static void m_vslot_widget_update(void *w) { g_vslot_updated.push_back(w); }
+
+static void test_V70() {
+    struct VtableWidget {
+        void **vtable;
+        uint8_t active;
+        uint8_t visible;
+        uint16_t pad;
+        void **children;
+        int32_t children_count;
+    };
+
+    g_vslot_updated.clear();
+    ol::cr::Bindings b;
+    ol::cr::ExportTable t;
+    b.set_field("game.field.widget.active", offsetof(VtableWidget, active));
+    b.set_field("game.field.widget.children", offsetof(VtableWidget, children));
+    b.set_field("game.field.widget.children_count", offsetof(VtableWidget, children_count));
+    b.set_const("game.const.widget_vtable_update", static_cast<intptr_t>(2 * sizeof(void *)));
+    ol_cr_register_ui(t.get(), b.get());
+
+    void *vtable_ok[3] = {nullptr, nullptr, reinterpret_cast<void *>(&m_vslot_widget_update)};
+    void *vtable_null_slot[3] = {nullptr, nullptr, nullptr};
+
+    VtableWidget child_active{vtable_ok, 1, 1, 0xBEEF, nullptr, 0};
+    VtableWidget child_inactive{vtable_ok, 0, 1, 0xBEEF, nullptr, 0};
+    VtableWidget child_null_vt{nullptr, 1, 1, 0, nullptr, 0};
+    VtableWidget child_null_fn{vtable_null_slot, 1, 1, 0, nullptr, 0};
+    void *children[4] = {&child_active, &child_inactive, &child_null_vt, &child_null_fn};
+
+    VtableWidget root{vtable_ok, 1, 1, 0xCAFE, children, 4};
+    auto fn = t.find_by_ordinal<void(void *)>(1002);
+    fn(&root);
+
+    CR_CHECK_EQ(g_vslot_updated.size(), size_t{1});
+    CR_CHECK_EQ(g_vslot_updated[0], static_cast<void *>(&child_active));
+
+    g_vslot_updated.clear();
+    root.active = 0;
+    root.visible = 1;
+    fn(&root);
+    CR_CHECK_EQ(g_vslot_updated.size(), size_t{0});
+
+    // Fallback to game.fn.widget_update when widget_vtable_update is negative or unaligned.
+    static std::vector<void *> g_fn_fallback_updated;
+    const auto fn_fallback = [](void *w) { g_fn_fallback_updated.push_back(w); };
+    for (intptr_t bad_offset : {intptr_t{-8}, intptr_t{5}}) {
+        g_vslot_updated.clear();
+        g_fn_fallback_updated.clear();
+        ol::cr::Bindings bf;
+        ol::cr::ExportTable tf;
+        bf.set_field("game.field.widget.active", offsetof(VtableWidget, active));
+        bf.set_field("game.field.widget.children", offsetof(VtableWidget, children));
+        bf.set_field("game.field.widget.children_count", offsetof(VtableWidget, children_count));
+        bf.set_const("game.const.widget_vtable_update", bad_offset);
+        bf.set_fn("game.fn.widget_update", reinterpret_cast<void (*)()>(static_cast<void (*)(void *)>(fn_fallback)));
+        ol_cr_register_ui(tf.get(), bf.get());
+        root.active = 1;
+        auto fn_bad = tf.find_by_ordinal<void(void *)>(1002);
+        fn_bad(&root);
+        CR_CHECK_EQ(g_vslot_updated.size(), size_t{0});
+        CR_CHECK_EQ(g_fn_fallback_updated.size(), size_t{3});
+    }
+
+    // Precedence: valid widget_vtable_update wins when both vslot and game.fn.widget_update are bound.
+    {
+        g_vslot_updated.clear();
+        g_fn_fallback_updated.clear();
+        ol::cr::Bindings bp;
+        ol::cr::ExportTable tp;
+        bp.set_field("game.field.widget.active", offsetof(VtableWidget, active));
+        bp.set_field("game.field.widget.children", offsetof(VtableWidget, children));
+        bp.set_field("game.field.widget.children_count", offsetof(VtableWidget, children_count));
+        bp.set_const("game.const.widget_vtable_update", static_cast<intptr_t>(2 * sizeof(void *)));
+        bp.set_fn("game.fn.widget_update", reinterpret_cast<void (*)()>(static_cast<void (*)(void *)>(fn_fallback)));
+        ol_cr_register_ui(tp.get(), bp.get());
+        root.active = 1;
+        auto fn_both = tp.find_by_ordinal<void(void *)>(1002);
+        fn_both(&root);
+        CR_CHECK_EQ(g_vslot_updated.size(), size_t{1});
+        CR_CHECK_EQ(g_fn_fallback_updated.size(), size_t{0});
+    }
+
+    ol_cr_register_ui(g_exports.get(), g_bindings.get());
+}
+
+static std::vector<std::string> g_order_events;
+static void *g_order_focus_mgr = nullptr;
+
+static void *m_order_focus_mgr_get() { return g_order_focus_mgr; }
+static void m_order_ui_pump() { g_order_events.emplace_back("ui_pump"); }
+static void m_order_set_ui_thread(uint32_t) { g_order_events.emplace_back("set_ui_thread"); }
+static void m_order_drain_ui_queue() { g_order_events.emplace_back("drain_ui_queue"); }
+static void m_order_lifecycle_ui_frame() { g_order_events.emplace_back("lifecycle_ui_frame"); }
+static void m_order_notify_ui_frame() { g_order_events.emplace_back("notify_ui_frame"); }
+
+struct OrderWidget {
+    void **vtable;
+    uint8_t active;
+    uint8_t visible;
+    uint16_t pad;
+    void **children;
+    int32_t children_count;
+    const char *tag;
+};
+
+static void m_order_widget_update(void *w) {
+    auto *ow = static_cast<OrderWidget *>(w);
+    g_order_events.emplace_back(ow && ow->tag ? ow->tag : "<null>");
+}
+
+static void test_V71() {
+    void *vtable[3] = {nullptr, nullptr, reinterpret_cast<void *>(&m_order_widget_update)};
+    void *pm_slot = nullptr;
+
+    auto make_bindings = [&](bool bind_focus_mgr, bool bind_vslot) {
+        ol::cr::Bindings b;
+        b.set_var("game.var.panel_manager", &pm_slot);
+        b.set_field("game.field.widget.active", offsetof(OrderWidget, active));
+        b.set_field("game.field.widget.children", offsetof(OrderWidget, children));
+        b.set_field("game.field.widget.children_count", offsetof(OrderWidget, children_count));
+        if (bind_vslot) {
+            b.set_const("game.const.widget_vtable_update", static_cast<intptr_t>(2 * sizeof(void *)));
+        } else {
+            b.set_fn("game.fn.widget_update", reinterpret_cast<void (*)()>(&m_order_widget_update));
+        }
+        if (bind_focus_mgr) {
+            b.set_fn("game.fn.focus_manager_get", reinterpret_cast<void (*)()>(&m_order_focus_mgr_get));
+        }
+        b.set_fn("core.net.ui_pump", reinterpret_cast<void (*)()>(&m_order_ui_pump));
+        b.set_fn("core.thread.set_ui_thread", reinterpret_cast<void (*)()>(&m_order_set_ui_thread));
+        b.set_fn("core.thread.drain_ui_queue", reinterpret_cast<void (*)()>(&m_order_drain_ui_queue));
+        b.set_fn("core.lifecycle.ui_frame", reinterpret_cast<void (*)()>(&m_order_lifecycle_ui_frame));
+        b.set_fn("core.notify.ui_frame", reinterpret_cast<void (*)()>(&m_order_notify_ui_frame));
+        return b;
+    };
+
+    OrderWidget panel_a{vtable, 1, 1, 0, nullptr, 0, "panel_a"};
+    OrderWidget panel_b{vtable, 1, 1, 0, nullptr, 0, "panel_b"};
+    OrderWidget focus_mgr{vtable, 1, 1, 0, nullptr, 0, "focus_mgr"};
+    OrderWidget panel_after{vtable, 1, 1, 0, nullptr, 0, "panel_after"};
+    void *children[4] = {&panel_a, &panel_b, &focus_mgr, &panel_after};
+    OrderWidget root{vtable, 1, 1, 0, children, 4, "root"};
+    pm_slot = &root;
+    g_order_focus_mgr = &focus_mgr;
+
+    // ui_frame runs after normal panel updates and immediately before focus_mgr, once per frame.
+    {
+        ol::cr::Bindings b = make_bindings(true, true);
+        ol::cr::ExportTable t;
+        ol_cr_register_ui(t.get(), b.get());
+        auto fn = t.find_by_ordinal<void(void *)>(1002);
+
+        const std::vector<std::string> expected = {
+            "ui_pump", "set_ui_thread", "drain_ui_queue",
+            "panel_a", "panel_b",
+            "lifecycle_ui_frame", "notify_ui_frame",
+            "focus_mgr", "panel_after"};
+        for (int frame = 0; frame < 2; ++frame) {
+            g_order_events.clear();
+            fn(&root);
+            CR_CHECK(g_order_events == expected);
+        }
+
+        // Duplicate focus_mgr entry still runs ui_frame only once.
+        void *dup_children[4] = {&panel_a, &focus_mgr, &panel_b, &focus_mgr};
+        root.children = dup_children;
+        root.children_count = 4;
+        g_order_events.clear();
+        fn(&root);
+        CR_CHECK(g_order_events == (std::vector<std::string>{
+            "ui_pump", "set_ui_thread", "drain_ui_queue",
+            "panel_a", "lifecycle_ui_frame", "notify_ui_frame",
+            "focus_mgr", "panel_b", "focus_mgr"}));
+
+        // Absent, null, or inactive focus_mgr runs ui_frame once after the child loop.
+        void *no_fm_children[2] = {&panel_a, &panel_b};
+        root.children = no_fm_children;
+        root.children_count = 2;
+        g_order_events.clear();
+        fn(&root);
+        const std::vector<std::string> after_loop = {
+            "ui_pump", "set_ui_thread", "drain_ui_queue",
+            "panel_a", "panel_b",
+            "lifecycle_ui_frame", "notify_ui_frame"};
+        CR_CHECK(g_order_events == after_loop);
+
+        root.children = children;
+        root.children_count = 4;
+        g_order_focus_mgr = nullptr;
+        g_order_events.clear();
+        fn(&root);
+        CR_CHECK(g_order_events == (std::vector<std::string>{
+            "ui_pump", "set_ui_thread", "drain_ui_queue",
+            "panel_a", "panel_b", "focus_mgr", "panel_after",
+            "lifecycle_ui_frame", "notify_ui_frame"}));
+
+        g_order_focus_mgr = &focus_mgr;
+        focus_mgr.active = 0;
+        g_order_events.clear();
+        fn(&root);
+        CR_CHECK(g_order_events == (std::vector<std::string>{
+            "ui_pump", "set_ui_thread", "drain_ui_queue",
+            "panel_a", "panel_b", "panel_after",
+            "lifecycle_ui_frame", "notify_ui_frame"}));
+        focus_mgr.active = 1;
+
+        // Inactive RootUI still runs ui_frame once without updating children.
+        root.active = 0;
+        g_order_events.clear();
+        fn(&root);
+        CR_CHECK(g_order_events == (std::vector<std::string>{
+            "ui_pump", "set_ui_thread", "drain_ui_queue",
+            "lifecycle_ui_frame", "notify_ui_frame"}));
+        root.active = 1;
+
+        // Non-root widget never runs ui_frame even if focus_mgr is a child.
+        void *other_children[2] = {&panel_a, &focus_mgr};
+        OrderWidget other{vtable, 1, 1, 0, other_children, 2, "other"};
+        g_order_events.clear();
+        fn(&other);
+        CR_CHECK(g_order_events == (std::vector<std::string>{"panel_a", "focus_mgr"}));
+    }
+
+    // Unbound optional focus_manager_get preserves after-loop fallback and emits no unbound record.
+    {
+        const auto rec_path = std::filesystem::current_path() / "ui_focus_mgr_record.tsv";
+        CR_CHECK(ol_cr_record_open(rec_path.string().c_str()));
+        ol::cr::Bindings b = make_bindings(false, false);
+        ol::cr::ExportTable t;
+        ol_cr_register_ui(t.get(), b.get());
+        auto fn = t.find_by_ordinal<void(void *)>(1002);
+        root.children = children;
+        root.children_count = 4;
+        g_order_events.clear();
+        fn(&root);
+        ol_cr_record_flush();
+        std::ifstream in(rec_path);
+        std::string rec((std::istreambuf_iterator<char>(in)),
+                        std::istreambuf_iterator<char>());
+        in.close();
+        ol_cr_record_close();
+        std::error_code ec;
+        std::filesystem::remove(rec_path, ec);
+
+        CR_CHECK(g_order_events == (std::vector<std::string>{
+            "ui_pump", "set_ui_thread", "drain_ui_queue",
+            "panel_a", "panel_b", "focus_mgr", "panel_after",
+            "lifecycle_ui_frame", "notify_ui_frame"}));
+        CR_CHECK(rec.find("game.fn.focus_manager_get") == std::string::npos);
+    }
+
+    ol_cr_register_ui(g_exports.get(), g_bindings.get());
+}
+
 /* ── Entry point ─────────────────────────────────────────────────────── */
 
 int main() {
@@ -1940,6 +2196,8 @@ int main() {
     test_V67();
     test_V68();
     test_V69();
+    test_V70();
+    test_V71();
 
     std::printf("cr_ui: %d/%d tests passed\n",
                 cr_test::g_tests_run - cr_test::g_tests_failed,

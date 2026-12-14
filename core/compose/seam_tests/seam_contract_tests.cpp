@@ -85,6 +85,18 @@ void structSizeGrowth() {
     static_assert(offsetof(ol_host_attach_info, structSize) == 0);
     static_assert(offsetof(ol_host_services, structSize) == 0);
     static_assert(offsetof(ol_core_callbacks, structSize) == 0);
+    constexpr size_t kPtr = sizeof(void*);
+    static_assert(offsetof(ol_core_callbacks, tcpenvDeliverClientManifest) ==
+                  offsetof(ol_core_callbacks, onPanelSetControllerRouteActive) + kPtr);
+    static_assert(offsetof(ol_core_callbacks, tcpenvClassifyOutgoing) == offsetof(ol_core_callbacks, tcpenvDeliverClientManifest) + kPtr);
+    static_assert(offsetof(ol_core_callbacks, tcpenvAdmit) == offsetof(ol_core_callbacks, tcpenvClassifyOutgoing) + kPtr);
+    static_assert(offsetof(ol_core_callbacks, tcpenvIsAdmitted) == offsetof(ol_core_callbacks, tcpenvAdmit) + kPtr);
+    static_assert(offsetof(ol_core_callbacks, tcpenvForgetClient) == offsetof(ol_core_callbacks, tcpenvIsAdmitted) + kPtr);
+    static_assert(offsetof(ol_core_callbacks, tcpenvReset) == offsetof(ol_core_callbacks, tcpenvForgetClient) + kPtr);
+    static_assert(sizeof(ol_core_callbacks) == offsetof(ol_core_callbacks, tcpenvReset) + kPtr);
+#if UINTPTR_MAX == 0xFFFFFFFFFFFFFFFFu
+    static_assert(sizeof(ol_core_callbacks) == 416u);
+#endif
 
     HostInput ok;
     CHECK(ok.check() == OL_OK);
@@ -153,6 +165,22 @@ void structSizeGrowth() {
     core.onSavedPageLoadEnd = [](void*, int32_t) noexcept -> int32_t { return 0; };
     core.onNativePageGridDimensions = [](uint32_t*, uint32_t*) noexcept -> int32_t { return 0; };
     core.readPluginResource = [](const char*, void*, size_t, size_t*) noexcept -> int32_t { return OL_OK; };
+    core.onPanelVisitChildLayouts = [](void*, uint32_t, uint8_t, ol_panel_child_layout_visitor_fn, void*) noexcept -> uint8_t { return 0u; };
+    core.onKeybindEnumActions = [](void*, ol_keybind_action_visitor_fn, void*) noexcept -> uint32_t { return 0u; };
+    core.onKeybindAssign = [](void*, int32_t, int32_t, uint32_t, const char**) noexcept -> uint8_t { return 0u; };
+    core.onKeybindClear = [](void*, int32_t, int32_t) noexcept -> uint8_t { return 0u; };
+    core.onKeybindActionName = [](void*, int32_t) noexcept -> const char* { return nullptr; };
+    core.onKeybindKeyText = [](void*, int32_t, int32_t) noexcept -> const char* { return nullptr; };
+    core.onKeybindIsBound = [](void*, int32_t, int32_t) noexcept -> uint8_t { return 0u; };
+    core.onKeybindPanelEvent = [](void*, uint32_t, uint32_t) noexcept {};
+    core.onPanelVisitControllerRoutes = [](void*, uint8_t, ol_panel_controller_route_visitor_fn, void*) noexcept -> uint8_t { return 0u; };
+    core.onPanelSetControllerRouteActive = [](void*, uint8_t) noexcept -> uint8_t { return 0u; };
+    core.tcpenvDeliverClientManifest = [](void*) noexcept -> uint8_t { return 0u; };
+    core.tcpenvClassifyOutgoing = [](void*, const uint8_t*, uint32_t) noexcept -> int32_t { return OL_TCPENV_OUT_FORWARD; };
+    core.tcpenvAdmit = [](void*, uint32_t) noexcept -> uint8_t { return 0u; };
+    core.tcpenvIsAdmitted = [](void*, uint32_t) noexcept -> uint8_t { return 0u; };
+    core.tcpenvForgetClient = [](void*, uint32_t) noexcept {};
+    core.tcpenvReset = [](void*) noexcept {};
     writeCallbacks(grownCallbacks.v1, core);
     CHECK(grownCallbacks.v1.structSize == sizeof(ol_core_callbacks));
     CHECK(grownCallbacks.v1.onShutdown == core.onShutdown);
@@ -161,7 +189,37 @@ void structSizeGrowth() {
     CHECK(grownCallbacks.v1.onSavedPageLoadEnd == core.onSavedPageLoadEnd);
     CHECK(grownCallbacks.v1.onNativePageGridDimensions == core.onNativePageGridDimensions);
     CHECK(grownCallbacks.v1.readPluginResource == core.readPluginResource);
+    CHECK(grownCallbacks.v1.onPanelVisitChildLayouts == core.onPanelVisitChildLayouts);
+    CHECK(grownCallbacks.v1.onKeybindEnumActions == core.onKeybindEnumActions);
+    CHECK(grownCallbacks.v1.onKeybindAssign == core.onKeybindAssign);
+    CHECK(grownCallbacks.v1.onKeybindClear == core.onKeybindClear);
+    CHECK(grownCallbacks.v1.onKeybindActionName == core.onKeybindActionName);
+    CHECK(grownCallbacks.v1.onKeybindKeyText == core.onKeybindKeyText);
+    CHECK(grownCallbacks.v1.onKeybindIsBound == core.onKeybindIsBound);
+    CHECK(grownCallbacks.v1.onKeybindPanelEvent == core.onKeybindPanelEvent);
+    CHECK(grownCallbacks.v1.onPanelVisitControllerRoutes == core.onPanelVisitControllerRoutes);
+    CHECK(grownCallbacks.v1.onPanelSetControllerRouteActive == core.onPanelSetControllerRouteActive);
+    CHECK(grownCallbacks.v1.tcpenvDeliverClientManifest == core.tcpenvDeliverClientManifest);
+    CHECK(grownCallbacks.v1.tcpenvClassifyOutgoing == core.tcpenvClassifyOutgoing);
+    CHECK(grownCallbacks.v1.tcpenvAdmit == core.tcpenvAdmit);
+    CHECK(grownCallbacks.v1.tcpenvIsAdmitted == core.tcpenvIsAdmitted);
+    CHECK(grownCallbacks.v1.tcpenvForgetClient == core.tcpenvForgetClient);
+    CHECK(grownCallbacks.v1.tcpenvReset == core.tcpenvReset);
     CHECK(grownCallbacks.futureCallback == &grownCallbacks);
+
+    // A host built before the tcpenv callbacks keeps its tail untouched.
+    ol_core_callbacks preTcpEnv{};
+    std::memset(&preTcpEnv, 0xEF, sizeof(preTcpEnv));
+    preTcpEnv.structSize = static_cast<uint32_t>(offsetof(ol_core_callbacks, tcpenvDeliverClientManifest));
+    writeCallbacks(preTcpEnv, core);
+    CHECK(preTcpEnv.structSize == offsetof(ol_core_callbacks, tcpenvDeliverClientManifest));
+    CHECK(preTcpEnv.onPanelSetControllerRouteActive == core.onPanelSetControllerRouteActive);
+    CHECK(!OL_STRUCT_HAS_FIELD(&preTcpEnv, ol_core_callbacks, tcpenvDeliverClientManifest));
+    unsigned char tcpEnvTail[sizeof(ol_core_callbacks) - offsetof(ol_core_callbacks, tcpenvDeliverClientManifest)];
+    std::memcpy(tcpEnvTail, &preTcpEnv.tcpenvDeliverClientManifest, sizeof(tcpEnvTail));
+    for (unsigned char b : tcpEnvTail) {
+        CHECK(b == 0xEF);
+    }
 
     // readPluginResource is omitted cleanly when structSize stops before it.
     ol_core_callbacks preResource{};
@@ -183,10 +241,19 @@ void structSizeGrowth() {
     dirty.onSavedPageLoadEnd = core.onSavedPageLoadEnd;
     dirty.onNativePageGridDimensions = core.onNativePageGridDimensions;
     dirty.readPluginResource = core.readPluginResource;
+    dirty.onPanelVisitChildLayouts = core.onPanelVisitChildLayouts;
+    dirty.onKeybindPanelEvent = core.onKeybindPanelEvent;
+    dirty.onPanelVisitControllerRoutes = core.onPanelVisitControllerRoutes;
+    dirty.onPanelSetControllerRouteActive = core.onPanelSetControllerRouteActive;
+    dirty.tcpenvAdmit = core.tcpenvAdmit;
+    dirty.tcpenvReset = core.tcpenvReset;
     clearCallbacks(&dirty);
     CHECK(dirty.onFrame == nullptr && dirty.onSavedPageLoadBegin == nullptr && dirty.onSavedPagePlace == nullptr &&
           dirty.onSavedPageLoadEnd == nullptr && dirty.onNativePageGridDimensions == nullptr &&
-          dirty.readPluginResource == nullptr && dirty.structSize == sizeof(ol_core_callbacks));
+          dirty.readPluginResource == nullptr && dirty.onPanelVisitChildLayouts == nullptr &&
+          dirty.onKeybindPanelEvent == nullptr && dirty.onPanelVisitControllerRoutes == nullptr &&
+          dirty.onPanelSetControllerRouteActive == nullptr && dirty.tcpenvAdmit == nullptr &&
+          dirty.tcpenvReset == nullptr && dirty.structSize == sizeof(ol_core_callbacks));
     ol_core_callbacks dirtyV1{};
     dirtyV1.structSize = OL_CORE_CALLBACKS_V1_SIZE;
     dirtyV1.onFrame = [](uint64_t) noexcept {};
@@ -213,6 +280,31 @@ void noExceptionsAcrossAbi() {
     static_assert(std::is_nothrow_invocable_v<ol_saved_page_load_end_cb, void*, int32_t>);
     static_assert(std::is_nothrow_invocable_v<ol_native_page_grid_dimensions_cb, uint32_t*, uint32_t*>);
     static_assert(std::is_nothrow_invocable_v<ol_read_plugin_resource_cb, const char*, void*, size_t, size_t*>);
+    static_assert(std::is_nothrow_invocable_v<ol_panel_visit_child_layouts_cb, void*, uint32_t, uint8_t, ol_panel_child_layout_visitor_fn, void*>);
+    static_assert(std::is_nothrow_invocable_v<ol_keybind_enum_actions_cb, void*, ol_keybind_action_visitor_fn, void*>);
+    static_assert(std::is_nothrow_invocable_v<ol_keybind_assign_cb, void*, int32_t, int32_t, uint32_t, const char**>);
+    static_assert(std::is_nothrow_invocable_v<ol_keybind_clear_cb, void*, int32_t, int32_t>);
+    static_assert(std::is_nothrow_invocable_v<ol_keybind_action_name_cb, void*, int32_t>);
+    static_assert(std::is_nothrow_invocable_v<ol_keybind_key_text_cb, void*, int32_t, int32_t>);
+    static_assert(std::is_nothrow_invocable_v<ol_keybind_is_bound_cb, void*, int32_t, int32_t>);
+    static_assert(std::is_nothrow_invocable_v<ol_keybind_panel_event_cb, void*, uint32_t, uint32_t>);
+    static_assert(std::is_nothrow_invocable_v<ol_panel_visit_controller_routes_cb, void*, uint8_t, ol_panel_controller_route_visitor_fn, void*>);
+    static_assert(std::is_nothrow_invocable_v<ol_panel_set_controller_route_active_cb, void*, uint8_t>);
+    static_assert(offsetof(ol_panel_controller_route, structSize) == 0);
+    GameEventSink defaultSink;
+    static_assert(noexcept(defaultSink.onPanelVisitControllerRoutes(false, nullptr, nullptr)));
+    static_assert(noexcept(defaultSink.onPanelSetControllerRouteActive(false)));
+    int visitorCalls = 0;
+    auto routeVisitor = [](const ol_panel_controller_route*, void* userData) {
+        ++(*static_cast<int*>(userData));
+    };
+    CHECK(!defaultSink.onPanelVisitControllerRoutes(false, nullptr, nullptr));
+    CHECK(!defaultSink.onPanelVisitControllerRoutes(true, nullptr, nullptr));
+    CHECK(!defaultSink.onPanelVisitControllerRoutes(false, routeVisitor, &visitorCalls));
+    CHECK(!defaultSink.onPanelVisitControllerRoutes(true, routeVisitor, &visitorCalls));
+    CHECK(visitorCalls == 0);
+    CHECK(!defaultSink.onPanelSetControllerRouteActive(false));
+    CHECK(!defaultSink.onPanelSetControllerRouteActive(true));
     static_assert(std::is_nothrow_invocable_v<ol_task_fn, void*>);
     static_assert(std::is_nothrow_invocable_v<ol_host_attach_fn, const ol_host_attach_info*,
                                               const ol_host_services*, ol_core_callbacks*>);

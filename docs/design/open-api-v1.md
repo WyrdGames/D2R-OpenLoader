@@ -61,10 +61,10 @@ reported with its code. The core then removes what the plugin registered and doe
 | configuration, workers, `postTask`, `vfsRead` | Not served yet (`UNSUPPORTED`). |
 | capabilities, phase | Capabilities are 0, and the phase stays `OL_PHASE_ATTACH`. |
 
-`REQUIRES` dependencies order a plugin-folder load (`LoadPluginDirectory`). The startup scope paths
-(`LoadStartupPlugins` over the mod and global plugin folders) ignore `REQUIRES`: they load in discovery
-or load-order sequence, and a plugin whose required plugin is missing still loads. `AFTER`, `BEFORE`,
-`priority` and a REQUIRES `minVersion` are not used yet.
+`REQUIRES` dependencies (along with `[plugins.requires]` from `OpenLoader.toml`) order both
+plugin-folder (`LoadPluginDirectory`) and startup-scope (`LoadStartupPlugins`) loads across enabled
+mod and global scopes, excluding plugins with missing or cyclic dependencies. `AFTER`, `BEFORE`,
+`priority`, and a `REQUIRES` `minVersion` remain unused for now.
 
 ## ABI stability: additive only
 

@@ -55,11 +55,15 @@ int32_t stub_TimeOfDay(void* act, int32_t* outTime) {
     return g_time.timeOfDay;
 }
 
-int32_t stub_TimeBasedStatValue(uint32_t packed, int32_t day, int32_t time, uint32_t*, int32_t*, int32_t*) {
+int32_t stub_TimeBasedStatValue(uint32_t packed, int32_t day, int32_t time,
+                                uint32_t* outPeriod, int32_t* outMin, int32_t* outMax) {
     ++g_time.valueCalls;
     g_time.lastPacked = packed;
     g_time.lastDay = day;
     g_time.lastTime = time;
+    if (outPeriod) *outPeriod = 0;
+    if (outMin) *outMin = g_time.minOut;
+    if (outMax) *outMax = g_time.maxOut;
     return g_time.statValue;
 }
 
@@ -112,7 +116,6 @@ void register_core_bindings(ol::cr::Bindings& b) {
     FIELD(b, "game.field.ItemStatCost.priceMultiply", FakeISCRow, priceMultiply);
     FIELD(b, "game.field.ItemStatCost.priceAdd", FakeISCRow, priceAdd);
     FIELD(b, "game.field.ItemStatCost.priceMode", FakeISCRow, priceMode);
-    FIELD(b, "game.field.ItemStatCost.name", FakeISCRow, name);
     FIELD(b, "game.field.ItemStatCost.itemEvent", FakeISCRow, itemEvent);
     FIELD(b, "game.field.ItemStatCost.saveBits", FakeISCRow, saveBits);
     FIELD(b, "game.field.ItemStatCost.saveAdd", FakeISCRow, saveAdd);

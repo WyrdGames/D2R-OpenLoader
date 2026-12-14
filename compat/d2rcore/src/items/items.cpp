@@ -17,6 +17,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <string_view>
 #include <type_traits>
 #include <vector>
 
@@ -173,6 +174,10 @@ struct PropOverlay { void* from = nullptr; void* to = nullptr; };
 thread_local bool        tls_inactive_charm_pending = false;
 thread_local PropOverlay tls_property_overlay{};
 
+bool    g_ranges_legend_active  = false;
+bool    g_ranges_legend_touched = false;
+int32_t g_ranges_legend_glyph   = 0;
+
 struct ScopedPropertyOverlay {
     PropOverlay prev_;
     ScopedPropertyOverlay(void* from, void* to) : prev_(tls_property_overlay) {
@@ -199,12 +204,23 @@ struct CacheEntry {
 
 thread_local std::vector<CacheEntry> tc;
 
-void tooltip_cache_record(void* item, const void* text, bool hint,
+std::string_view ExtractGameStringText(const void* gameStr) {
+    if (!gameStr || !ol_cr_bindings_is_bound(g_b, "game.field.string.data", OL_CR_BIND_FIELD))
+        return {};
+    const char* data = CF_<const char*>(gameStr, BFld("game.field.string.data"));
+    if (!data) return {};
+    if (ol_cr_bindings_is_bound(g_b, "game.field.string.size", OL_CR_BIND_FIELD)) {
+        const uint64_t len = CF_<uint64_t>(gameStr, BFld("game.field.string.size"));
+        return len > 0 ? std::string_view(data, static_cast<size_t>(len)) : std::string_view{};
+    }
+    return *data ? std::string_view(data) : std::string_view{};
+}
+
+void tooltip_cache_record(void* item, std::string_view text, bool hint,
                           bool show_ranges = false,
                           ItemRangeResult ranges = {}) {
-    auto* s = static_cast<const char*>(text);
-    if (!s || *s == '\0') return;
-    std::string key(s);
+    if (text.empty()) return;
+    std::string key(text);
     for (auto& e : tc) {
         if (e.text == key) {
             e.item        = item;
@@ -264,16 +280,154 @@ static const ChronicleEntry kChronicle[] = {
  * Helpers (§0, §8)
  * ================================================================ */
 
-const char* Localize(const char* key) {
+const char* TryLocalize(const char* key) {
     auto fn = BFn<const char*(const char*, const char*, bool)>(
                   "game.fn.string_lookup_by_key");
-    const char* r = fn ? fn("d2r", key, true) : nullptr;
-    if (!r) {
-        auto** p = static_cast<const char**>(BVar("game.var.missing_string_text"));
-        if (p && *p) return *p;
-        return "";
-    }
+    if (!fn || !key || key[0] == '\0') return nullptr;
+    const char* r = fn("d2r", key, true);
+    if (!r || r[0] == '\0') return nullptr;
+    auto** missing = static_cast<const char**>(BVar("game.var.missing_string_text"));
+    if (missing && *missing && (r == *missing || std::strcmp(r, *missing) == 0))
+        return nullptr;
     return r;
+}
+
+const char* Localize(const char* key) {
+    if (const char* r = TryLocalize(key)) return r;
+    if (!BFn<const char*(const char*, const char*, bool)>("game.fn.string_lookup_by_key"))
+        return "";
+    auto** p = static_cast<const char**>(BVar("game.var.missing_string_text"));
+    return (p && *p) ? *p : "";
+}
+
+const char* ResolveTooltipNewline() {
+    const char* r = TryLocalize("newline");
+    return r ? r : "\n";
+}
+
+constexpr size_t kMaxFormatFieldWidth = 64;
+
+bool IsValidSingleIntFormat(const char* fmt) {
+    if (!fmt || fmt[0] == '\0') return false;
+    int int_specs = 0;
+    for (const char* p = fmt; *p != '\0'; ++p) {
+        if (*p != '%') continue;
+        ++p;
+        if (*p == '%') continue;
+        bool signed_only_flag = false;
+        while (*p == '-' || *p == '+' || *p == ' ' || *p == '0') {
+            if (*p == '+' || *p == ' ') signed_only_flag = true;
+            ++p;
+        }
+        size_t width = 0;
+        while (*p >= '0' && *p <= '9') {
+            width = width * 10 + static_cast<size_t>(*p - '0');
+            if (width > kMaxFormatFieldWidth) return false;
+            ++p;
+        }
+        if (*p == 'u') {
+            if (signed_only_flag) return false;
+        } else if (*p != 'd' && *p != 'i') {
+            return false;
+        }
+        if (++int_specs > 1) return false;
+    }
+    return int_specs == 1;
+}
+
+bool FormatOptionalSingleString(const char* fmt, const char* arg, char* out, size_t out_cap) {
+    if (!out || out_cap == 0) return false;
+    out[0] = '\0';
+    if (!fmt || fmt[0] == '\0') return false;
+
+    const size_t limit = out_cap - 1;
+    size_t pos = 0;
+    auto push_char = [&](char c) {
+        if (pos < limit) out[pos++] = c;
+    };
+    auto fail = [&]() {
+        out[0] = '\0';
+        return false;
+    };
+
+    int str_specs = 0;
+    for (const char* p = fmt; *p != '\0'; ++p) {
+        if (*p != '%') {
+            push_char(*p);
+            continue;
+        }
+        ++p;
+        if (*p == '%') {
+            push_char('%');
+            continue;
+        }
+        bool left_align = false;
+        if (*p == '-') {
+            left_align = true;
+            ++p;
+        }
+        size_t width = 0;
+        if (*p >= '1' && *p <= '9') {
+            while (*p >= '0' && *p <= '9') {
+                width = width * 10 + static_cast<size_t>(*p - '0');
+                if (width > kMaxFormatFieldWidth) return fail();
+                ++p;
+            }
+        }
+        if (*p != 's') return fail();
+        if (++str_specs > 1) return fail();
+
+        const char* s = arg ? arg : "";
+        const size_t slen = std::strlen(s);
+        const size_t pad = (width > slen) ? (width - slen) : 0;
+        if (!left_align) {
+            for (size_t i = 0; i < pad; ++i) push_char(' ');
+        }
+        for (size_t i = 0; i < slen; ++i) push_char(s[i]);
+        if (left_align) {
+            for (size_t i = 0; i < pad; ++i) push_char(' ');
+        }
+    }
+    out[pos] = '\0';
+    return true;
+}
+
+size_t EncodeUtf8Codepoint(uint32_t cp, char (&out)[5]) {
+    size_t n = 0;
+    if (cp == 0 || cp > 0x10FFFFu || (cp >= 0xD800u && cp <= 0xDFFFu)) {
+        n = 0;
+    } else if (cp < 0x80u) {
+        out[n++] = static_cast<char>(cp);
+    } else if (cp < 0x800u) {
+        out[n++] = static_cast<char>(0xC0u | (cp >> 6));
+        out[n++] = static_cast<char>(0x80u | (cp & 0x3Fu));
+    } else if (cp < 0x10000u) {
+        out[n++] = static_cast<char>(0xE0u | (cp >> 12));
+        out[n++] = static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu));
+        out[n++] = static_cast<char>(0x80u | (cp & 0x3Fu));
+    } else {
+        out[n++] = static_cast<char>(0xF0u | (cp >> 18));
+        out[n++] = static_cast<char>(0x80u | ((cp >> 12) & 0x3Fu));
+        out[n++] = static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu));
+        out[n++] = static_cast<char>(0x80u | (cp & 0x3Fu));
+    }
+    out[n] = '\0';
+    return n;
+}
+
+void FormatDefaultGroundSockets(char* buf, size_t cap, int32_t sockets) {
+    constexpr uint32_t kDefaultColorEscape = 0xE07Eu;
+    uint32_t cp = kDefaultColorEscape;
+    if (ol_cr_bindings_is_bound(g_b, "game.const.text_color_escape", OL_CR_BIND_CONST)) {
+        intptr_t bound = BCst("game.const.text_color_escape");
+        cp = (bound > 0 && bound <= 0x10FFFF) ? static_cast<uint32_t>(bound) : 0u;
+    }
+    char esc[5] = {};
+    if (EncodeUtf8Codepoint(cp, esc) == 0) {
+        std::snprintf(buf, cap, " [+%d]", static_cast<int>(sockets));
+    } else {
+        std::snprintf(buf, cap, " %s0[%s4+%d%s0]", esc, esc, static_cast<int>(sockets), esc);
+    }
 }
 
 void* LocalPlayer() {
@@ -651,7 +805,7 @@ void GetItemName(void* item, char* name) {
     if (!name || !item) return;
 
     ItemSettings s = GetSettings();
-    if (!s.show_ground_sockets && !s.display_item_levels) return;
+    if (!s.show_ground_sockets) return;
 
     auto gt = BFn<int32_t(const void*)>("game.fn.unit_get_type");
     if (!gt || gt(item) != BCst("game.const.unit_type_item")) return;
@@ -660,52 +814,42 @@ void GetItemName(void* item, char* name) {
     void* idata = gid ? gid(item) : nullptr;
     if (!idata) return;
 
+    auto gm = BFn<int32_t(const void*)>("game.fn.unit_get_mode");
+    int32_t mode = gm ? gm(item) : -1;
+    intptr_t mGround   = BCst("game.const.item_mode_on_ground");
+    intptr_t mDropping = BCst("game.const.item_mode_dropping");
+    if (mode != mGround && mode != mDropping) return;
+
+    if (!Ready("GetItemName", {BFld("game.field.item_data.quality"), BFld("game.field.item_data.flags")}))
+        return;
+
+    int32_t quality = F_<int32_t>(idata, BFld("game.field.item_data.quality"));
+    intptr_t qNormal   = BCst("game.const.item_quality_normal");
+    intptr_t qSuperior = BCst("game.const.item_quality_superior");
+    if (quality != qNormal && quality != qSuperior) return;
+
+    uint32_t flags = F_<uint32_t>(idata, BFld("game.field.item_data.flags"));
+    if (flags & static_cast<uint32_t>(BCst("game.const.item_flag_runeword"))) return;
+
+    auto gbs = BFn<int32_t(void*, intptr_t, int32_t)>("game.fn.unit_get_base_stat");
+    int32_t n = gbs ? gbs(item, BCst("game.const.stat_num_sockets"), 0) : 0;
+    if (n <= 0) return;
+
     intptr_t N = BCst("game.const.item_name_capacity");
-    auto append_suffix = [&](const char* suffix) {
-        if (!suffix || suffix[0] == '\0' || N <= 1) return;
-        size_t cur = std::strlen(name);
-        if (cur >= static_cast<size_t>(N - 1)) return;
-        size_t remaining = static_cast<size_t>(N) - cur - 1;
-        if (remaining > 0) std::strncat(name, suffix, remaining);
-    };
+    if (N <= 1) return;
+    size_t cur = std::strlen(name);
+    if (cur >= static_cast<size_t>(N - 1)) return;
 
-    if (s.show_ground_sockets) {
-        auto gm = BFn<int32_t(const void*)>("game.fn.unit_get_mode");
-        int32_t mode = gm ? gm(item) : -1;
-        intptr_t mGround  = BCst("game.const.item_mode_on_ground");
-        intptr_t mDropping = BCst("game.const.item_mode_dropping");
-        if ((mode == mGround || mode == mDropping) &&
-            Ready("GetItemName", {BFld("game.field.item_data.quality"), BFld("game.field.item_data.flags")})) {
-            int32_t quality = F_<int32_t>(idata, BFld("game.field.item_data.quality"));
-            intptr_t qNormal   = BCst("game.const.item_quality_normal");
-            intptr_t qSuperior = BCst("game.const.item_quality_superior");
-            uint32_t flags = F_<uint32_t>(idata, BFld("game.field.item_data.flags"));
-            if ((quality == qNormal || quality == qSuperior) &&
-                !(flags & static_cast<uint32_t>(BCst("game.const.item_flag_runeword")))) {
-                auto gbs = BFn<int32_t(void*, intptr_t, int32_t)>(
-                               "game.fn.unit_get_base_stat");
-                int32_t n = gbs ? gbs(item, BCst("game.const.stat_num_sockets"), 0) : 0;
-                if (n > 0) {
-                    const char* fmt = Localize("d2rloader:D2RLoaderGroundSocketCount");
-                    if (fmt && fmt[0] != '\0') {
-                        char buf[128];
-                        std::snprintf(buf, sizeof(buf), fmt, n);
-                        append_suffix(buf);
-                    }
-                }
-            }
-        }
+    char buf[128] = {};
+    const char* fmt = TryLocalize("d2rloader:D2RLoaderGroundSocketCount");
+    if (IsValidSingleIntFormat(fmt)) {
+        std::snprintf(buf, sizeof(buf), fmt, static_cast<int>(n));
+    } else {
+        FormatDefaultGroundSockets(buf, sizeof(buf), n);
     }
-
-    if (s.display_item_levels &&
-        Ready("GetItemName", {BFld("game.field.item_data.item_level")})) {
-        int32_t ilvl = F_<int32_t>(idata, BFld("game.field.item_data.item_level"));
-        if (ilvl > 0) {
-            char buf[32];
-            std::snprintf(buf, sizeof(buf), " (ilvl %d)", ilvl);
-            append_suffix(buf);
-        }
-    }
+    if (buf[0] == '\0') return;
+    size_t remaining = static_cast<size_t>(N) - cur - 1;
+    if (remaining > 0) std::strncat(name, buf, remaining);
 }
 
 /* 2.2 BuildItemStatDescriptionOrder (1223)
@@ -1398,7 +1542,7 @@ void* BuildItemTooltipWithStatRanges(
         void* r = orig ? orig(builderContext, textBuffer, out, item,
                               builderFlags, builderOptionA, builderOptionB,
                               compareSource, compare) : nullptr;
-        tooltip_cache_record(item, r, false);
+        tooltip_cache_record(item, ExtractGameStringText(r), false);
         return r;
     }
 
@@ -1449,7 +1593,7 @@ void* BuildItemTooltipWithStatRanges(
     auto smh = BFn<bool()>("game.fn.ui_show_modifier_hints");
     if (hintFlag && smh) hintFlag = smh();
     const bool applyRanges = showRanges && rangeInfo.has_ranges && !rangeInfo.overlay_item;
-    tooltip_cache_record(item, r, hintFlag, applyRanges, std::move(rangeData));
+    tooltip_cache_record(item, ExtractGameStringText(r), hintFlag, applyRanges, std::move(rangeData));
     return r;
 }
 
@@ -1468,20 +1612,304 @@ uint64_t FormatItemPropertiesWithTooltipOverlay(void* item, uintptr_t a2, uintpt
     return fn ? fn(actual, a2, a3, a4, a5, a6, a7, a8, a9, a10) : 0;
 }
 
+constexpr int32_t kTooltipRegionDescription  = 0;
+constexpr int32_t kTooltipRegionAttributes   = 1;
+constexpr int32_t kTooltipRegionActionFooter = 2;
+
+constexpr int32_t kTooltipPosTop         = 0;
+constexpr int32_t kTooltipPosBottom      = 1;
+constexpr int32_t kTooltipPosAboveAnchor = 2;
+constexpr int32_t kTooltipPosBelowAnchor = 3;
+
+constexpr int32_t kTooltipAnchorNone              = 0;
+constexpr int32_t kTooltipAnchorDefense           = 1;
+constexpr int32_t kTooltipAnchorDamage            = 2;
+constexpr int32_t kTooltipAnchorChanceToBlock     = 3;
+constexpr int32_t kTooltipAnchorDurability        = 4;
+constexpr int32_t kTooltipAnchorQuantity          = 5;
+constexpr int32_t kTooltipAnchorRequiredStrength  = 6;
+constexpr int32_t kTooltipAnchorRequiredDexterity = 7;
+constexpr int32_t kTooltipAnchorRequiredLevel     = 8;
+constexpr int32_t kTooltipAnchorAttackSpeed       = 9;
+constexpr int32_t kTooltipAnchorSockets           = 10;
+constexpr int32_t kTooltipAnchorCount             = 11;
+
+constexpr int32_t kTooltipFallbackOmit         = 0;
+constexpr int32_t kTooltipFallbackRegionTop    = 1;
+constexpr int32_t kTooltipFallbackRegionBottom = 2;
+
+int32_t ParseAnchorName(const char* name) noexcept {
+    if (!name || name[0] == '\0') return kTooltipAnchorNone;
+    const std::string_view sv(name);
+    if (sv == "defense") return kTooltipAnchorDefense;
+    if (sv == "damage") return kTooltipAnchorDamage;
+    if (sv == "chance_to_block") return kTooltipAnchorChanceToBlock;
+    if (sv == "durability") return kTooltipAnchorDurability;
+    if (sv == "quantity") return kTooltipAnchorQuantity;
+    if (sv == "required_strength") return kTooltipAnchorRequiredStrength;
+    if (sv == "required_dexterity") return kTooltipAnchorRequiredDexterity;
+    if (sv == "required_level") return kTooltipAnchorRequiredLevel;
+    if (sv == "attack_speed") return kTooltipAnchorAttackSpeed;
+    if (sv == "sockets") return kTooltipAnchorSockets;
+    return kTooltipAnchorNone;
+}
+
+std::string_view StripLeadingColorCodes(std::string_view s) noexcept {
+    while (!s.empty()) {
+        if (s.size() >= 4 &&
+            static_cast<unsigned char>(s[0]) == 0xC3 &&
+            static_cast<unsigned char>(s[1]) == 0xBF &&
+            s[2] == 'c') {
+            s.remove_prefix(4);
+        } else if (s.size() >= 4 &&
+                   static_cast<unsigned char>(s[0]) == 0xEE &&
+                   static_cast<unsigned char>(s[1]) == 0x81 &&
+                   static_cast<unsigned char>(s[2]) == 0xBE) {
+            s.remove_prefix(4);
+        } else if (s.size() >= 3 &&
+                   static_cast<unsigned char>(s[0]) == 0xFF &&
+                   s[1] == 'c') {
+            s.remove_prefix(3);
+        } else {
+            break;
+        }
+    }
+    return s;
+}
+
+std::vector<std::string> SplitTooltipLines(const std::string& text, const std::string& nl) {
+    std::vector<std::string> parts;
+    if (text.empty()) return parts;
+    if (nl.empty()) {
+        parts.push_back(text);
+        return parts;
+    }
+    size_t pos = 0;
+    while (true) {
+        const size_t next = text.find(nl, pos);
+        if (next == std::string::npos) {
+            parts.push_back(text.substr(pos));
+            break;
+        }
+        parts.push_back(text.substr(pos, next - pos));
+        pos = next + nl.size();
+    }
+    return parts;
+}
+
+std::string JoinTooltipLines(const std::vector<std::string_view>& parts, const std::string& nl) {
+    if (parts.empty()) return {};
+    size_t total = (parts.size() - 1) * nl.size();
+    for (std::string_view p : parts) total += p.size();
+    std::string result;
+    result.reserve(total);
+    for (size_t i = 0; i < parts.size(); ++i) {
+        if (i > 0) result.append(nl);
+        result.append(parts[i]);
+    }
+    return result;
+}
+
 static void CollectTooltipContribution(const TooltipContributionWire* contrib, void* userData) noexcept {
-    if (!contrib || !userData || contrib->structSize < sizeof(TooltipContributionWire)) return;
+    if (!contrib || !userData || contrib->structSize < kTooltipContributionWireV1Size) return;
+    if (!contrib->text || contrib->text[0] == '\0') return;
     try {
         auto* out = static_cast<std::vector<Contribution>*>(userData);
         Contribution c{};
         c.position = static_cast<int32_t>(contrib->placement);
         c.priority = contrib->priority;
         c.sequence = static_cast<uint64_t>(out->size());
-        if (contrib->text) c.text.assign(contrib->text);
+        c.text.assign(contrib->text);
         if (contrib->anchor) c.anchor_text.assign(contrib->anchor);
+        if (contrib->structSize >= sizeof(TooltipContributionWire)) {
+            c.region   = static_cast<int32_t>(contrib->region);
+            c.anchor   = static_cast<int32_t>(contrib->anchorId);
+            c.fallback = static_cast<int32_t>(contrib->fallback);
+            c.slot     = contrib->slot;
+        } else {
+            c.region   = kTooltipRegionDescription;
+            c.anchor   = ParseAnchorName(contrib->anchor);
+            c.fallback = kTooltipFallbackOmit;
+            c.slot     = 0;
+        }
         out->push_back(std::move(c));
     } catch (...) {
         // Contract #2: never throw across the C DLL ABI boundary.
     }
+}
+
+void ApplyTooltipContributions(std::string& sText, std::string& sFooter, bool& hasFooter,
+                               std::vector<Contribution>& contributions, const std::string& nl) {
+    if (contributions.empty()) return;
+
+    std::stable_sort(contributions.begin(), contributions.end(),
+                     [](const Contribution& a, const Contribution& b) {
+                         if (a.slot != b.slot) return a.slot < b.slot;
+                         if (a.priority != b.priority) return a.priority > b.priority;
+                         return a.sequence < b.sequence;
+                     });
+
+    std::vector<std::string_view> footerTop;
+    std::vector<std::string_view> footerBottom;
+    bool hasBodyContrib = false;
+    for (const auto& c : contributions) {
+        if (c.region == kTooltipRegionActionFooter) {
+            if (c.position == kTooltipPosTop) {
+                footerTop.push_back(c.text);
+            } else if (c.position == kTooltipPosBottom) {
+                footerBottom.push_back(c.text);
+            }
+        } else if (c.region == kTooltipRegionDescription || c.region == kTooltipRegionAttributes) {
+            hasBodyContrib = true;
+        }
+    }
+
+    if (!footerTop.empty() || !footerBottom.empty()) {
+        std::vector<std::string_view> footerParts;
+        footerParts.reserve(footerTop.size() + (sFooter.empty() ? 0 : 1) + footerBottom.size());
+        for (std::string_view s : footerTop) footerParts.push_back(s);
+        if (!sFooter.empty()) footerParts.push_back(sFooter);
+        for (std::string_view s : footerBottom) footerParts.push_back(s);
+        sFooter = JoinTooltipLines(footerParts, nl);
+        if (!sFooter.empty()) hasFooter = true;
+    }
+
+    if (!hasBodyContrib) return;
+
+    const std::vector<std::string> lines = SplitTooltipLines(sText, nl);
+
+    constexpr size_t kNoLine = static_cast<size_t>(-1);
+    size_t anchorLine[kTooltipAnchorCount];
+    for (size_t& idx : anchorLine) idx = kNoLine;
+
+    std::vector<std::string_view> strippedLines;
+    strippedLines.reserve(lines.size());
+    for (const std::string& line : lines) {
+        strippedLines.push_back(StripLeadingColorCodes(line));
+    }
+
+    struct AnchorKeySpec {
+        int32_t anchor;
+        const char* keys[3];
+    };
+    static constexpr AnchorKeySpec kAnchorKeySpecs[] = {
+        {kTooltipAnchorDefense,           {"ItemStats1h", nullptr, nullptr}},
+        {kTooltipAnchorDamage,            {"ItemStats1l", "ItemStats1m", "strItemStatThrowDamageRange"}},
+        {kTooltipAnchorChanceToBlock,     {"ItemStats1r", nullptr, nullptr}},
+        {kTooltipAnchorDurability,        {"ItemStats1d", nullptr, nullptr}},
+        {kTooltipAnchorQuantity,          {"ItemStats1i", nullptr, nullptr}},
+        {kTooltipAnchorRequiredStrength,  {"ItemStats1e", nullptr, nullptr}},
+        {kTooltipAnchorRequiredDexterity, {"ItemStats1f", nullptr, nullptr}},
+        {kTooltipAnchorRequiredLevel,     {"ItemStats1p", nullptr, nullptr}},
+        {kTooltipAnchorSockets,           {"Socketable", "strItemModEtherealSocketed", nullptr}},
+    };
+
+    size_t lastAnchorIdx = 0;
+    if (!lines.empty()) {
+        for (const auto& spec : kAnchorKeySpecs) {
+            std::string prefixes[3];
+            size_t prefixCount = 0;
+            for (const char* key : spec.keys) {
+                if (!key) continue;
+                const char* localized = TryLocalize(key);
+                if (!localized) continue;
+                std::string_view p(localized);
+                const size_t pct = p.find('%');
+                if (pct != std::string_view::npos) p = p.substr(0, pct);
+                p = StripLeadingColorCodes(p);
+                if (!p.empty()) prefixes[prefixCount++].assign(p);
+            }
+            if (prefixCount == 0) continue;
+            for (size_t i = 0; i < strippedLines.size(); ++i) {
+                bool matched = false;
+                for (size_t k = 0; k < prefixCount; ++k) {
+                    if (strippedLines[i].starts_with(prefixes[k])) {
+                        matched = true;
+                        break;
+                    }
+                }
+                if (matched) {
+                    anchorLine[spec.anchor] = i;
+                    if (i > lastAnchorIdx) lastAnchorIdx = i;
+                    break;
+                }
+            }
+        }
+    }
+
+    std::vector<std::string_view> beforeFirstLine;
+    std::vector<std::vector<std::string_view>> beforeLine(lines.size());
+    std::vector<std::vector<std::string_view>> afterLine(lines.size());
+    std::vector<std::string_view> afterDescBoundary;
+    std::vector<std::string_view> beforeAttrBoundary;
+    std::vector<std::string_view> afterLastLine;
+    bool bodyModified = false;
+
+    for (const auto& c : contributions) {
+        if (c.region != kTooltipRegionDescription && c.region != kTooltipRegionAttributes) {
+            continue;
+        }
+        int32_t resolvedPos = c.position;
+        size_t matchedIdx = kNoLine;
+        if (c.position == kTooltipPosAboveAnchor || c.position == kTooltipPosBelowAnchor) {
+            if (c.anchor > kTooltipAnchorNone && c.anchor < kTooltipAnchorCount) {
+                matchedIdx = anchorLine[c.anchor];
+            }
+            if (matchedIdx == kNoLine) {
+                if (c.fallback == kTooltipFallbackRegionTop) {
+                    resolvedPos = kTooltipPosTop;
+                } else if (c.fallback == kTooltipFallbackRegionBottom) {
+                    resolvedPos = kTooltipPosBottom;
+                } else {
+                    continue;
+                }
+            }
+        }
+
+        if (resolvedPos == kTooltipPosAboveAnchor) {
+            beforeLine[matchedIdx].push_back(c.text);
+            bodyModified = true;
+        } else if (resolvedPos == kTooltipPosBelowAnchor) {
+            afterLine[matchedIdx].push_back(c.text);
+            bodyModified = true;
+        } else if (resolvedPos == kTooltipPosTop) {
+            if (c.region == kTooltipRegionDescription) {
+                beforeFirstLine.push_back(c.text);
+            } else {
+                beforeAttrBoundary.push_back(c.text);
+            }
+            bodyModified = true;
+        } else if (resolvedPos == kTooltipPosBottom) {
+            if (c.region == kTooltipRegionDescription) {
+                afterDescBoundary.push_back(c.text);
+            } else {
+                afterLastLine.push_back(c.text);
+            }
+            bodyModified = true;
+        }
+    }
+
+    if (!bodyModified) return;
+
+    std::vector<std::string_view> out;
+    out.reserve(lines.size() + contributions.size());
+    for (std::string_view s : beforeFirstLine) out.push_back(s);
+    if (lines.empty()) {
+        for (std::string_view s : afterDescBoundary) out.push_back(s);
+        for (std::string_view s : beforeAttrBoundary) out.push_back(s);
+    } else {
+        for (size_t i = 0; i < lines.size(); ++i) {
+            for (std::string_view s : beforeLine[i]) out.push_back(s);
+            out.push_back(lines[i]);
+            for (std::string_view s : afterLine[i]) out.push_back(s);
+            if (i == lastAnchorIdx) {
+                for (std::string_view s : afterDescBoundary) out.push_back(s);
+                for (std::string_view s : beforeAttrBoundary) out.push_back(s);
+            }
+        }
+    }
+    for (std::string_view s : afterLastLine) out.push_back(s);
+    sText = JoinTooltipLines(out, nl);
 }
 
 /* 7.3 DispatchWidgetTooltipWithStatRangeHint (1100) */
@@ -1497,31 +1925,41 @@ uint64_t DispatchWidgetTooltipWithStatRangeHint(
 
     auto [found, cItem, cHint, cShowRanges, cRanges] = tooltip_cache_lookup(text);
 
+    std::vector<Contribution> contributions;
     if (found) {
         auto rtl = BFn<bool(void*, TooltipContributionVisitorFn, void*)>(
                        "svc.shared_event.run_item_tooltip_listeners");
-        std::vector<Contribution> contributions;
         if (rtl) rtl(cItem, &CollectTooltipContribution, &contributions);
-        /* Contribution placement would go here (§7.3 step 5) */
-        (void)contributions;
     }
 
+    const char* nlStr = nullptr;
+    auto getNewline = [&]() -> const char* {
+        if (!nlStr) nlStr = ResolveTooltipNewline();
+        return nlStr;
+    };
+
     if (found && cShowRanges && !cRanges.entries.empty()) {
-        const char* nlStr = Localize("newline");
-        if (!nlStr || nlStr[0] == '\0') nlStr = "\n";
-        sText = ApplyStatRangesToTooltipText(cItem, sText, cRanges, nlStr);
+        sText = ApplyStatRangesToTooltipText(cItem, sText, cRanges, getNewline());
     }
 
     if (found && cHint) {
-        const char* h = Localize("d2rloader:D2RLoaderItemTooltipRangeHint");
-        if (h && h[0] != '\0') {
-            const char* shift = Localize("holdShift");
-            const char* nlStr = Localize("newline");
-            if (!nlStr || nlStr[0] == '\0') nlStr = "\n";
-            char formatted[512];
-            std::snprintf(formatted, sizeof(formatted), h, shift);
-            sFooter = std::string(formatted) + nlStr + sFooter;
+        if (const char* h = TryLocalize("d2rloader:D2RLoaderItemTooltipRangeHint")) {
+            char formatted[512] = {};
+            if (FormatOptionalSingleString(h, Localize("holdShift"), formatted, sizeof(formatted)) &&
+                formatted[0] != '\0') {
+                const char* nl = getNewline();
+                if (sFooter.empty()) {
+                    sFooter.assign(formatted);
+                } else {
+                    sFooter = std::string(formatted) + nl + sFooter;
+                }
+            }
         }
+    }
+
+    bool hasFooter = !sFooter.empty();
+    if (!contributions.empty()) {
+        ApplyTooltipContributions(sText, sFooter, hasFooter, contributions, std::string(getNewline()));
     }
 
     bool textChanged  = (sText != text);
@@ -1529,28 +1967,29 @@ uint64_t DispatchWidgetTooltipWithStatRangeHint(
                                  : !sFooter.empty());
 
     if ((!textChanged && !footerChanged) ||
-        (!sFooter.empty() && !Ready("DispatchWidgetTooltipWithStatRangeHint",
-                                    {BFld("game.field.tooltip_options.has_footer")})))
+        (hasFooter && !Ready("DispatchWidgetTooltipWithStatRangeHint",
+                             {BFld("game.field.tooltip_options.has_footer")})))
         return orig ? orig(text, placement, options, footer) : 0;
 
     intptr_t optSz = BCst("game.const.tooltip_options_size");
     std::vector<uint8_t> optBuf;
     void* optPtr = options;
-    if (!optPtr && !sFooter.empty()) {
+    if (!optPtr && hasFooter) {
+        if (optSz <= 0) return orig ? orig(text, placement, options, footer) : 0;
         optBuf.resize(static_cast<size_t>(optSz), 0);
         optPtr = optBuf.data();
     } else if (optPtr) {
+        if (optSz <= 0) return orig ? orig(text, placement, options, footer) : 0;
         optBuf.assign(reinterpret_cast<uint8_t*>(optPtr),
                       reinterpret_cast<uint8_t*>(optPtr) +
                           static_cast<size_t>(optSz));
         optPtr = optBuf.data();
     }
-    if (optPtr && !sFooter.empty())
+    if (optPtr && hasFooter)
         F_<uint8_t>(optPtr, BFld("game.field.tooltip_options.has_footer")) = 1;
-    if (!optPtr && sFooter.empty()) optPtr = nullptr;
+    if (!optPtr && !hasFooter) optPtr = nullptr;
 
-    return orig ? orig(sText.c_str(), placement, optPtr,
-                       sFooter.c_str()) : 0;
+    return orig ? orig(sText.c_str(), placement, optPtr, sFooter.c_str()) : 0;
 }
 
 /* 7.4 BuildComparedItemTooltipWithStatRanges (1115) */
@@ -1564,6 +2003,59 @@ void* BuildComparedItemTooltipWithStatRanges(
     return fn ? fn(a, b, c, d, e, f, g, h, i) : nullptr;
 }
 
+bool AddControllerLegendPromptImpl(void* legend, int32_t glyph, const char* text) {
+    if (!Ready("UpdateInventoryItemControllerLegend", kLegendPromptNeeds))
+        return false;
+
+    std::vector<uint8_t> entry(static_cast<size_t>(BCst("game.const.legend_entry_size")), 0);
+    F_<int32_t>(entry.data(), BFld("game.field.legend_entry.button")) = glyph;
+    F_<uint64_t>(entry.data(), BFld("game.field.legend_entry.count")) = 1;
+
+    // A game string starts on its inline buffer, with the top capacity bit marking it as not owned.
+    constexpr uint64_t kNotOwned = uint64_t{1} << 63;
+    char* str = ol::cr::field_at(entry.data(), BFld("game.field.legend_entry.text"));
+    char*& data = F_<char*>(str, BFld("game.field.string.data"));
+    uint64_t& capacity = F_<uint64_t>(str, BFld("game.field.string.capacity"));
+    data = ol::cr::field_at(str, BFld("game.field.string.inline_buffer"));
+    F_<uint64_t>(str, BFld("game.field.string.size")) = 0;
+    capacity = static_cast<uint64_t>(BCst("game.const.string_inline_capacity")) | kNotOwned;
+
+    BFn<void(void*, const char*, size_t)>("game.fn.string_assign")(str, text, std::strlen(text));
+    BFn<void(void*, void*)>("game.fn.ui_legend_add")(legend, entry.data());
+
+    if (capacity & kNotOwned) return true;
+    void* allocator = BFn<void*()>("game.fn.default_allocator")();
+    if (!allocator) return true;
+    void* release = (*static_cast<void***>(allocator))[BCst("game.const.allocator_free_slot")];
+    reinterpret_cast<void (*)(void*, void*)>(release)(allocator, data);
+    return true;
+}
+
+void ClearItemRangesControllerLegend() {
+    if (!g_ranges_legend_active) return;
+    if (g_b) {
+        auto removeGlyph = BFn<void(void*, int32_t)>("game.fn.ui_legend_remove_glyph");
+        auto ucl = BFn<void*()>("game.fn.ui_controller_legend");
+        void* legend = ucl ? ucl() : nullptr;
+        int32_t glyph = g_ranges_legend_glyph;
+        if (glyph == 0 &&
+            ol_cr_bindings_is_bound(g_b, "game.const.button_right_trigger", OL_CR_BIND_CONST)) {
+            auto icc = BFn<void*()>("game.fn.input_current_controller");
+            auto ibg = BFn<int32_t(void*, intptr_t)>("game.fn.input_button_glyph");
+            void* controller = icc ? icc() : nullptr;
+            if (controller && ibg) {
+                glyph = ibg(controller, BCst("game.const.button_right_trigger"));
+            }
+        }
+        if (removeGlyph && legend && glyph != 0) {
+            removeGlyph(legend, glyph);
+        }
+    }
+    g_ranges_legend_active = false;
+    g_ranges_legend_touched = false;
+    g_ranges_legend_glyph = 0;
+}
+
 /* 7.5 UpdateInventoryItemControllerLegend (1102) */
 void UpdateInventoryItemControllerLegend(void* widget) {
     auto orig = BFn<void(void*)>(
@@ -1573,40 +2065,53 @@ void UpdateInventoryItemControllerLegend(void* widget) {
     auto uhi = BFn<void*(void*, void*)>("game.fn.ui_hovered_item");
     void* item = uhi ? uhi(widget, nullptr) : nullptr;
 
+    void* legend = nullptr;
+    const char* label = nullptr;
+    int32_t glyph = 0;
+    bool shouldShow = false;
+
     ItemSettings s = GetSettings();
-    if (!s.item_stat_ranges) return;
-    if (!item) return;
+    if (s.item_stat_ranges && item) {
+        auto gid = BFn<void*(void*)>("game.fn.item_get_data");
+        void* idata = gid ? gid(item) : nullptr;
+        if (idata && Ready("UpdateInventoryItemControllerLegend", {BFld("game.field.item_data.flags")})) {
+            uint32_t flags = F_<uint32_t>(idata, BFld("game.field.item_data.flags"));
+            const bool identified =
+                (flags & static_cast<uint32_t>(BCst("game.const.item_flag_identified"))) != 0;
+            if (identified) {
+                const bool hasRanges = AnalyseRanges(item);
+                (void)TakeLastStatRangeResult(item);
+                if (hasRanges && InputSource() == kController) {
+                    auto ucl = BFn<void*()>("game.fn.ui_controller_legend");
+                    legend = ucl ? ucl() : nullptr;
+                    label = TryLocalize("d2rloader:D2RLoaderControllerPromptItemRanges");
+                    auto icc = BFn<void*()>("game.fn.input_current_controller");
+                    void* controller = icc ? icc() : nullptr;
+                    auto ibg = BFn<int32_t(void*, intptr_t)>("game.fn.input_button_glyph");
+                    if (controller && ibg &&
+                        ol_cr_bindings_is_bound(g_b, "game.const.button_right_trigger", OL_CR_BIND_CONST)) {
+                        glyph = ibg(controller, BCst("game.const.button_right_trigger"));
+                    }
+                    shouldShow = (legend != nullptr && label != nullptr && label[0] != '\0' && glyph != 0);
+                }
+            }
+        }
+    }
 
-    auto gid = BFn<void*(void*)>("game.fn.item_get_data");
-    void* idata = gid ? gid(item) : nullptr;
-    if (!idata || !Ready("UpdateInventoryItemControllerLegend", {BFld("game.field.item_data.flags")}))
-        return;
-    uint32_t flags = F_<uint32_t>(idata, BFld("game.field.item_data.flags"));
-    if (!(flags & static_cast<uint32_t>(BCst("game.const.item_flag_identified"))))
-        return;
-    const bool hasRanges = AnalyseRanges(item);
-    (void)TakeLastStatRangeResult(item);
-    if (!hasRanges) return;
-    if (InputSource() != kController) return;
-
-    auto ucl = BFn<void*()>("game.fn.ui_controller_legend");
-    void* legend = ucl ? ucl() : nullptr;
-    if (!legend) return;
-
-    const char* t = Localize(
-        "d2rloader:D2RLoaderControllerPromptItemRanges");
-    if (!t || t[0] == '\0') return;
-
-    auto icc = BFn<void*()>("game.fn.input_current_controller");
-    void* controller = icc ? icc() : nullptr;
-    if (!controller) return;
-
-    auto ibg = BFn<int32_t(void*, intptr_t)>("game.fn.input_button_glyph");
-    int32_t glyph = ibg ? ibg(controller,
-                              BCst("game.const.button_right_trigger")) : 0;
-    if (glyph == 0) return;
-
-    AddControllerLegendPrompt(legend, glyph, t);
+    if (shouldShow) {
+        if (g_ranges_legend_active && g_ranges_legend_glyph != 0 && g_ranges_legend_glyph != glyph) {
+            ClearItemRangesControllerLegend();
+        }
+        if (AddControllerLegendPromptImpl(legend, glyph, label)) {
+            g_ranges_legend_active = true;
+            g_ranges_legend_touched = true;
+            g_ranges_legend_glyph = glyph;
+        } else {
+            ClearItemRangesControllerLegend();
+        }
+    } else {
+        ClearItemRangesControllerLegend();
+    }
 }
 
 /* 7.6 ResolveInventoryItemTooltipDropText (1057) */
@@ -1638,7 +2143,8 @@ const char* ResolveInventoryItemTooltipDropText(const void* key) {
 } /* anonymous namespace */
 
 void ol::cr::items::RecordTooltipText(void* item, const void* text, bool rangeHint) {
-    tooltip_cache_record(item, text, rangeHint);
+    auto* s = static_cast<const char*>(text);
+    tooltip_cache_record(item, s ? std::string_view(s) : std::string_view{}, rangeHint);
 }
 
 void ol::cr::items::SetRangeAnalyzerForTest(RangeAnalyzerFn fn) {
@@ -1646,30 +2152,16 @@ void ol::cr::items::SetRangeAnalyzerForTest(RangeAnalyzerFn fn) {
 }
 
 void ol::cr::items::AddControllerLegendPrompt(void* legend, int32_t glyph, const char* text) {
-    if (!Ready("UpdateInventoryItemControllerLegend", kLegendPromptNeeds))
+    (void)AddControllerLegendPromptImpl(legend, glyph, text);
+}
+
+extern "C" void ol_cr_items_tick_controller_legend(void) {
+    if (!g_ranges_legend_active) return;
+    if (g_ranges_legend_touched) {
+        g_ranges_legend_touched = false;
         return;
-
-    std::vector<uint8_t> entry(static_cast<size_t>(BCst("game.const.legend_entry_size")), 0);
-    F_<int32_t>(entry.data(), BFld("game.field.legend_entry.button")) = glyph;
-    F_<uint64_t>(entry.data(), BFld("game.field.legend_entry.count")) = 1;
-
-    // A game string starts on its inline buffer, with the top capacity bit marking it as not owned.
-    constexpr uint64_t kNotOwned = uint64_t{1} << 63;
-    char* str = ol::cr::field_at(entry.data(), BFld("game.field.legend_entry.text"));
-    char*& data = F_<char*>(str, BFld("game.field.string.data"));
-    uint64_t& capacity = F_<uint64_t>(str, BFld("game.field.string.capacity"));
-    data = ol::cr::field_at(str, BFld("game.field.string.inline_buffer"));
-    F_<uint64_t>(str, BFld("game.field.string.size")) = 0;
-    capacity = static_cast<uint64_t>(BCst("game.const.string_inline_capacity")) | kNotOwned;
-
-    BFn<void(void*, const char*, size_t)>("game.fn.string_assign")(str, text, std::strlen(text));
-    BFn<void(void*, void*)>("game.fn.ui_legend_add")(legend, entry.data());
-
-    if (capacity & kNotOwned) return;
-    void* allocator = BFn<void*()>("game.fn.default_allocator")();
-    if (!allocator) return;
-    void* release = (*static_cast<void***>(allocator))[BCst("game.const.allocator_free_slot")];
-    reinterpret_cast<void (*)(void*, void*)>(release)(allocator, data);
+    }
+    ClearItemRangesControllerLegend();
 }
 
 /* ================================================================
@@ -1693,12 +2185,19 @@ void ol_cr_register_items(ol_cr_export_table_t* exports,
                           const ol_cr_bindings_t* bindings) {
     if (!exports || !bindings) return;
     g_b = bindings;
-    InitStatRanges(bindings);
+    auto wide_read_unit_stat = reinterpret_cast<ol::cr::items::ReadWideUnitBaseStatFn>(
+        ol_cr_export_table_find_by_ordinal(exports, 1243));
+    auto wide_read_list_stat = reinterpret_cast<ol::cr::items::ReadWideListStatFn>(
+        ol_cr_export_table_find_by_ordinal(exports, 1241));
+    InitStatRanges(bindings, wide_read_unit_stat, wide_read_list_stat);
     g_can_equip_item_pair = reinterpret_cast<CanEquipItemPairFn*>(
         ol_cr_export_table_find_by_ordinal(exports, 2003));
     tc.clear();
     tls_inactive_charm_pending = false;
     tls_property_overlay = {};
+    g_ranges_legend_active = false;
+    g_ranges_legend_touched = false;
+    g_ranges_legend_glyph = 0;
     g_range_analyzer = &ol::cr::items::DefaultAnalyseItemRanges;
     g_unbound.reset();
 

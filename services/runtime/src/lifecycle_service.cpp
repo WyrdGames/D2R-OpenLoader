@@ -308,24 +308,44 @@ void LifecycleServiceProvider::DispatchGameplayEvent(const L::GameplayEvent& eve
 	         });
 }
 
-void LifecycleServiceProvider::OnGameCreate(uint32_t hostSessionId) noexcept {
-	(void)hostSessionId;
+void LifecycleServiceProvider::BeginGameSession() noexcept {
+	if (shutdown_.load()) {
+		return;
+	}
+	session_.fetch_add(1);
 	inGame_.store(true);
+}
+
+void LifecycleServiceProvider::DispatchGameJoined() noexcept {
 	L::GameplayEvent event {};
 	event.structSize        = sizeof(event);
 	event.kind              = L::GameplayEventKind::GameJoined;
-	event.sessionGeneration = session_.fetch_add(1) + 1;
+	event.sessionGeneration = session_.load();
 	DispatchGameplayEvent(event);
 }
 
-void LifecycleServiceProvider::OnGameDestroy(uint32_t hostSessionId) noexcept {
-	(void)hostSessionId;
+void LifecycleServiceProvider::DispatchGameLeft() noexcept {
 	L::GameplayEvent event {};
 	event.structSize        = sizeof(event);
 	event.kind              = L::GameplayEventKind::GameLeft;
 	event.sessionGeneration = session_.load();
 	DispatchGameplayEvent(event);
+}
+
+void LifecycleServiceProvider::EndGameSession() noexcept {
 	inGame_.store(false);
+}
+
+void LifecycleServiceProvider::OnGameCreate(uint32_t hostSessionId) noexcept {
+	(void)hostSessionId;
+	BeginGameSession();
+	DispatchGameJoined();
+}
+
+void LifecycleServiceProvider::OnGameDestroy(uint32_t hostSessionId) noexcept {
+	(void)hostSessionId;
+	DispatchGameLeft();
+	EndGameSession();
 }
 
 void LifecycleServiceProvider::DispatchMonsterDeath(const L::MonsterDeathEvent& event) noexcept {

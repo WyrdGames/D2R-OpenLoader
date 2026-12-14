@@ -164,9 +164,30 @@ CallStatus GuardedEventCallback(ol_event_fn callback, const ol_event* event, voi
 	return CallStatus::Ok;
 }
 
+CallStatus GuardedOverlayDraw(ol_draw_fn callback, const ol_draw_context* dc, void* userData, api::FaultCapture* fault) noexcept {
+	__try {
+		callback(dc, userData);
+	} __except (core::CaptureFault(GetExceptionInformation(), fault)) {
+		return CallStatus::Faulted;
+	}
+	return CallStatus::Ok;
+}
+
 CallStatus GuardedOpenUnload(ol_plugin_unload_fn unload, ol_plugin self) noexcept {
 	__try {
 		unload(self);
+	} __except (Capture(GetExceptionInformation())) {
+		return CallStatus::Faulted;
+	}
+	return CallStatus::Ok;
+}
+
+CallStatus GuardedFreeLibrary(void* module) noexcept {
+	if (module == nullptr) {
+		return CallStatus::Ok;
+	}
+	__try {
+		FreeLibrary(static_cast<HMODULE>(module));
 	} __except (Capture(GetExceptionInformation())) {
 		return CallStatus::Faulted;
 	}

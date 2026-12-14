@@ -163,9 +163,23 @@ static void amplify_seeded(F fn, void* game, U& unit) {
     fn(game, &unit);
 }
 
-static int32_t mock_get_unit_stat(void* /*unit*/, intptr_t /*stat*/,
-                                  int32_t /*layer*/) {
+static int32_t mock_get_unit_stat(void* /*unit*/, uint32_t /*stat*/,
+                                  uint32_t /*layer*/) {
     return 12;
+}
+
+static int g_wide_unit_stat_calls = 0;
+static void* g_wide_unit_stat_unit = nullptr;
+static uint32_t g_wide_unit_stat_id = 0;
+static uint32_t g_wide_unit_stat_layer = 99;
+static int32_t g_wide_unit_stat_ret = 25;
+static int32_t mock_wide_read_unit_stat(void* unit, uint32_t stat_id,
+                                        uint32_t layer) {
+    ++g_wide_unit_stat_calls;
+    g_wide_unit_stat_unit = unit;
+    g_wide_unit_stat_id = stat_id;
+    g_wide_unit_stat_layer = layer;
+    return g_wide_unit_stat_ret;
 }
 
 static FakeObj g_skill_record;
@@ -184,13 +198,14 @@ static int32_t mock_eval_skill_param(uint8_t /*ver*/, void* /*unit*/,
 
 struct CurseCall {
     void* game; intptr_t mode; void* unit;
-    int32_t L; int32_t R; intptr_t ctx;
+    int32_t L; int32_t R; void* cb;
 };
 static std::vector<CurseCall> g_curse_calls;
 static void mock_apply_curse(void* game, intptr_t mode, void* unit,
-                             int32_t L, int32_t R, intptr_t ctx) {
-    g_curse_calls.push_back({game, mode, unit, L, R, ctx});
+                             int32_t L, int32_t R, void* cb) {
+    g_curse_calls.push_back({game, mode, unit, L, R, cb});
 }
+static void mock_curse_apply_callback() {}
 
 /* ── Field offsets used by tests ────────────────────────────────── */
 
@@ -269,6 +284,8 @@ static void setup_base_bindings(ol::cr::Bindings& b) {
              reinterpret_cast<void(*)(void)>(mock_eval_skill_param));
     b.set_fn("game.fn.apply_curse_in_radius",
              reinterpret_cast<void(*)(void)>(mock_apply_curse));
+    b.set_fn("game.fn.curse_apply_callback",
+             reinterpret_cast<void(*)(void)>(mock_curse_apply_callback));
 
     b.set_field("game.field.unit_kind",         OFF_UNIT_KIND);
     b.set_field("game.field.unit_path",         OFF_UNIT_PATH);
@@ -1566,6 +1583,8 @@ static void test_cast_amplify(ol::cr::ExportTable& t,
     if (!g_curse_calls.empty()) {
         CR_CHECK_EQ(g_curse_calls[0].L, 3);
         CR_CHECK_EQ(g_curse_calls[0].R, 40);
+        CR_CHECK(g_curse_calls[0].cb ==
+                 reinterpret_cast<void*>(&mock_curse_apply_callback));
     }
 
     g_dt[2].monumod[0].value = 0;
@@ -1655,6 +1674,47 @@ static void test_cast_amplify(ol::cr::ExportTable& t,
     b.set_const("game.const.monster_flag_alt_chance", alt_flag);
     b.set_var("core.combat", nullptr);
     g_skill_record = FakeObj{};
+
+    g_dt[2].row_count = 2;
+    g_dt[2].monumod[0].value = 100;
+    g_rng_value = 0;
+    g_eval_result = 10;
+
+    b.set_fn("game.fn.curse_apply_callback", nullptr);
+    g_curse_calls.clear();
+    amplify_seeded(fn, &game, normal_unit);
+    CR_CHECK(g_curse_calls.empty());
+    b.set_fn("game.fn.curse_apply_callback",
+             reinterpret_cast<void(*)(void)>(mock_curse_apply_callback));
+
+    b.set_fn("game.fn.get_unit_stat", nullptr);
+    g_curse_calls.clear();
+    amplify_seeded(fn, &game, normal_unit);
+    CR_CHECK(g_curse_calls.empty());
+
+    CR_CHECK(ol_cr_export_table_register(
+        t.get(), 1243, "ReadWideUnitStat",
+        reinterpret_cast<void(*)(void)>(mock_wide_read_unit_stat)));
+    g_wide_unit_stat_calls = 0;
+    g_wide_unit_stat_unit = nullptr;
+    g_wide_unit_stat_id = 0;
+    g_wide_unit_stat_layer = 99;
+    g_wide_unit_stat_ret = 25;
+    g_curse_calls.clear();
+    amplify_seeded(fn, &game, normal_unit);
+    CR_CHECK_EQ(g_wide_unit_stat_calls, 1);
+    CR_CHECK(g_wide_unit_stat_unit == &normal_unit);
+    CR_CHECK_EQ(g_wide_unit_stat_id, 1u);
+    CR_CHECK_EQ(g_wide_unit_stat_layer, 0u);
+    CR_CHECK_EQ(g_curse_calls.size(), size_t(1));
+    if (!g_curse_calls.empty()) {
+        CR_CHECK_EQ(g_curse_calls[0].L, 6);
+        CR_CHECK_EQ(g_curse_calls[0].R, 10);
+        CR_CHECK(g_curse_calls[0].cb ==
+                 reinterpret_cast<void*>(&mock_curse_apply_callback));
+    }
+    b.set_fn("game.fn.get_unit_stat",
+             reinterpret_cast<void(*)(void)>(mock_get_unit_stat));
 }
 
 /* ================================================================== */

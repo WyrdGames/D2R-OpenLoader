@@ -13,7 +13,7 @@ Exports: 28. Target directory: `compat/d2rcore/items/`.
 - **Original.** Many exports replace a game routine and fall back to it. `game.fn.original_<export>` is the routine the export replaces; "call original" means call it with the export's own arguments, unchanged, and return its result.
 - **Forwarded unchanged.** The export takes the same register and stack arguments as the named callee and forwards all of them bit-for-bit, including stack arguments.
 - **Game values.** Every game enum value, id or capacity is a `game.const` binding; §10 lists them. Short names in the text: unit types `Player`, `Item`; item modes `Stored`, `OnGround`, `Dropping`; item qualities `Normal`, `Superior`, `Set`, `Unique`; storage pages `InventoryPage`, `CustomPage`; data versions use the SDK names `GameVersionClassic`, `GameVersionLod`, `GameVersionRotw`.
-- **Localization.** `Localize(key)` = `game.fn.string_lookup_by_key("d2r", key, true)`; a null answer is replaced by `*game.var.missing_string_text` when that is non-null, else by `""`. Keys beginning `d2rloader:` are D2RLoader's own string resources (§9.2); other keys are the game's.
+- **Localization.** `TryLocalize(key)` calls `game.fn.string_lookup_by_key("d2r", key, true)` and returns null when the binding is absent, `key` or the result is null/empty, or the result equals `*game.var.missing_string_text` (by pointer or string comparison). `Localize(key)` returns `TryLocalize(key)` when found; otherwise `*game.var.missing_string_text` when `string_lookup_by_key` is bound and missing text is non-null, else `""`. Keys beginning `d2rloader:` are D2RLoader's own string resources (§9.2); other keys are the game's.
 - **Local player.** `LocalPlayer()` = `game.fn.client_player_by_index(game.fn.client_local_player_index())` (null when none).
 - **Input source.** `InputSource()` is Controller when `*game.var.root_ui` is non-null and `game.field.root_ui.input_source` equals `game.const.input_source_controller`; otherwise KeyboardMouse.
 - **Custom page record id.** D2RLoader reports the custom player page's grid to the game as grid record id `INT32_MIN` (−2147483648). Read as an unsigned 32-bit value this is `2147483648`.
@@ -64,8 +64,8 @@ Exports: 28. Target directory: `compat/d2rcore/items/`.
 3. Stop unless the unit is an Item, its item data (`game.fn.item_get_data(item)`) exists, its mode (`game.fn.unit_get_mode`) is OnGround or Dropping, its quality (`game.field.item_data.quality`) is Normal or Superior, and its flags (`game.field.item_data.flags`) do not include `game.const.item_flag_runeword`.
 4. `n = game.fn.unit_get_base_stat(item, game.const.stat_num_sockets, 0)`; stop unless `n > 0`.
 5. Stop unless the text already in `name` is shorter than `N − 1` characters.
-6. `fmt = Localize("d2rloader:D2RLoaderGroundSocketCount")`; stop if `fmt` is empty.
-7. Format `fmt` with the single integer argument `n` into a 128-character D2RLoader buffer (printf semantics, truncating) and append it to `name` with `strncat_s(name, N, text, _TRUNCATE)`.
+6. `fmt = TryLocalize("d2rloader:D2RLoaderGroundSocketCount")`. If `fmt` is a valid single-integer format string (literal text and `%%` plus exactly one `%[flags][width][d|i|u]` specifier, allowing `-`/`0` flags plus `+`/` ` on signed `d`/`i` only, no `#`, decimal width `<= 64`, and no `*`, precision, or length modifiers), format `n` with `fmt` into a 128-character buffer; otherwise fall back to `" <esc>0[<esc>4+%d<esc>0]"` using the UTF-8 encoding of `game.const.text_color_escape` (default `0xE07E` when unbound; plain `" [+%d]"` when bound to `0` or a non-scalar code point).
+7. Append the formatted suffix to `name`, clamped to `N − 1` characters (`strncat` / `strncat_s` truncation semantics).
 
 No errors are reported; any failed precondition leaves the original text.
 
@@ -311,8 +311,8 @@ The default clean-room range analyzer returns `{false, null}`, adding no range l
 1. `text` null → return original with `(null, placement, options, footer)`.
 2. Copy `text` and `footer` (a null footer becomes `""`).
 3. `(found, item, hint) = TooltipCacheLookup(text)`. If found, run the item-tooltip listeners: `svc.shared_event.run_item_tooltip_listeners(item, &contributions)` (SDK `ItemTooltipEvent`; a 65536-byte text capacity including the terminator; a failing listener logs `Plugin <id> failed in its item-tooltip listener.` and faults its owner).
-4. If `found` and `hint`: `h = Localize("d2rloader:D2RLoaderItemTooltipRangeHint")`; if non-empty: `shift = Localize("holdShift")`, `nl = Localize("newline")` (empty → `"\n"`), and `footer = Format(h, shift) + nl + footer`. The footer is now changed.
-5. If there are contributions, place each by the SDK contract (`region`, `position`, `anchor`, `fallback`, then `slot`, `priority`, registration order). Description and Attributes contributions edit `text`; ActionFooter contributions edit `footer`. Each contribution starts in neutral white.
+4. If `found` and `hint`: `h = TryLocalize("d2rloader:D2RLoaderItemTooltipRangeHint")`; validate and format `h` in a single pass allowing only `%%` (unescaped to `%` identically for 0 or 1 `%s`) and at most one `%s` specifier (optional `-` and non-zero decimal width `<= 64`; no `*`, precision, length modifiers, or other conversions), substituting `Localize("holdShift")` for `%s` and truncating to 512 bytes. If valid and non-empty: `nl = TryLocalize("newline")` (null → `"\n"`) and prepend `formatted + nl` to `footer`. The footer is now changed.
+5. If there are contributions, place each by the SDK contract (`region`, `position`, `anchor`, `fallback`, then `slot`, `priority`, registration order). Description and Attributes contributions edit `text` and start in neutral white; ActionFooter contributions edit `footer` without a neutral-white color prefix because the game renders footer text literally.
    - **Anchor lines.** An anchor's line is the first line of `text` that begins with the part before the first `%` of one of its game strings: Defense `ItemStats1h`; Damage `ItemStats1l`, `ItemStats1m`, `strItemStatThrowDamageRange`; ChanceToBlock `ItemStats1r`; Durability `ItemStats1d`; Quantity `ItemStats1i`; RequiredStrength `ItemStats1e`; RequiredDexterity `ItemStats1f`; RequiredLevel `ItemStats1p`; Sockets `Socketable`, `strItemModEtherealSocketed`.
    - **Regions.** Description `Top` is before the first line of `text`; Attributes `Bottom` is after its last line. Description `Bottom` and Attributes `Top` are both immediately after the last anchor line found, or after the item name line when no anchor line exists. AboveAnchor and BelowAnchor insert next to the anchor line, or follow `fallback` when the line is absent.
    - `text` or `footer` counts as changed when its bytes differ after placement.
@@ -329,7 +329,7 @@ Arguments forwarded unchanged to `game.fn.item_build_compared_tooltip`; returns 
 1. Call original with `widget`; `item = game.fn.ui_hovered_item(widget, null)`. The second parameter of `ui_hovered_item` is an optional out pointer for the hovered grid cell; the function writes through it whenever it is non-null, so it must be passed explicitly.
 2. Stop unless `ItemStatRanges` is on.
 3. Continue only when `item` is identified, `AnalyseRanges(item)` is true, and `InputSource()` is Controller.
-4. `legend = game.fn.ui_controller_legend()`; stop if null. `t = Localize("d2rloader:D2RLoaderControllerPromptItemRanges")`; stop if empty. `controller = game.fn.input_current_controller()`; stop if null. `glyph = game.fn.input_button_glyph(controller, game.const.button_right_trigger)`; stop if 0.
+4. `legend = game.fn.ui_controller_legend()`; stop if null. `t = TryLocalize("d2rloader:D2RLoaderControllerPromptItemRanges")`; stop if null. `controller = game.fn.input_current_controller()`; stop if null. `glyph = game.fn.input_button_glyph(controller, game.const.button_right_trigger)`; stop if 0.
 5. Build a legend entry in a cleared buffer of `game.const.legend_entry_size` bytes: `game.field.legend_entry.button = glyph` and the 64-bit `game.field.legend_entry.count = 1`. The game string at `game.field.legend_entry.text` starts empty on its own inline buffer: `game.field.string.data` points at `game.field.string.inline_buffer`, `game.field.string.size` is 0, and `game.field.string.capacity` is `game.const.string_inline_capacity` with the top bit set (not owned). Assign with `game.fn.string_assign(&string, t, length of t)` and call `game.fn.ui_legend_add(legend, &entry)`. If the top capacity bit is now clear, release the string's data through slot `game.const.allocator_free_slot` of the virtual table of `game.fn.default_allocator()`. When a binding of this step is unbound, add no entry and log one error.
 
 ### 7.6 `ResolveInventoryItemTooltipDropText` (1057)
@@ -397,7 +397,7 @@ Types: `InvResult` = SDK `Inventory::Result` (Success 0, InvalidArgument 1, Unsu
 | Key | Default | Name in this spec |
 |-|-|-|
 | `show_ground_sockets` | `false` | `ShowGroundSockets` |
-| `display_item_levels` | `false` | not used by this group |
+| `display_item_levels` | `false` | not used by this group; handled in `tables` via `ItemsTxt.ShowLevel` |
 | `item_stat_ranges` | `true` | `ItemStatRanges` |
 | `maximum_sockets` | `true` | `MaximumSockets` |
 | `floor_item_display_limit` | `32` | not used by this group; noname §12.2 (ordinal 217). An integer from 32 to 128, applied on config reload; anything else is rejected with "… an integer from 32 to 128" and the previous value stays |
@@ -424,7 +424,7 @@ Types: `InvResult` = SDK `Inventory::Result` (Success 0, InvalidArgument 1, Unsu
 - data versions: `data_version_classic`, `data_version_lod`, `data_version_rotw` (equal to the SDK `GameVersion*` values);
 - flags and masks: `item_flag_identified`, `item_flag_runeword`, `item_flag_chronicle_preview`, `item_flag_range_preview`, `ui_name_token_size`, `ui_message_size`, `unit_flag_dead`, `unit_flag_pending_removal`, `session_role_listen_bit`, `session_role_offline`;
 - capacities and record sizes: `item_name_capacity`, `belt_slot_count`, `grid_info_size`, `item_location_size`, `tooltip_options_size`, `legend_entry_size`, `string_inline_capacity`, `allocator_free_slot`, `cmd_chronicle_reward_size`;
-- input and UI: `input_source_controller`, `button_right_trigger`, `vk_control`, `vk_shift`, `grid_highlight_red`, `grid_highlight_green`, `grid_highlight_blue`, `grid_highlight_yellow`, `grid_highlight_pale_red`, `unit_feedback_refused`;
+- input and UI: `input_source_controller`, `button_right_trigger`, `vk_control`, `vk_shift`, `grid_highlight_red`, `grid_highlight_green`, `grid_highlight_blue`, `grid_highlight_yellow`, `grid_highlight_pale_red`, `unit_feedback_refused`, `text_color_escape` (optional; defaults to `0xE07E`);
 - Chronicle: `chronicle_category_uniques`, `chronicle_category_sets`, `chronicle_category_runewords`, `state_chronicle_uniques_reward`, `state_chronicle_sets_reward`, `state_chronicle_runewords_reward`, `chronicle_update_kind_reward`, `cmd_chronicle_reward_opcode`.
 
 ## 11. Synthetic test vectors (fakegame)

@@ -17,6 +17,7 @@ add_library(ol_core STATIC
     src/families/item_game.cpp
     src/families/localization.cpp
     src/families/multiplayer_ui.cpp
+    src/families/multiplayer_ui_layout.cpp
     src/families/network.cpp
     src/families/network_game.cpp
     src/families/overlay.cpp
@@ -28,6 +29,7 @@ add_library(ol_core STATIC
     src/families/settings_ui_extensions.cpp
     src/families/settings_ui_gameplay.cpp
     src/families/settings_ui_general.cpp
+    src/families/settings_ui_layout.cpp
     src/families/settings_ui_theme.cpp
     src/families/tcpip_launch.cpp
     src/families/ui.cpp
@@ -63,9 +65,9 @@ target_link_libraries(openloader-dump PRIVATE ol_dump_helper_lib)
 target_compile_options(openloader-dump PRIVATE /W4 /permissive- /utf-8)
 add_library(openloader::core ALIAS ol_core)
 target_include_directories(ol_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
-target_link_libraries(ol_core PUBLIC D2RLPlugin::D2RLPlugin ol_seam_headers ol_api ol_backup ol_dump_helper_lib PRIVATE ol_frontend_v1 ol_ui_ext ol_mpq tomlplusplus_headers bcrypt dbghelp shell32 ole32)
+target_link_libraries(ol_core PUBLIC D2RLPlugin::D2RLPlugin ol_seam_headers ol_api ol_backup ol_dump_helper_lib PRIVATE ol_frontend_v1 ol_ui_ext ol_mpq ol_net_wire tomlplusplus_headers bcrypt dbghelp shell32 ole32)
 if(WIN32)
-    target_link_libraries(ol_core PRIVATE iphlpapi)
+    target_link_libraries(ol_core PRIVATE iphlpapi user32)
 endif()
 target_compile_options(ol_core PRIVATE /W4 /permissive- /utf-8)
 execute_process(
@@ -101,6 +103,12 @@ target_link_libraries(ol_core_toml_patch_tests PRIVATE ol_core)
 target_compile_options(ol_core_toml_patch_tests PRIVATE /W4 /permissive- /utf-8)
 add_test(NAME ol_core_toml_patch COMMAND ol_core_toml_patch_tests)
 set_tests_properties(ol_core_toml_patch PROPERTIES TIMEOUT 60)
+
+add_executable(ol_core_inventory_game_tests tests/inventory_game_tests.cpp tests/test_support.cpp)
+target_link_libraries(ol_core_inventory_game_tests PRIVATE ol_core)
+target_compile_options(ol_core_inventory_game_tests PRIVATE /W4 /permissive- /utf-8)
+add_test(NAME ol_core_inventory_game COMMAND ol_core_inventory_game_tests)
+set_tests_properties(ol_core_inventory_game PROPERTIES TIMEOUT 60)
 
 # The crash dump helper and the faulting side that launches it.
 add_executable(ol_core_crash_dump_tests tests/crash_dump_tests.cpp tests/test_support.cpp)
@@ -160,14 +168,47 @@ ol_add_open_fixture(open_event_fault_multi OPEN_ID="open.emulti" OPEN_EVENT=1 OP
 ol_add_open_fixture(open_second OPEN_ID="open.second" OPEN_SECOND=1)
 ol_add_open_fixture(open_nested_fault OPEN_ID="open.nested" OPEN_NESTED=1)
 ol_add_open_fixture(open_load_nested_fault OPEN_ID="open.lnested" OPEN_NESTED=2)
+ol_add_open_fixture(open_frame_ok OPEN_ID="open.frame.ok" OPEN_FRAME=1)
+ol_add_open_fixture(open_frame_fault OPEN_ID="open.frame.fault" OPEN_FRAME=2)
+ol_add_open_fixture(open_overlay_ok OPEN_ID="open.overlay.ok" OPEN_OVERLAY=1)
+ol_add_open_fixture(open_overlay_fault OPEN_ID="open.overlay.fault" OPEN_OVERLAY=2)
+ol_add_open_fixture(open_config OPEN_ID="open.config" OPEN_CONFIG=1)
+ol_add_open_fixture(open_unload_fault OPEN_ID="open.unload.fault" OPEN_UNLOAD_FAULT=1)
+
+set(OL_WARMUP_FIXTURES "")
+function(ol_add_warmup_abi_fixture name source)
+    set(target "ol_fixture_${name}")
+    set(rc "${CMAKE_CURRENT_BINARY_DIR}/fixtures/${name}-manifest.rc")
+    file(WRITE "${rc}" "1001 RCDATA { 4L }\n")
+    add_library(${target} SHARED "${source}" "${rc}")
+    target_link_libraries(${target} PRIVATE D2RLPlugin::D2RLPlugin ${ARGN})
+    target_compile_options(${target} PRIVATE /W4 /permissive- /utf-8)
+    set_target_properties(${target} PROPERTIES OUTPUT_NAME "${name}")
+    set(OL_WARMUP_FIXTURES ${OL_WARMUP_FIXTURES} ${name} PARENT_SCOPE)
+endfunction()
+add_library(ol_fixture_win32_ui_warmup_helper SHARED tests/fixtures/win32_ui_warmup_helper.cpp)
+target_link_libraries(ol_fixture_win32_ui_warmup_helper PRIVATE user32)
+target_compile_options(ol_fixture_win32_ui_warmup_helper PRIVATE /W4 /permissive- /utf-8)
+set_target_properties(ol_fixture_win32_ui_warmup_helper PROPERTIES OUTPUT_NAME "win32_ui_warmup_helper")
+list(APPEND OL_WARMUP_FIXTURES win32_ui_warmup_helper)
+ol_add_warmup_abi_fixture(win32_ui_warmup_worker tests/fixtures/win32_ui_warmup_worker.cpp user32)
+ol_add_warmup_abi_fixture(win32_ui_warmup_loader tests/fixtures/win32_ui_warmup_loader.cpp)
+add_library(ol_fixture_win32_ui_warmup_open SHARED tests/fixtures/win32_ui_warmup_open.cpp)
+target_link_libraries(ol_fixture_win32_ui_warmup_open PRIVATE ol_sdk_headers)
+target_compile_options(ol_fixture_win32_ui_warmup_open PRIVATE /W4 /permissive- /utf-8)
+set_target_properties(ol_fixture_win32_ui_warmup_open PROPERTIES OUTPUT_NAME "win32_ui_warmup_open")
+list(APPEND OL_WARMUP_FIXTURES win32_ui_warmup_open)
 
 set(fixture_header "${CMAKE_CURRENT_BINARY_DIR}/fixtures/fixture_paths_$<CONFIG>.h")
 set(fixture_lines "#pragma once\n")
 foreach(name IN LISTS D2RL_FIXTURES OL_OPEN_FIXTURES)
     string(APPEND fixture_lines "#define FIXTURE_DLL_${name} L\"$<TARGET_FILE:d2rl_fixture_${name}>\"\n")
 endforeach()
+foreach(name IN LISTS OL_WARMUP_FIXTURES)
+    string(APPEND fixture_lines "#define FIXTURE_DLL_${name} L\"$<TARGET_FILE:ol_fixture_${name}>\"\n")
+endforeach()
 # The shipped Open API plugins, loaded as they are built.
-foreach(plugin IN ITEMS openloader-lua openloader-menu)
+foreach(plugin IN ITEMS openloader-lua openloader-menu sample_client_hud)
     if(TARGET ${plugin})
         string(MAKE_C_IDENTIFIER "${plugin}" macro)
         string(APPEND fixture_lines "#define REAL_PLUGIN_${macro} L\"$<TARGET_FILE:${plugin}>\"\n")
@@ -184,7 +225,10 @@ target_compile_definitions(ol_core_plugin_tests PRIVATE
 foreach(name IN LISTS D2RL_FIXTURES OL_OPEN_FIXTURES)
     add_dependencies(ol_core_plugin_tests d2rl_fixture_${name})
 endforeach()
-foreach(plugin IN ITEMS openloader-lua openloader-menu)
+foreach(name IN LISTS OL_WARMUP_FIXTURES)
+    add_dependencies(ol_core_plugin_tests ol_fixture_${name})
+endforeach()
+foreach(plugin IN ITEMS openloader-lua openloader-menu sample_client_hud)
     if(TARGET ${plugin})
         add_dependencies(ol_core_plugin_tests ${plugin})
     endif()
@@ -237,6 +281,20 @@ set(OPENLOADER_PLUGIN_SCENARIOS
     open_api_event_fault_gameplay
     open_api_event_fault_stops_ui_callbacks
     open_api_real_plugins
+    unreadable_dll_fails
+    open_api_game_frame_fault
+    open_api_overlay_fault
+    open_api_config
+    open_api_unload_fault
+    open_api_capabilities
+    host_session_open_lifecycle
+    scoped_requires_default_order
+    scoped_open_api_requires
+    scoped_requires_explicit_load_order
+    scoped_requires_failures_and_counts
+    scoped_requires_config_end_to_end
+    win32_ui_warmup
+    win32_ui_warmup_open
 )
 foreach(scenario IN LISTS OPENLOADER_PLUGIN_SCENARIOS)
     add_test(NAME ol_core_plugin_${scenario} COMMAND ol_core_plugin_tests ${scenario})

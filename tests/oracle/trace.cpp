@@ -181,6 +181,26 @@ bool read_mark(const json::Value &rec, RawMark *m, std::set<std::string, std::le
     return *why = "mark without t or unix_ns", false;
 }
 
+constexpr uint64_t kGbpOrdinalBase = 60000;
+
+bool parse_unwind_ordinal(std::string_view note, uint64_t *ord) {
+    constexpr std::string_view kPrefix = "unwind: ordinal ";
+    if (note.rfind(kPrefix, 0) != 0) return false;
+    note.remove_prefix(kPrefix.size());
+    if (note.empty() || note[0] < '0' || note[0] > '9') return false;
+    uint64_t v = 0;
+    size_t i = 0;
+    while (i < note.size() && note[i] >= '0' && note[i] <= '9') {
+        const uint64_t d = static_cast<uint64_t>(note[i] - '0');
+        if (v > (~uint64_t{0} - d) / 10) return false;
+        v = v * 10 + d;
+        ++i;
+    }
+    if (i < note.size() && note[i] != ' ') return false;
+    *ord = v;
+    return true;
+}
+
 template <class Fn>
 bool each_line(const std::string &path, std::string *error, Fn &&fn) {
     std::ifstream in(path, std::ios::binary);
@@ -303,7 +323,14 @@ bool load_trace(const TracePaths &paths, Trace *out, std::string *error) {
     }
     for (auto &[seq, note] : unwinds) {
         auto it = by_seq.find(seq);
-        if (it == by_seq.end()) return *error = paths.trace + ": unwind for unknown seq " + std::to_string(seq), false;
+        if (it == by_seq.end()) {
+            uint64_t ord = 0;
+            if (parse_unwind_ordinal(note, &ord) && ord >= kGbpOrdinalBase) {
+                ++tr.skipped_records;
+                continue;
+            }
+            return *error = paths.trace + ": unwind for unknown seq " + std::to_string(seq), false;
+        }
         tr.calls[it->second].unwind = std::move(note);
     }
     if (!paths.marks.empty() &&

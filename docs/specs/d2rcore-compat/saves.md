@@ -20,10 +20,10 @@ This file describes the saves group as OpenLoader implements it. Code comments r
 
 ### 0.1 Out of scope (owner decisions)
 
-- **`.d2rl` sidecars are ignored.** OpenLoader never reads, grades, writes, publishes or deletes them, and shows no environment badge. Existing sidecars on disk stay untouched.
+- **`.d2rl` sidecar cleanup policy.** OpenLoader does not synthesize proprietary `.d2rl` files, nor does it read, grade, publish or show an environment badge for them. Backups preserve `.d2rl` for byte-for-byte rollback. On a successful `.d2s` rewrite (`1061` + `1062`) or character delete (`1360`), OpenLoader removes any stale sibling `.d2rl` regular file (without following symlinks) so plugins never observe a mismatched `(.d2s, .d2rl)` pair.
 - **SHA capture is out.** No export hashes a save, and nothing is carried from 1058 to 1061 or 1062.
 - **Remote save metadata is out.** A TCP/IP host sends no metadata record to its clients, and a client expects none.
-- **1360 calls the original only.** It deletes the `.d2s` through the game and nothing else.
+- **1360 deletes the `.d2s` through the game and cleans up any sibling `.d2rl`.** No other files are touched.
 - **Shared-stash tab hooks.** The hooks for extra shared-stash tabs (135–143, 1027–1029) and the `add_shared_tabs` setting are specified separately in `docs/specs/d2rcore-compat/stash-tabs.md`.
 - **No extended-to-retail conversion.** OpenLoader never converts an extended save back to retail (§1.6).
 
@@ -245,7 +245,7 @@ When any of them is missing, registration logs one ERROR naming the first: `"Sav
 Each thread keeps:
 
 - **Write context** (current pointer, may be null). Flags: *wide* and *failed*. With no write context open, the item and stat writers are wide.
-- **Read context** (current pointer, may be null). Flags: *wide* and *failed*, plus the header version 1219 accepted. With no read context open, readers behave as retail.
+- **Read context** (current pointer, may be null). Flags: *wide* and *failed*, plus the header version 1219 accepted. With no read context open, character and pet stat readers behave as retail, while standalone save-format item probes (1211, 1212) follow whether extended is enabled (§4.1), mirroring 1218 (§4.7).
 - **Item-read state**: *wide*, *failed*, and the flags dword last returned by 1207. 1211 and 1212 set it for one item and restore the previous value afterwards. The wide-stats export 1320 reads the same state when the game calls it from inside a decode.
 - **Item being written**: the item 1218 is serializing, so 1235 can check its runeword flag.
 - **Batch-failed**: two latches (§1.7). The character latch is set when 1058 fails and cleared at the start of the next 1058. The stash latch is set when 1216, 1217 or 1104 fails. 1221 aborts if either is set, then clears both.
@@ -303,14 +303,14 @@ No sidecar is looked at (§0.1), and the save is not read a second time.
 
 Both log failures with one line: ERROR `"Character save %s failed: Windows-error=%lu reason=\"%s\" requested-bytes=%u written-bytes=%u character=\"%s\" mod=\"%s\" path=\"%s\". Check free disk space and write access to the save folder."` The operation is `write` or `close`. The path comes from `core.fs.handle_path` on the handle, or reads `<unavailable>`. The character name comes from the buffer header (§1.3).
 
-- **1061** (file-handle holder, buffer, requested bytes, out written bytes). A null buffer gives an empty character name. It remembers this call's handle, character name and byte counts for 1062 on the same thread. It logs when original returns non-zero (reason `"Windows error <n>."`), when the written count is short (reason `"The write reported fewer bytes than requested."`), or when there is no written-count pointer (reason `"Windows did not report an error code."`).
-- **1062** (file handle). It forgets the fields 1061 remembered for the same handle. Without an original binding it logs the close failure with those fields (empty when the handles differ).
+- **1061** (file-handle holder, buffer, requested bytes, out written bytes). A null buffer gives an empty character name. It remembers this call's handle, character name and byte counts for 1062 on the same thread, and tracks per-handle write success/failure and resolved `.d2s` path (via `core.fs.handle_path`, falling back to `core.fn.active_save_directory` plus the `.d2s` character name) in thread-safe state. It logs when original returns non-zero (reason `"Windows error <n>."`), when the written count is short (reason `"The write reported fewer bytes than requested."`), or when there is no written-count pointer (reason `"Windows did not report an error code."`).
+- **1062** (file handle). It forgets the fields 1061 remembered for the same handle and cleans up the per-handle tracking entry. When original succeeds and the handle had a successful 1061 `.d2s` write (with no failed write on that handle), 1062 removes any sibling `.d2rl` regular file (checked with `symlink_status`, never following symlinks) and logs INFO; a failed removal logs WARN without failing the close. When 1061 failed, any existing `.d2rl` is left untouched. Without an original binding it logs the close failure with those fields (empty when the handles differ).
 
 Without an original binding, both return 1 and log the failure. Nothing is staged or published.
 
 ### 3.6 `DeleteCharacterSaveFile` (1360)
 
-Call original with the path and return 0; the game's delete returns nothing (§0.2). Without an original binding, return 1. No other file is touched.
+Call original with the path; when the path ends in `.d2s` (ASCII case-insensitive), also remove any sibling `.d2rl` regular file (no-op if absent or a symlink), then return 0; the game's delete returns nothing (§0.2). Without an original binding, return 1 without touching `.d2rl`.
 
 ### 3.7 `FindFrontendLaunchCachedSaveFile` (1141)
 
@@ -354,7 +354,7 @@ Arguments: context, item bytes, byte length, from-save flag, an optional 32-bit 
 
 **Format probe.** The flags dword is at byte 0, or at byte 2 when the from-save flag is set and the version is below `0x61` (old records carry a two-byte prefix). Then:
 - bit 19 clear: a retail item;
-- bit 19 set: a wide item, allowed only when the version is at least `0x61`, the next byte is 5, and either the from-save flag is clear or the read context is wide.
+- bit 19 set: a wide item, allowed only when the version is at least `0x61`, the next byte is 5, and either the from-save flag is clear, an open read context is wide, or no read context is open and extended is enabled. This mirrors 1218 (§4.7) for standalone save-format item serialization outside an active save-file read context (such as infinite-stock vendor duplication, inactive-room storage, or UI item links), while an open retail read context still refuses wide items even when extended is enabled.
 
 A record too short for the dword, or a wide item that is not allowed, is refused without calling the game: the item-read *failed* flag is set, the error flag becomes 1, the 32-bit out value becomes 0, and the result is 0.
 
@@ -428,7 +428,7 @@ The list fails on: an id of 32768 or more, a missing ItemStatCost row, `Save Bit
 Arguments: item, buffer, 64-bit capacity, for-save flag, then two integer pass-through arguments and a pointer pass-through argument. All seven go to the original.
 
 1. While saving is disabled (§1.7), return 0 without calling original; with the for-save flag set, also fail the write.
-2. Open a write context. With the for-save flag clear (a packet item) it is wide. With the flag set it copies the outer *wide*, or, with no outer context, is wide exactly when extended is enabled. Its failure is copied outward only when the for-save flag is set.
+2. Open a write context. With the for-save flag clear (a packet item) it is wide. With the flag set it copies the outer *wide*, or, with no outer context, is wide exactly when extended is enabled (matching the standalone probe rule of 1211 and 1212, §4.1). Its failure is copied outward only when the for-save flag is set.
 3. Remember the item as the item being written (§2) and call original.
 4. A result of 0 or less marks the outer context failed. A failure inside the nested context makes the result 0.
 5. Restore the item being written and the outer context, and return the result.
@@ -660,7 +660,7 @@ The bindings every save write needs are listed in §1.7.
 - `d2rloader.devlog`;
 - `core.mod.name`;
 - `core.settings.save_format_extended`, `core.settings.stash_set_materials_limit`, `core.settings.china_region`;
-- `core.fs.handle_path`;
+- `core.fs.handle_path`, `core.fn.active_save_directory`;
 - `svc.inventory.saved_page_load_begin`, `svc.inventory.saved_page_place`, `svc.inventory.saved_page_load_end`.
 
 **Other OpenLoader exports** (looked up by ordinal in the shared export table): 1242 (read a base stat), 1249 (set a base stat), 1272 (copy a stat list's base stats).
@@ -700,7 +700,7 @@ The bindings every save write needs are listed in §1.7.
 | V-1215-3 | valid extended file, original returns 0, a nested item read failed | 1215 | 9; unit freed; client streams reset; extended-record ERROR |
 | V-1063-1 | original succeeds after 1219 accepted `0x69` or the extended value, summary level 0 | 1063 | returns 1; level 255 |
 | V-1063-2 | the same with `0x68`, `0x60` or `0x47` | 1063 | returns 1; level 0 |
-| V-1360-1 | original bound | 1360 | 0; no other delete |
+| V-1360-1 | original bound | 1360 | 0; removes sibling `.d2rl` regular file if present |
 | V-1141-1 | original misses; cache holds `Saves/foo.d2s`; name `"FOO.D2S"` | 1141 | that entry |
 | V-1141-2 | original misses; cache holds only `Bar.d2s`; name `"Foo.d2s"` | 1141 | null |
 | V-1141-3 | original misses; cache holds `a/Foo.d2s` and `b/foo.d2s`; name `"Foo.d2s"` | 1141 | null |
@@ -708,6 +708,9 @@ The bindings every save write needs are listed in §1.7.
 | V-1211-3 | a wide item whose decoder calls 1320 | 1211 | 1320 reads wide; a truncated property list fails the decode |
 | V-1211-1 | flags with bit 19 set, next byte 4, version `0x69`, wide read context | 1211 | 0, error flag 1, the 32-bit out value 0 and nothing beside it written |
 | V-1211-2 | bit 19 set, next byte 5, version `0x60` | 1211 | 0, error flag 1 |
+| V-1211-4 | standalone `forSave=1` / `fromSave=1` round-trip, no read context, extended enabled | 1218, 1212, 1211 | wide serialized and decoded cleanly; bad marker or version `0x60` still refused |
+| V-1211-5 | standalone `fromSave=1`, no read context, extended disabled | 1212, 1211 | wide item refused; retail item accepted |
+| V-1211-6 | open retail read context, extended enabled, wide item with `fromSave=1` | 1212, 1211 | refused; read context marked failed by 1212 |
 | V-1207-1 | stream bytes `10 00 88 00 05` | 1207 | flags with bytes `10 00 80 00`; 40 bits read; no failure |
 | V-1207-2 | stream bytes `10 00 88 00 03` | 1207 | flags with bytes `10 00 80 00`; item failed |
 | V-1222-1 | wide, flags bytes `10 00 80 00` | 1222 | writes `10 00 88 00`, then 5 in 8 bits |

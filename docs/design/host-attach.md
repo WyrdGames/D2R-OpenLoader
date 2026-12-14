@@ -36,6 +36,10 @@ Field order, meaning and existing values never change.
 v1 sizes; the header asserts them on 64-bit targets. `imageHash` is new compared with the Wave 0
 draft; it closes [LH-22] (host-supplied key + hash).
 
+`ol_core_callbacks::onUiMessage(void* nativeMessage)` accepts **only** native D2R `UIMessage`
+structs (from the UI message post hook) and must never be wired to `NONAME_192` /
+`core.fn.is_loader_plugin_message` (which receives a 16-byte network `PluginPacketSpan`).
+
 ## Rule 1: structSize growth
 
 - Input structs (`info`, `services`): `structSize >= V1_SIZE`, else `OL_ERR_BAD_STRUCT_SIZE`. The core
@@ -113,7 +117,10 @@ lacks them and those capabilities report unavailable.
 - Game events (`onOverlayFrame`, `onKeyEvent`, `onUiMessage`, `onItemGridEvent`, `onPluginPacket`): the
   host calls each from the game path that raises it; the core delivers it on that thread and latches
   none. A nonzero result consumes the event, so the host does not pass it on to the game. The host
-  calls one only when `OL_STRUCT_HAS_FIELD` says the core wrote it.
+  calls one only when `OL_STRUCT_HAS_FIELD` says the core wrote it. `onUiMessage(void* nativeMessage)`
+  accepts **only** native D2R `UIMessage` structs from the UI message post hook — never wire it to
+  `NONAME_192` / `core.fn.is_loader_plugin_message`, which receives a 16-byte network
+  `PluginPacketSpan` instead.
 - **Detach must not race callbacks**: when the host calls `ol_host_detach`, no callback is running and
   none will start. The core's detach stops workers and makes its last host-service call before it
   returns.

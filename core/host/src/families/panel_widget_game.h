@@ -10,6 +10,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 
 namespace openloader::runtime {
 class ResourceServiceProvider;
@@ -34,11 +35,14 @@ struct UiMessage {
 	std::optional<std::string> text;
 };
 
+using UiMessageNeedTextFn = bool (*)(std::string_view target, std::string_view command) noexcept;
+
 class UiMessageReader {
 public:
 	virtual ~UiMessageReader() = default;
-	// False when the message does not carry well-formed names.
-	[[nodiscard]] virtual bool Read(void* nativeMessage, UiMessage& message) noexcept = 0;
+	// False when the message does not carry well-formed names or native reads fault.
+	[[nodiscard]] virtual bool Read(void* nativeMessage, UiMessage& message,
+	                                UiMessageNeedTextFn needText = nullptr) noexcept = 0;
 };
 
 // Builds, posts, and releases native UI messages through bound game symbols.

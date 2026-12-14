@@ -123,6 +123,18 @@ struct StatGainRecord {
     int32_t  delta;
 };
 
+struct CooldownEntry {
+    uint8_t bytes[16];
+};
+static_assert(sizeof(CooldownEntry) == 16);
+
+struct CooldownVec {
+    CooldownEntry* data;
+    int64_t        count;
+    int64_t        capacity;
+};
+static_assert(sizeof(CooldownVec) == 24);
+
 struct WsBindings {
     /* ── game.fn ── */
     void*    (*fn_ItemStatCostRow)(uint8_t, uint32_t);
@@ -140,9 +152,6 @@ struct WsBindings {
     int32_t  (*fn_SkillReqLevel)(uint8_t, int32_t);
     int32_t  (*fn_SkillMaxLevel)(uint8_t, int32_t);
     int32_t  (*fn_SkillManaCost)(uint8_t, int32_t, int32_t);
-    int32_t  (*fn_UnitSkillLevel)(void*, void*, int32_t, int32_t);
-    int32_t  (*fn_ChargeLayerShift)(uint8_t);
-    int32_t  (*fn_ChargeLayerMask)(uint8_t);
     uint8_t  (*fn_BlockStatDecrease)(uint32_t, int32_t);
     int32_t  (*fn_TimeOfDay)(void*, int32_t*);
     int32_t  (*fn_TimeBasedStatValue)(uint32_t, int32_t, int32_t, uint32_t*, int32_t*, int32_t*);
@@ -215,20 +224,16 @@ struct WsBindings {
     int32_t  (*fn_EvalSkillCalc)(uint8_t, void*, int32_t, int32_t);
     int32_t  (*fn_CostWaiverCheck)(void*, int32_t);
     void     (*fn_UiTextOut)(const char*);
-    int32_t  (*fn_UiTextFilter)(const char*);
+    int32_t  (*fn_UiTextFilter)(void*, const char*);
     void     (*fn_Log)(const char*, int32_t, const char*, int32_t, const char*, ...);
-    void     (*fn_VisitorVisit)(void*, const WideEntry*);
-    void*    (*fn_ReleaseVisitor)(void*);
     uint32_t (*fn_SkillFlags)(void*);
     int32_t  (*fn_StatListSkill)(void*);
     void     (*fn_RecalcUnitSkills)(void*);
     void     (*fn_RecalcSkillBonuses)(void*);
     void     (*fn_NotifyTimedStatExpiry)(void*, void*, int32_t, int32_t, int32_t, int32_t, int32_t);
+    int32_t  (*fn_DefaultTimedStatExpire)(void*, int32_t, void*);
     void     (*fn_SendSkillSync)(void*, void*, uint16_t, uint8_t, uint8_t);
-    void     (*fn_PushCooldownReport)(void*, const void*);
-    int32_t  (*fn_ReadLegacyItemStatGroup)(void*, uint32_t, uint32_t, uint8_t,
-                                           WideEntry*, int32_t, int32_t*);
-    int32_t  (*fn_DecodePackedStatCoord)(int32_t);
+    const char* (*fn_ItemStatCostNameLookup)(void*, int32_t, int32_t);
     int32_t  (*fn_StatesRowCount)(uint8_t);
     void*    (*fn_UnitHandItem)(void*, int32_t);
     void     (*fn_SetSkillFlags)(void*, uint32_t);
@@ -278,7 +283,6 @@ struct WsBindings {
     intptr_t f_isc_priceMultiply;
     intptr_t f_isc_priceAdd;
     intptr_t f_isc_priceMode;
-    intptr_t f_isc_name;
     intptr_t f_isc_itemEvent;
     intptr_t f_isc_saveBits;
     intptr_t f_isc_saveAdd;
@@ -341,8 +345,6 @@ struct WsBindings {
     intptr_t f_skillrow_costAdd;
 
     intptr_t f_dmg_flags;
-    intptr_t f_dmg_physResist;
-    intptr_t f_dmg_floorFlag;
     intptr_t f_dmg_copyPoisonSources;
     intptr_t f_dmg_blockOverride;
     intptr_t f_dmg_thorns;
@@ -363,8 +365,9 @@ struct WsBindings {
     intptr_t f_tse_skillId;
     intptr_t f_tse_level;
     intptr_t f_tse_duration;
-    intptr_t f_tse_statCount;
-    intptr_t f_tse_stats;
+    intptr_t f_tse_statId;
+    intptr_t f_tse_statValue;
+    intptr_t f_tse_expireCb;
 
     intptr_t f_game_dataCtx;
     intptr_t f_game_frame;
@@ -407,16 +410,16 @@ struct WsBindings {
 
 
     intptr_t f_statesrow_flags;
-    intptr_t f_statesrow_onStartCb;
-    intptr_t f_statesrow_onEndCb;
 
     intptr_t f_statrenderout_done;
     intptr_t f_statrenderout_count;
     intptr_t f_dt_statOrder;
     intptr_t f_dt_statOrderCount;
     intptr_t f_dt_itemStatCostCount;
+    intptr_t f_dt_itemStatCostNames;
     intptr_t f_dt_monStatsCount;
     intptr_t f_dt_layerShiftWord;
+    intptr_t f_dt_chargeLayerMask;
     intptr_t f_propertyrec_id;
     intptr_t f_propertyrec_match;
     intptr_t f_propertyrec_min;
@@ -541,10 +544,11 @@ struct WsBindings {
     uint32_t c_SlParentHasDamage;
 
     /* ── game.var (pointers) ── */
-    int32_t* var_FreeSkillCost;
-    void**   var_CurrentGame;
-    void**   var_CurrentClient;
+    int32_t*     var_FreeSkillCost;
+    void**       var_CurrentGame;
     void* const* var_GameEffectTable;
+    void*        var_UiTextFilterObj;
+    CooldownVec* var_CooldownReportVec;
 
     /* ── D2RLoader state ── */
     const char* coreSourceTag;
@@ -676,6 +680,13 @@ inline int32_t table_row_count(uint8_t dc, intptr_t countField) {
     return n > static_cast<uint64_t>(INT32_MAX) ? INT32_MAX : static_cast<int32_t>(n);
 }
 inline int32_t isc_row_count(uint8_t dc) { return table_row_count(dc, g_ws.f_dt_itemStatCostCount); }
+inline const char* isc_stat_name(uint8_t dc, uint32_t statId) {
+    const void* tables = g_ws.fn_DataTables(dc);
+    if (!tables) return nullptr;
+    void* nameTable = cfld<void*>(tables, g_ws.f_dt_itemStatCostNames);
+    if (!nameTable) return nullptr;
+    return g_ws.fn_ItemStatCostNameLookup(nameTable, static_cast<int32_t>(statId), 0);
+}
 // A signed byte in the game's row; negative means no class.
 inline int32_t skillrow_charClass(const void* row) { return cfld<int8_t>(row, g_ws.f_skillrow_charClass); }
 
@@ -852,9 +863,14 @@ inline void bitcur_write(BitCur& c, uint32_t v, int32_t bits) {
 
 /* ── Charge split (§9 shared rules) ── */
 inline bool charge_split(uint8_t dc, int32_t* outShift, int32_t* outMask) {
-    int32_t shift = g_ws.fn_ChargeLayerShift(dc);
-    int32_t mask = g_ws.fn_ChargeLayerMask(dc);
-    if (shift < 1 || shift > 8 || mask != ((1 << shift) - 1)) return false;
+    const void* tables = g_ws.fn_DataTables(dc);
+    if (!tables) return false;
+    int32_t shift = static_cast<int32_t>(cfld<uint32_t>(tables, g_ws.f_dt_layerShiftWord));
+    if (shift < 1 || shift > 8) return false;
+    int32_t mask = !field_unbound(g_ws.f_dt_chargeLayerMask)
+        ? static_cast<int32_t>(cfld<uint32_t>(tables, g_ws.f_dt_chargeLayerMask))
+        : ((1 << shift) - 1);
+    if (mask != ((1 << shift) - 1)) return false;
     if (outShift) *outShift = shift;
     if (outMask) *outMask = mask;
     return true;

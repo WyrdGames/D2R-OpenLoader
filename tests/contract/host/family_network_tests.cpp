@@ -1,6 +1,7 @@
 // Contract test: the network family over a fake symbol table, fake session/server, and fake event/lifecycle hubs.
 #include "frontend_test.h"
 #include "network_game.h"
+#include "olw_tcpenv.h"
 #include "seam_fakes.h"
 
 #include <openloader/core/core_event_hub.h>
@@ -72,7 +73,7 @@ std::vector<std::string>                               g_callbacks;
 PeerHandle                                             g_lastPeer = 0;
 
 void ResetFakes() {
-	g_session     = {0, 3, 1, 0};
+	g_session     = {0, 1, 1, 0};
 	g_currentGame = nullptr;
 	g_hostSends.clear();
 	g_clientSends.clear();
@@ -132,6 +133,8 @@ std::vector<Symbol> RequiredSymbols() {
 		{"game.field.client.unit_id", OL_SYM_FIELD, offsetof(FakeClient, unitId)},
 		{"game.field.unit.id", OL_SYM_FIELD, offsetof(FakeUnit, id)},
 		{"game.const.plugin_channel_packet_id", OL_SYM_CONST, PacketId},
+		{"game.const.session_role_offline", OL_SYM_CONST, 1},
+		{"game.const.session_role_listen_bit", OL_SYM_CONST, 2},
 	};
 }
 
@@ -319,7 +322,7 @@ FRONTEND_TEST(family_network_local_and_framing) {
 	CHECK(rig.core.core->Owners().Publish(owner.key));
 
 	// Local role (3): connectToHost succeeds locally without emitting a transport packet.
-	g_session = {0, 3, 10, 0};
+	g_session = {0, 1, 10, 0};
 	CHECK_EQ(net->connectToHost(&owner.context, handle), Result::Success);
 	CHECK(g_hostSends.empty());
 	CHECK_EQ(net->sendToHost(&owner.context, handle, 42, "hi", 2), Result::Success);
@@ -340,7 +343,7 @@ FRONTEND_TEST(family_network_local_and_framing) {
 	CHECK_EQ(frame[3 + 5], uint8_t {1});
 
 	// Host role (1): remote client connect emits framed Accept, and sendToClient emits framed Data.
-	g_session = {0, 1, 12, 0xBEEF};
+	g_session = {0, 3, 12, 0xBEEF};
 	rig.hub.frame(2);
 	g_clientSends.clear();
 	g_callbacks.clear();
@@ -438,7 +441,7 @@ FRONTEND_TEST(family_network_peer_player) {
 		ChannelHandle handle = 0;
 		CHECK_EQ(net->registerChannel(&owner.context, &reg, &handle), Result::Success);
 		CHECK(rig.core.core->Owners().Publish(owner.key));
-		g_session = {0, 3, 30, 0};
+		g_session = {0, 1, 30, 0};
 		CHECK_EQ(net->connectToHost(&owner.context, handle), Result::Success);
 		rig.queues.enterCallback(internal::ThreadRole::Game);
 
@@ -474,7 +477,7 @@ FRONTEND_TEST(family_network_peer_player) {
 		CHECK_EQ(net->registerChannel(&owner.context, &reg, &handle), Result::Success);
 		CHECK(rig.core.core->Owners().Publish(owner.key));
 
-		g_session = {0, 1, 31, 0xFACE};
+		g_session = {0, 3, 31, 0xFACE};
 		const auto connectFrame = WrapFrame(PacketId, BuildInner(1, 0, 0, 0,
 		                                                         ConnectPayload("net.peer.bound",
 		                                                                        static_cast<uint8_t>(owner.context.loadScope), 8, Token, 1)));
@@ -500,4 +503,62 @@ FRONTEND_TEST(family_network_peer_player) {
 		CHECK(gd->Handles().ResolvePlayer(owner.key, player, resolved) == gamedata::HandleRegistry::Status::Ok);
 		CHECK_EQ(resolved.unitId, uint32_t {777});
 	}
+}
+
+FRONTEND_TEST(family_network_tcpenv_handshake) {
+	ResetFakes();
+	Rig  rig;
+	auto family = rig.Create();
+	CHECK(family != nullptr);
+
+	g_session = {0, 2, 40, 0x1234};
+	CHECK(rig.events.onTcpEnvDeliverClientManifest());
+	CHECK(!g_hostSends.empty());
+	int32_t verdict = -1;
+	CHECK(rig.events.onTcpEnvClassifyOutgoing(nullptr, 0, &verdict));
+	CHECK_EQ(verdict, int32_t {OL_TCPENV_OUT_FORWARD});
+	const auto manifestFrames = g_hostSends;
+
+	g_session = {0, 3, 41, 0xBEEF};
+	CHECK(rig.events.onTcpEnvAdmit(0));
+	CHECK(rig.events.onTcpEnvIsAdmitted(0));
+	CHECK(!rig.events.onTcpEnvAdmit(5));
+	CHECK(!rig.events.onTcpEnvIsAdmitted(5));
+	g_clientSends.clear();
+	g_callbacks.clear();
+	for (const auto& frame : manifestFrames) {
+		rig.events.onPluginPacket(5, frame.data(), frame.size());
+	}
+	CHECK(g_callbacks.empty());
+	CHECK_EQ(g_clientSends.size(), size_t {1});
+	CHECK_EQ(g_clientSends[0].first, uint32_t {5});
+	CHECK_EQ(g_clientSends[0].second[3 + 5], uint8_t {OL_NET_TYPE_ACCEPT});
+	CHECK(rig.events.onTcpEnvAdmit(5));
+	CHECK(rig.events.onTcpEnvIsAdmitted(5));
+	rig.events.onTcpEnvForgetClient(5);
+	CHECK(!rig.events.onTcpEnvIsAdmitted(5));
+	CHECK(!rig.events.onTcpEnvAdmit(5));
+
+	olnet::TcpEnvIdentity other;
+	other.gameBuild = "some-other-build";
+	g_clientSends.clear();
+	for (const auto& fragment : olnet::TcpEnvClientManifest(other).fragments()) {
+		const auto frame = WrapFrame(PacketId, fragment);
+		rig.events.onPluginPacket(6, frame.data(), frame.size());
+	}
+	CHECK_EQ(g_clientSends.size(), size_t {1});
+	CHECK_EQ(g_clientSends[0].second[3 + 5], uint8_t {OL_NET_TYPE_REFUSE});
+	CHECK(!rig.events.onTcpEnvAdmit(6));
+
+	const auto accept = g_clientSends[0].second;
+	g_session = {0, 2, 42, 0x1234};
+	g_callbacks.clear();
+	rig.events.onPluginPacket(OL_PLUGIN_PACKET_FROM_HOST, accept.data(), accept.size());
+	CHECK(g_callbacks.empty());
+
+	g_session = {0, 1, 43, 0};
+	CHECK(rig.events.onTcpEnvAdmit(9));
+	rig.events.onTcpEnvReset();
+	CHECK(!rig.events.onTcpEnvIsAdmitted(0));
+	CHECK(!rig.events.onTcpEnvIsAdmitted(9));
 }

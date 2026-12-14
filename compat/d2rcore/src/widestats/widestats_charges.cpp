@@ -156,57 +156,6 @@ static bool decode_modern(BitCur& c, void* item, void* list, uint8_t dc,
     }
 }
 
-/* Legacy items: group decoding is game-owned (game.fn.ReadLegacyItemStatGroup)
- * and operates on the game reader object, so the cursor is synced to it
- * around every call. */
-static bool decode_legacy(void* reader, BitCur& c, void* item, void* list,
-                          uint8_t dc, uint32_t version, bool apply) {
-    if (!charge_split(dc, nullptr, nullptr) || !g_ws.fn_ReadLegacyItemStatGroup)
-        return false;
-    int32_t slots[8];
-    for (uint32_t i = 0; i < 8; ++i)
-        slots[i] = eff_read(unit_statList(item), 83, i);
-    uint32_t term = static_cast<uint32_t>(g_ws.c_ItemStatTerminator);
-    int32_t maxRec = g_ws.c_WideStatSectionMaxRecords > 0
-        ? g_ws.c_WideStatSectionMaxRecords : 64;
-    WideVec out{};
-    for (int32_t i = 0; i < maxRec; ++i) out.insert_at(out.count);
-    bool ok = false;
-    for (;;) {
-        uint32_t s = bitcur_read(c, g_ws.c_ItemStatIdBits);
-        if (c.err) break;
-        if (s == term) {
-            if (apply && slots[0] > 0 && slots[1] == slots[0] && slots[2] == slots[0] &&
-                slots[3] == slots[0] && slots[4] == slots[0]) {
-                for (uint32_t k = 0; k < 8; ++k) list_set(dc, list, 83, k, 0, nullptr);
-                list_set(dc, list, 127, 0, slots[0], nullptr);
-            }
-            ok = true;
-            break;
-        }
-        bitcur_commit(reader, c);
-        int32_t n = g_ws.fn_ReadLegacyItemStatGroup(reader, s, version, dc,
-                                                    out.data, maxRec, slots);
-        c = bitcur_load(reader);
-        if (n < 0 || n > maxRec || c.err) break;
-        bool group57 = false;
-        for (int32_t k = 0; k < n; ++k) {
-            uint32_t es = stat_of(out.data[k].key);
-            if (es >= 32768) { n = -1; break; }
-            if (es == 59) group57 = true;
-            if (apply) {
-                if (es == 17 || es == 18) weapon_fixup(item, es);
-                list_set(dc, list, es, layer_of(out.data[k].key), out.data[k].value,
-                         nullptr);
-            }
-        }
-        if (n < 0) break;
-        if (group57 && apply) list_set(dc, list, 326, 0, 1, nullptr);
-    }
-    out.free_mem();
-    return ok;
-}
-
 static bool read_props(void* item, void* list, void* r, uint32_t version,
                        bool wide) {
     if (!item || !r || !list) return false;
@@ -215,27 +164,13 @@ static bool read_props(void* item, void* list, void* r, uint32_t version,
     if (start.err) return false;
     if (fld<int32_t>(r, g_ws.f_bs_bitCursor) >= 8) return false;
     if (start.pos > start.bitLen) return false;
+    if (version < static_cast<uint32_t>(g_ws.c_LegacyItemVersionLimit)) return false;
     uint8_t dc = unit_dataCtx(item);
-    bool legacy = version < static_cast<uint32_t>(g_ws.c_LegacyItemVersionLimit);
-
-    /* Legacy decoding hands the game reader to a game function, so it runs
-     * on a scratch copy of the reader object. */
-    alignas(16) unsigned char copy[256];
-    if (legacy && (g_ws.c_BitStreamSize <= 0 ||
-                   g_ws.c_BitStreamSize > static_cast<int32_t>(sizeof(copy))))
-        return false;
 
     BitCur c = start;
     for (int pass = 0; pass < 2; ++pass) {
         c = start;
-        bool ok;
-        if (legacy) {
-            std::memcpy(copy, r, static_cast<size_t>(g_ws.c_BitStreamSize));
-            ok = decode_legacy(copy, c, item, list, dc, version, pass == 1);
-        } else {
-            ok = decode_modern(c, item, list, dc, wide, pass == 1);
-        }
-        if (!ok) return false;
+        if (!decode_modern(c, item, list, dc, wide, pass == 1)) return false;
     }
     bitcur_commit(r, c);
     return true;

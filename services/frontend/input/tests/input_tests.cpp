@@ -5,6 +5,7 @@
 #include "frontend_test.h"
 
 #include <openloader/frontend/input.h>
+#include <openloader/host/attach.h>
 
 #include FIXTURE_PATHS_HEADER
 
@@ -49,6 +50,7 @@ struct Probe {
 	std::vector<ActionEvent>     events;
 	std::function<void()>        during;
 	const D2RL::PluginContext*   context = nullptr;
+	ActionEventKind              raiseOn = ActionEventKind::Pressed;
 };
 
 ActionResult __cdecl OnAction(const D2RL::PluginContext* context, const ActionEvent* event, void* userData) noexcept {
@@ -59,6 +61,16 @@ ActionResult __cdecl OnAction(const D2RL::PluginContext* context, const ActionEv
 		probe->during();
 	}
 	return probe->result;
+}
+
+// Records like OnAction, then raises on the event kind `during` leaves armed.
+ActionResult __cdecl RaisingAction(const D2RL::PluginContext*, const ActionEvent* event, void* userData) noexcept {
+	auto* probe = static_cast<Probe*>(userData);
+	probe->events.push_back(*event);
+	if (event->kind == probe->raiseOn) {
+		RaiseException(0xE0001239, 0, 0, nullptr);
+	}
+	return ActionResult::Handled;
 }
 
 std::filesystem::path WorkFile(const char* name) {
@@ -510,6 +522,51 @@ FRONTEND_TEST(input_callback_invalid_result) {
 	CHECK(f.host.log.Contains("faulted in input callback 'input.a/bad'"));
 }
 
+FRONTEND_TEST(input_callback_raises) {
+	Fixture   f;
+	FakeOwner a(*f.host.core, "input.a", false);
+	FakeOwner b(*f.host.core, "input.b", false);
+	Probe     bad, next;
+	auto      rb = MakeRegistration("bad", &bad);
+	rb.callback  = RaisingAction;
+	auto rn      = MakeRegistration("next", &next);
+	RegisterPublished(f, a, rb);
+	RegisterPublished(f, b, rn);
+	CHECK(f.host.core->Owners().Publish(a.key));
+	CHECK(f.host.core->Owners().Publish(b.key));
+
+	CHECK(f.provider.DispatchKeyDown(0x74));
+	CHECK_EQ(bad.events.size(), 1u);
+	CHECK_EQ(next.events.size(), 1u);
+	CHECK(f.host.log.Contains("E Input callback 'input.a/bad' raised a structured exception."));
+	CHECK(f.host.log.Contains("faulted in input callback 'input.a/bad'"));
+	CHECK_EQ(f.host.core->Owners().UseCount(&a.context), 0u);
+	// No in-flight callback is left behind for teardown to wait on.
+	CHECK(f.host.core->Owners().Drain(a.key));
+	CHECK(f.host.core->Owners().Finalize(a.key));
+	CHECK_EQ(f.provider.ActionCount(a.key), 0u);
+}
+
+FRONTEND_TEST(input_release_callback_raises) {
+	Fixture   f;
+	FakeOwner a(*f.host.core, "input.a", false);
+	Probe     bad;
+	bad.raiseOn  = ActionEventKind::Released;
+	auto reg     = MakeRegistration("bad", &bad);
+	reg.callback = RaisingAction;
+	RegisterPublished(f, a, reg);
+	CHECK(f.host.core->Owners().Publish(a.key));
+
+	CHECK(f.provider.DispatchKeyDown(0x74));
+	f.provider.DispatchKeyUp(0x74);
+	CHECK_EQ(bad.events.size(), 2u);
+	CHECK(f.host.log.Contains("E Input callback 'input.a/bad' raised a structured exception."));
+	CHECK(!f.provider.DispatchKeyDown(0x74));
+	CHECK_EQ(bad.events.size(), 2u);
+	CHECK(f.host.core->Owners().Drain(a.key));
+	CHECK(f.host.core->Owners().Finalize(a.key));
+}
+
 FRONTEND_TEST(input_owner_quiesce) {
 	Fixture   f;
 	FakeOwner a(*f.host.core, "input.a", false);
@@ -935,4 +992,230 @@ FRONTEND_TEST(plugin_input_scenario) {
 	CHECK_EQ(f.provider.ActionCount(owner), 0u);
 	CHECK_EQ(f.provider.ActionCount(), 0u);
 	CHECK(!f.provider.DispatchKeyDown(0x74));
+}
+
+FRONTEND_TEST(input_controls_enum_snapshot) {
+	Fixture   f;
+	FakeOwner a(*f.host.core, "input.a", false);
+	FakeOwner staged(*f.host.core, "input.staged", false);
+	Probe     probe;
+
+	auto r1        = MakeRegistration("z-first", &probe);
+	r1.displayName = "Zeta First";
+	r1.category    = "Zeta";
+	auto r2        = MakeRegistration("ext-one", &probe);
+	r2.displayName = "Ext One";
+	r2.category    = "";
+	auto r3        = MakeRegistration("alpha-one", &probe);
+	r3.displayName = "Alpha One";
+	r3.category    = "Alpha";
+	auto r4        = MakeRegistration("ext-two", &probe);
+	r4.displayName = "Ext Two";
+	r4.category    = "Extensions";
+	auto rStaged   = MakeRegistration("staged-act", &probe);
+	rStaged.displayName = "Staged";
+	rStaged.category    = "Alpha";
+
+	RegisterPublished(f, a, r1);
+	RegisterPublished(f, a, r2);
+	RegisterPublished(f, a, r3);
+	RegisterPublished(f, a, r4);
+	RegisterPublished(f, staged, rStaged);
+	CHECK(f.host.core->Owners().Publish(a.key));
+
+	struct Row {
+		int32_t     actionId;
+		std::string category;
+		std::string displayName;
+	};
+	std::vector<Row> rows;
+	const uint32_t   count = f.provider.EnumControlsActions(
+		[](int32_t actionId, const char* category, const char* displayName, void* userData) {
+			static_cast<std::vector<Row>*>(userData)->push_back(Row {actionId, category, displayName});
+		},
+		&rows);
+	CHECK_EQ(count, 4u);
+	CHECK_EQ(rows.size(), 4u);
+	CHECK_EQ(rows[0].actionId, -1);
+	CHECK_EQ(rows[0].category, std::string("Alpha"));
+	CHECK_EQ(rows[0].displayName, std::string("Alpha One"));
+	CHECK_EQ(rows[1].actionId, -2);
+	CHECK_EQ(rows[1].category, std::string("Extensions"));
+	CHECK_EQ(rows[1].displayName, std::string("Ext One"));
+	CHECK_EQ(rows[2].actionId, -3);
+	CHECK_EQ(rows[2].category, std::string("Extensions"));
+	CHECK_EQ(rows[2].displayName, std::string("Ext Two"));
+	CHECK_EQ(rows[3].actionId, -4);
+	CHECK_EQ(rows[3].category, std::string("Zeta"));
+	CHECK_EQ(rows[3].displayName, std::string("Zeta First"));
+
+	CHECK_EQ(f.provider.EnumControlsActions(nullptr, nullptr), 4u);
+	CHECK(f.host.core->Owners().Rollback(staged.key));
+}
+
+FRONTEND_TEST(input_controls_assign_and_persist) {
+	const auto file = WorkFile("controls_assign");
+	{
+		Fixture   f;
+		f.game.file = file;
+		FakeOwner a(*f.host.core, "input.a", false);
+		Probe     probe;
+		auto      r1 = MakeRegistration("act1", &probe, {Key::F5, Modifier::None}, {Key::F6, Modifier::None});
+		r1.displayName = "Action One";
+		r1.category    = "Alpha";
+		auto r2        = MakeRegistration("act2", &probe, {Key::F7, Modifier::None}, {Key::None, Modifier::None});
+		r2.displayName = "Action Two";
+		r2.category    = "Beta";
+		const ActionHandle h1 = RegisterPublished(f, a, r1);
+		const ActionHandle h2 = RegisterPublished(f, a, r2);
+		CHECK(f.host.core->Owners().Publish(a.key));
+		CHECK_EQ(f.provider.EnumControlsActions(nullptr, nullptr), 2u);
+
+		const char* err = nullptr;
+		// In D2R's KeyBindingPanel, slot 1 is Key 1 (Primary) and slot 0 is Key 2 (Secondary).
+		CHECK(f.provider.AssignControlsBinding(-1, 1, static_cast<uint32_t>(Key::B), &err));
+		CHECK(err == nullptr);
+		CHECK(SameBinding(f.provider.FindAction(h1)->primary, Key::B, Modifier::None));
+
+		CHECK(f.provider.AssignControlsBinding(-1, 0, 0x1000u | static_cast<uint32_t>(Key::C), &err));
+		CHECK(err == nullptr);
+		CHECK(SameBinding(f.provider.FindAction(h1)->secondary, Key::C, Modifier::Shift));
+
+		CHECK(f.provider.AssignControlsBinding(-2, 1, 0x2000u | static_cast<uint32_t>(Key::D), &err));
+		CHECK(SameBinding(f.provider.FindAction(h2)->primary, Key::D, Modifier::Control));
+
+		CHECK(f.provider.AssignControlsBinding(-2, 0, 0x4000u | static_cast<uint32_t>(Key::E), &err));
+		CHECK(SameBinding(f.provider.FindAction(h2)->secondary, Key::E, Modifier::Alt));
+
+		// Conflict unbinding: assigning Ctrl+D to action 1 primary unbinds action 2 primary.
+		CHECK(f.provider.AssignControlsBinding(-1, 1, 0x2000u | static_cast<uint32_t>(Key::D), &err));
+		CHECK(SameBinding(f.provider.FindAction(h1)->primary, Key::D, Modifier::Control));
+		CHECK(SameBinding(f.provider.FindAction(h2)->primary, Key::None, Modifier::None));
+
+		// Controller slots, invalid modifiers, invalid keys, and unknown actions are rejected.
+		CHECK(!f.provider.AssignControlsBinding(-1, 2, static_cast<uint32_t>(Key::A), &err));
+		CHECK(err != nullptr);
+		CHECK(!f.provider.AssignControlsBinding(-1, -1, static_cast<uint32_t>(Key::A), &err));
+		CHECK(err != nullptr);
+		CHECK(!f.provider.AssignControlsBinding(-1, 0, 0x3000u | static_cast<uint32_t>(Key::A), &err));
+		CHECK(err != nullptr);
+		CHECK(!f.provider.AssignControlsBinding(-1, 0, 0x10u, &err));
+		CHECK(err != nullptr);
+		CHECK(!f.provider.AssignControlsBinding(-1, 0, 0u, &err));
+		CHECK(err != nullptr);
+		CHECK(!f.provider.AssignControlsBinding(0, 0, static_cast<uint32_t>(Key::A), &err));
+		CHECK(err == nullptr);
+		CHECK(!f.provider.AssignControlsBinding(-99, 0, static_cast<uint32_t>(Key::A), &err));
+		CHECK(err == nullptr);
+	}
+
+	// Reopening loads the persisted bindings from input-bindings.toml.
+	Fixture   reloaded;
+	reloaded.game.file = file;
+	FakeOwner a(*reloaded.host.core, "input.a", false);
+	Probe     probe;
+	auto      r1 = MakeRegistration("act1", &probe);
+	auto      r2 = MakeRegistration("act2", &probe);
+	const ActionHandle h1 = RegisterPublished(reloaded, a, r1);
+	const ActionHandle h2 = RegisterPublished(reloaded, a, r2);
+	CHECK(SameBinding(reloaded.provider.FindAction(h1)->primary, Key::D, Modifier::Control));
+	CHECK(SameBinding(reloaded.provider.FindAction(h1)->secondary, Key::C, Modifier::Shift));
+	CHECK(SameBinding(reloaded.provider.FindAction(h2)->primary, Key::None, Modifier::None));
+	CHECK(SameBinding(reloaded.provider.FindAction(h2)->secondary, Key::E, Modifier::Alt));
+}
+
+FRONTEND_TEST(input_controls_clear_and_text) {
+	Fixture   f;
+	f.game.file = WorkFile("controls_clear");
+	FakeOwner a(*f.host.core, "input.a", false);
+	Probe     probe;
+	auto      r1 = MakeRegistration("act1", &probe, {Key::PageUp, Modifier::Alt}, {Key::F12, Modifier::Shift});
+	r1.displayName = "Open Map";
+	r1.category    = "Alpha";
+	auto r2        = MakeRegistration("act2", &probe, {Key::Numpad5, Modifier::Control}, {Key::None, Modifier::None});
+	r2.displayName = "Quick Cast";
+	r2.category    = "Beta";
+	RegisterPublished(f, a, r1);
+	RegisterPublished(f, a, r2);
+	CHECK(f.host.core->Owners().Publish(a.key));
+	CHECK_EQ(f.provider.EnumControlsActions(nullptr, nullptr), 2u);
+
+	// Rotating TLS ring keeps multiple returned strings valid at once.
+	const char* name1 = f.provider.GetControlsActionName(-1);
+	const char* name2 = f.provider.GetControlsActionName(-2);
+	const char* text1 = f.provider.GetControlsKeyText(-1, 1);
+	const char* text2 = f.provider.GetControlsKeyText(-1, 0);
+	const char* text3 = f.provider.GetControlsKeyText(-2, 1);
+	CHECK_EQ(std::string(name1), std::string("Open Map"));
+	CHECK_EQ(std::string(name2), std::string("Quick Cast"));
+	CHECK_EQ(std::string(text1), std::string("Alt+Page Up"));
+	CHECK_EQ(std::string(text2), std::string("Shift+F12"));
+	CHECK_EQ(std::string(text3), std::string("Ctrl+Numpad 5"));
+	CHECK_EQ(std::string(f.provider.GetControlsActionName(-99)), std::string(""));
+	CHECK_EQ(std::string(f.provider.GetControlsKeyText(-2, 0)), std::string("None"));
+	CHECK_EQ(std::string(f.provider.GetControlsKeyText(-1, 2)), std::string(""));
+
+	CHECK(f.provider.IsControlsBound(-1, 1));
+	CHECK(f.provider.IsControlsBound(-1, 0));
+	CHECK(f.provider.IsControlsBound(-2, 1));
+	CHECK(!f.provider.IsControlsBound(-2, 0));
+	CHECK(!f.provider.IsControlsBound(-1, 2));
+	CHECK(!f.provider.IsControlsBound(-99, 1));
+
+	CHECK(f.provider.ClearControlsBinding(-1, 1));
+	CHECK(!f.provider.IsControlsBound(-1, 1));
+	CHECK_EQ(std::string(f.provider.GetControlsKeyText(-1, 1)), std::string("None"));
+	CHECK(!f.provider.ClearControlsBinding(-1, 1));
+	CHECK(!f.provider.ClearControlsBinding(-1, 2));
+	CHECK(!f.provider.ClearControlsBinding(-99, 1));
+}
+
+FRONTEND_TEST(input_controls_panel_events) {
+	Fixture   f;
+	f.game.file = WorkFile("controls_events");
+	FakeOwner a(*f.host.core, "input.a", false);
+	Probe     probe;
+	auto      reg = MakeRegistration("act", &probe, {Key::F5, Modifier::None}, {Key::F6, Modifier::Shift});
+	const ActionHandle handle = RegisterPublished(f, a, reg);
+	CHECK(f.host.core->Owners().Publish(a.key));
+	CHECK_EQ(f.provider.EnumControlsActions(nullptr, nullptr), 1u);
+
+	// Capture state suppresses plugin key-down dispatch while active.
+	f.provider.HandleControlsPanelEvent(OL_KEYBIND_PANEL_EVENT_CAPTURE_STATE, 1u);
+	CHECK(!f.provider.DispatchKeyDown(static_cast<uint32_t>(Key::F5)));
+	CHECK(probe.events.empty());
+	f.provider.HandleControlsPanelEvent(OL_KEYBIND_PANEL_EVENT_CAPTURE_STATE, 0u);
+	CHECK(f.provider.DispatchKeyDown(static_cast<uint32_t>(Key::F5)));
+	CHECK_EQ(probe.events.size(), 1u);
+	f.provider.DispatchKeyUp(static_cast<uint32_t>(Key::F5));
+
+	// Rebind, save custom defaults, reset to defaults, restore custom defaults, then delete custom defaults.
+	CHECK(f.provider.AssignControlsBinding(-1, 1, static_cast<uint32_t>(Key::G), nullptr));
+	CHECK(f.provider.AssignControlsBinding(-1, 0, 0x2000u | static_cast<uint32_t>(Key::H), nullptr));
+	f.provider.HandleControlsPanelEvent(OL_KEYBIND_PANEL_EVENT_SAVE_CUSTOM_DEFAULTS, 0u);
+	auto info = f.provider.FindAction(handle);
+	CHECK(info->hasCustomDefaults);
+	CHECK(SameBinding(info->customPrimary, Key::G, Modifier::None));
+	CHECK(SameBinding(info->customSecondary, Key::H, Modifier::Control));
+
+	f.provider.HandleControlsPanelEvent(OL_KEYBIND_PANEL_EVENT_RESET_DEFAULTS, 0u);
+	info = f.provider.FindAction(handle);
+	CHECK(SameBinding(info->primary, Key::F5, Modifier::None));
+	CHECK(SameBinding(info->secondary, Key::F6, Modifier::Shift));
+
+	f.provider.HandleControlsPanelEvent(OL_KEYBIND_PANEL_EVENT_RESTORE_CUSTOM_DEFAULTS, 0u);
+	info = f.provider.FindAction(handle);
+	CHECK(SameBinding(info->primary, Key::G, Modifier::None));
+	CHECK(SameBinding(info->secondary, Key::H, Modifier::Control));
+
+	f.provider.HandleControlsPanelEvent(OL_KEYBIND_PANEL_EVENT_DELETE_CUSTOM_DEFAULTS, 0u);
+	info = f.provider.FindAction(handle);
+	CHECK(!info->hasCustomDefaults);
+	CHECK(SameBinding(info->customPrimary, Key::None, Modifier::None));
+	CHECK(SameBinding(info->customSecondary, Key::None, Modifier::None));
+
+	// Restoring custom defaults after delete leaves current bindings unchanged.
+	CHECK(f.provider.AssignControlsBinding(-1, 1, static_cast<uint32_t>(Key::J), nullptr));
+	f.provider.HandleControlsPanelEvent(OL_KEYBIND_PANEL_EVENT_RESTORE_CUSTOM_DEFAULTS, 0u);
+	CHECK(SameBinding(f.provider.FindAction(handle)->primary, Key::J, Modifier::None));
 }

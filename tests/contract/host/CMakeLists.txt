@@ -58,7 +58,7 @@ if(OPENLOADER_WINDOWS_TARGETS)
     endforeach()
 
     set(OL_HOST_CONTRACTS
-        lh07_order_cycle lh07_order_rules lh12_fault_policy lh12_load_fault lh14_workers lh14_worker_stuck lh16_vfs
+        lh07_order_cycle lh07_order_rules lh12_fault_policy lh12_load_fault lh14_workers lh14_worker_stuck lh14_worker_fault lh16_vfs
         cf02_typed_config cf03_loader_settings svc1_lifecycle svc13_thread svc2_resource svc9_21_tables
         seam_unsupported_ids svc_enablement_gate svc_family_teardown seam_owner_resolver seam_unload_order seam_abi_probe
         scopes_from_launch launch_mod_flag
@@ -82,7 +82,12 @@ if(OPENLOADER_WINDOWS_TARGETS)
             panel_missing_symbol widget_missing_symbol ui_no_symbol_table ui_full_resolver panel_bind_no_page panel_filter panel_present
             widget_calls panel_backend charselect_tabs_hidden charselect_tabs_toggle_off charselect_tabs_fault_latch
             settings_ui_gear_opens_game_creation settings_ui_tab_switch_hides_and_restores_native
-            settings_ui_f10_charselect_toggle settings_ui_native_fault_latch)
+            settings_ui_f10_charselect_toggle settings_ui_native_fault_latch
+            settings_ui_auto_backup_waits_for_frontend_and_saves_idle
+            settings_ui_auto_backup_shutdown_drain_and_reenter_cancel
+            ui_message_non_matching_skips_bogus_text ui_message_bounded_text_read ui_message_reader_seh_fault_latch
+            multiplayer_host_port_occupied multiplayer_host_listener_failed multiplayer_join_retry
+            multiplayer_join_preflight multiplayer_join_socket)
         add_test(NAME contract.family_ui.${scenario} COMMAND ol_family_ui_contract_tests ${scenario})
         set_tests_properties(contract.family_ui.${scenario} PROPERTIES TIMEOUT 60 LABELS "CONTRACT")
     endforeach()
@@ -118,10 +123,11 @@ if(OPENLOADER_WINDOWS_TARGETS)
     target_include_directories(ol_family_network_contract_tests PRIVATE
         "${PROJECT_SOURCE_DIR}/services/frontend/tests" "${PROJECT_SOURCE_DIR}/core/host/tests"
         "${PROJECT_SOURCE_DIR}/core/host/src/families")
-    target_link_libraries(ol_family_network_contract_tests PRIVATE ol_core ol_frontend_network ol_gamedata)
+    target_link_libraries(ol_family_network_contract_tests PRIVATE ol_core ol_frontend_network ol_net_wire ol_gamedata)
     target_compile_options(ol_family_network_contract_tests PRIVATE /W4 /permissive- /utf-8)
     foreach(scenario IN ITEMS family_network_missing_symbol family_network_versions_and_teardown
-            family_network_local_and_framing family_network_packet_routing_and_malformed family_network_peer_player)
+            family_network_local_and_framing family_network_packet_routing_and_malformed family_network_peer_player
+            family_network_tcpenv_handshake)
         add_test(NAME contract.host.${scenario} COMMAND ol_family_network_contract_tests ${scenario})
         set_tests_properties(contract.host.${scenario} PROPERTIES TIMEOUT 60 LABELS "CONTRACT")
     endforeach()
@@ -169,7 +175,7 @@ if(MSVC)
 else()
     target_compile_options(ol_host_wire_contract_tests PRIVATE -Wall -Wextra -Wshadow -Werror)
 endif()
-foreach(scenario IN ITEMS game_symbols event_hub_fan_out)
+foreach(scenario IN ITEMS game_symbols event_hub_fan_out native_ui_message_fields)
     add_test(NAME contract.host_wire.${scenario} COMMAND ol_host_wire_contract_tests ${scenario})
     set_tests_properties(contract.host_wire.${scenario} PROPERTIES TIMEOUT 60 LABELS "CONTRACT")
 endforeach()
@@ -235,7 +241,8 @@ endif()
 foreach(scenario IN ITEMS unknown_service_ids ui_without_backend ui_rejects_worker_threads
         unloaded_plugin_leaves_no_panels net_struct_size cleanup_runs_on_ui_thread backend_reentry
         panel_swept_during_create ui_ext_alone_rejects_worker_threads
-        ui_ext_rebind_keeps_old_thread ui_ext_stopped_plugin_is_drained)
+        ui_ext_rebind_keeps_old_thread ui_ext_stopped_plugin_is_drained overlay_and_capabilities
+        overlay_quiesce_and_ui_thread_destroy overlay_fault_isolation)
     add_test(NAME contract.open_services.${scenario} COMMAND ol_open_services_contract_tests ${scenario})
     set_tests_properties(contract.open_services.${scenario} PROPERTIES TIMEOUT 60 LABELS "CONTRACT")
 endforeach()

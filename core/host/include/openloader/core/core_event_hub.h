@@ -264,6 +264,142 @@ public:
 		return handled;
 	}
 
+	bool onPanelVisitChildLayouts(uint32_t stockPanel, bool controllerLayout, ol_panel_child_layout_visitor_fn visitor, void* visitorUserData) noexcept override {
+		std::shared_lock lock(mutex_);
+		bool handled = false;
+		for (internal::GameEventSink* sink : sinks_) {
+			if (sink->onPanelVisitChildLayouts(stockPanel, controllerLayout, visitor, visitorUserData)) {
+				handled = true;
+			}
+		}
+		return handled;
+	}
+
+	bool onPanelVisitControllerRoutes(bool clearDirty, ol_panel_controller_route_visitor_fn visitor, void* visitorUserData) noexcept override {
+		std::shared_lock lock(mutex_);
+		bool handled = false;
+		for (internal::GameEventSink* sink : sinks_) {
+			if (sink->onPanelVisitControllerRoutes(clearDirty, visitor, visitorUserData)) {
+				handled = true;
+			}
+		}
+		return handled;
+	}
+
+	bool onPanelSetControllerRouteActive(bool active) noexcept override {
+		std::shared_lock lock(mutex_);
+		bool handled = false;
+		for (internal::GameEventSink* sink : sinks_) {
+			if (sink->onPanelSetControllerRouteActive(active)) {
+				handled = true;
+			}
+		}
+		return handled;
+	}
+
+	uint32_t onKeybindEnumActions(ol_keybind_action_visitor_fn visitor, void* visitorUserData) noexcept override {
+		std::shared_lock lock(mutex_);
+		uint32_t total = 0u;
+		for (internal::GameEventSink* sink : sinks_) {
+			total += sink->onKeybindEnumActions(visitor, visitorUserData);
+		}
+		return total;
+	}
+
+	bool onKeybindAssign(int32_t actionId, int32_t slot, uint32_t encodedKey, const char** errOut) noexcept override {
+		std::shared_lock lock(mutex_);
+		for (internal::GameEventSink* sink : sinks_) {
+			const char* err = nullptr;
+			if (sink->onKeybindAssign(actionId, slot, encodedKey, &err)) {
+				if (errOut != nullptr) {
+					*errOut = nullptr;
+				}
+				return true;
+			}
+			if (err != nullptr) {
+				if (errOut != nullptr) {
+					*errOut = err;
+				}
+				return false;
+			}
+		}
+		if (errOut != nullptr) {
+			*errOut = nullptr;
+		}
+		return false;
+	}
+
+	bool onKeybindClear(int32_t actionId, int32_t slot) noexcept override {
+		std::shared_lock lock(mutex_);
+		return std::ranges::any_of(sinks_, [&](auto* sink) { return sink->onKeybindClear(actionId, slot); });
+	}
+
+	const char* onKeybindActionName(int32_t actionId) noexcept override {
+		std::shared_lock lock(mutex_);
+		for (internal::GameEventSink* sink : sinks_) {
+			if (const char* name = sink->onKeybindActionName(actionId); name != nullptr) {
+				return name;
+			}
+		}
+		return nullptr;
+	}
+
+	const char* onKeybindKeyText(int32_t actionId, int32_t slot) noexcept override {
+		std::shared_lock lock(mutex_);
+		for (internal::GameEventSink* sink : sinks_) {
+			if (const char* text = sink->onKeybindKeyText(actionId, slot); text != nullptr) {
+				return text;
+			}
+		}
+		return nullptr;
+	}
+
+	bool onKeybindIsBound(int32_t actionId, int32_t slot) noexcept override {
+		std::shared_lock lock(mutex_);
+		return std::ranges::any_of(sinks_, [&](auto* sink) { return sink->onKeybindIsBound(actionId, slot); });
+	}
+
+	void onKeybindPanelEvent(uint32_t eventKind, uint32_t arg) noexcept override {
+		std::shared_lock lock(mutex_);
+		for (internal::GameEventSink* sink : sinks_) {
+			sink->onKeybindPanelEvent(eventKind, arg);
+		}
+	}
+
+	bool onTcpEnvDeliverClientManifest() noexcept override {
+		std::shared_lock lock(mutex_);
+		return std::ranges::any_of(sinks_, [](auto* sink) { return sink->onTcpEnvDeliverClientManifest(); });
+	}
+
+	bool onTcpEnvClassifyOutgoing(const uint8_t* packet, uint32_t size, int32_t* outVerdict) noexcept override {
+		std::shared_lock lock(mutex_);
+		return std::ranges::any_of(sinks_, [&](auto* sink) { return sink->onTcpEnvClassifyOutgoing(packet, size, outVerdict); });
+	}
+
+	bool onTcpEnvAdmit(uint32_t clientId) noexcept override {
+		std::shared_lock lock(mutex_);
+		return std::ranges::any_of(sinks_, [&](auto* sink) { return sink->onTcpEnvAdmit(clientId); });
+	}
+
+	bool onTcpEnvIsAdmitted(uint32_t clientId) noexcept override {
+		std::shared_lock lock(mutex_);
+		return std::ranges::any_of(sinks_, [&](auto* sink) { return sink->onTcpEnvIsAdmitted(clientId); });
+	}
+
+	void onTcpEnvForgetClient(uint32_t clientId) noexcept override {
+		std::shared_lock lock(mutex_);
+		for (internal::GameEventSink* sink : sinks_) {
+			sink->onTcpEnvForgetClient(clientId);
+		}
+	}
+
+	void onTcpEnvReset() noexcept override {
+		std::shared_lock lock(mutex_);
+		for (internal::GameEventSink* sink : sinks_) {
+			sink->onTcpEnvReset();
+		}
+	}
+
 private:
 	mutable std::shared_mutex       mutex_;
 	std::vector<internal::GameEventSink*> sinks_;

@@ -55,6 +55,22 @@
 #ifndef OPEN_SERVICE
 #define OPEN_SERVICE 0
 #endif
+// 0 none, 1 records OL_EVENT_GAME_FRAME, 2 records it and faults
+#ifndef OPEN_FRAME
+#define OPEN_FRAME 0
+#endif
+// 0 none, 1 registers overlay and records draw, 2 registers overlay, records draw and faults
+#ifndef OPEN_OVERLAY
+#define OPEN_OVERLAY 0
+#endif
+// 1 exercises configGetBool/Int/Float/String during load
+#ifndef OPEN_CONFIG
+#define OPEN_CONFIG 0
+#endif
+// 1 faults in ol_plugin_unload during shutdown
+#ifndef OPEN_UNLOAD_FAULT
+#define OPEN_UNLOAD_FAULT 0
+#endif
 #ifndef OPEN_REQUIRED_CAPS
 #define OPEN_REQUIRED_CAPS 0
 #endif
@@ -235,6 +251,14 @@ void NestedFault(const char* tag) {
 	Record(std::string(tag) + ":" OPEN_ID ":" + std::to_string(subscribed) + ":" + std::to_string(registered));
 }
 
+void OL_CALL OnGameFrame(const ol_event* event, void*) OL_NOEXCEPT {
+	const auto* frame = reinterpret_cast<const ol_event_frame*>(event);
+	Record("openframe:" OPEN_ID ":" + std::to_string(frame->frameIndex));
+	if (OPEN_FRAME == 2) {
+		*static_cast<volatile int*>(nullptr) = 5;
+	}
+}
+
 void OL_CALL OnReadyNote(const ol_event*, void*) OL_NOEXCEPT {
 	Record("openready:" OPEN_ID);
 	if (OPEN_NESTED == 1) {
@@ -245,6 +269,49 @@ void OL_CALL OnReadyNote(const ol_event*, void*) OL_NOEXCEPT {
 }
 
 extern "C" {
+
+#if OPEN_OVERLAY != 0
+void OL_CALL OnOverlayDraw(const ol_draw_context* dc, void*) OL_NOEXCEPT {
+	Record("openoverlay:" OPEN_ID ":" + std::to_string(dc != nullptr ? dc->frameIndex : 0));
+	if (OPEN_OVERLAY == 2) {
+		*static_cast<volatile int*>(nullptr) = 9;
+	}
+}
+#endif
+
+#if OPEN_CONFIG
+void ProbeConfig() {
+	int32_t b = -1;
+	const ol_result rb = g_api->configGetBool(g_self, OL_CONFIG_PLUGIN, "hot_reload", &b);
+	int64_t i = -1;
+	const ol_result ri = g_api->configGetInt(g_self, OL_CONFIG_PLUGIN, "max_items", &i);
+	double f = -1.0;
+	const ol_result rf = g_api->configGetFloat(g_self, OL_CONFIG_PLUGIN, "scale", &f);
+	size_t needed = 0;
+	const ol_result rsSize = g_api->configGetString(g_self, OL_CONFIG_PLUGIN, "scripts", nullptr, 0, &needed);
+	std::string s(needed, '\0');
+	size_t gotLen = 0;
+	const ol_result rs = g_api->configGetString(g_self, OL_CONFIG_PLUGIN, "scripts", s.data(), s.size() + 1, &gotLen);
+	int32_t missing = 0;
+	const ol_result rm = g_api->configGetBool(g_self, OL_CONFIG_PLUGIN, "absent_key", &missing);
+	int64_t wrongType = 0;
+	const ol_result rw = g_api->configGetInt(g_self, OL_CONFIG_PLUGIN, "scripts", &wrongType);
+	char loaderBuf[64] {};
+	size_t loaderLen = 0;
+	const ol_result rl = g_api->configGetString(g_self, OL_CONFIG_LOADER, "core.log_level", loaderBuf, sizeof(loaderBuf), &loaderLen);
+	char hostFallback[64] {};
+	size_t hostFallbackLen = 0;
+	const ol_result rh = g_api->configGetString(g_self, OL_CONFIG_PLUGIN, "from_host", hostFallback, sizeof(hostFallback), &hostFallbackLen);
+	Record("openconfig:" OPEN_ID ":bool=" + std::to_string(rb) + ":" + std::to_string(b));
+	Record("openconfig:" OPEN_ID ":int=" + std::to_string(ri) + ":" + std::to_string(i));
+	Record("openconfig:" OPEN_ID ":float=" + std::to_string(rf) + ":" + std::to_string(static_cast<int>(f * 10.0 + 0.5)));
+	Record("openconfig:" OPEN_ID ":str=" + std::to_string(rsSize) + ":" + std::to_string(needed) + ":" + std::to_string(rs) + ":" + std::string(s.data(), gotLen));
+	Record("openconfig:" OPEN_ID ":missing=" + std::to_string(rm));
+	Record("openconfig:" OPEN_ID ":wrong=" + std::to_string(rw));
+	Record("openconfig:" OPEN_ID ":loader=" + std::to_string(rl) + ":" + std::string(loaderBuf, rl == OL_OK ? loaderLen : 0));
+	Record("openconfig:" OPEN_ID ":host=" + std::to_string(rh) + ":" + std::string(hostFallback, rh == OL_OK ? hostFallbackLen : 0));
+}
+#endif
 
 OL_PLUGIN_EXPORT const ol_plugin_manifest* OL_CALL ol_plugin_query(void) OL_NOEXCEPT {
 	if (OPEN_QUERY == 1) {
@@ -289,6 +356,25 @@ OL_PLUGIN_EXPORT ol_result OL_CALL ol_plugin_load(const ol_load_params* params) 
 	if (OPEN_NESTED == 2) {
 		NestedFault("openloadnested");
 	}
+	if (OPEN_FRAME != 0) {
+		ol_subscription frameSub {};
+		(void)g_api->subscribe(g_self, OL_EVENT_GAME_FRAME, OL_THREAD_GAME, 0, &OnGameFrame, nullptr, &frameSub);
+	}
+#if OPEN_OVERLAY != 0
+	const void* overlayTable = nullptr;
+	if (OL_SUCCEEDED(g_api->queryService(g_self, OL_SERVICE_OVERLAY, OL_OVERLAY_VERSION, &overlayTable)) && overlayTable != nullptr) {
+		ol_overlay_desc od {};
+		od.structSize = OL_OVERLAY_DESC_V1_SIZE;
+		od.layer      = OL_LAYER_HUD;
+		od.name       = OPEN_ID ".overlay";
+		od.draw       = &OnOverlayDraw;
+		ol_overlay ov {};
+		(void)static_cast<const ol_overlay_api*>(overlayTable)->addOverlay(g_self, &od, &ov);
+	}
+#endif
+#if OPEN_CONFIG
+	ProbeConfig();
+#endif
 	if (OPEN_LOAD == 1) {
 		return OL_ERR_DENIED;
 	}
@@ -356,6 +442,9 @@ OL_PLUGIN_EXPORT void OL_CALL ol_plugin_unload(ol_plugin self) OL_NOEXCEPT {
 	}
 #endif
 	Record("openunload:" OPEN_ID ":" + std::string(self.value == g_self.value ? "self" : "other"));
+#if OPEN_UNLOAD_FAULT
+	*static_cast<volatile int*>(nullptr) = 13;
+#endif
 }
 
 }

@@ -17,6 +17,7 @@ namespace openloader::core {
 struct OrderInput {
 	std::string              id;
 	std::vector<std::string> dependsOn;
+	D2RL::LoadScope          scope = D2RL::LoadScope::Global;
 };
 
 enum class OrderIssueKind {
