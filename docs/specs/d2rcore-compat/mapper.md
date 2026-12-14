@@ -345,8 +345,9 @@ No loader data-table entry is written. The entry that `LoadLibraryExW` created (
 | Call or event | Windows | Wine / Proton |
 |---|---|---|
 | `GetModuleHandleW(NULL)` | `exeBase` | `exeBase` |
-| `GetModuleHandleExW(..., NULL)` | `exeBase` | `exeBase` |
-| `GetModuleFileNameW(NULL)` | non-empty valid path; expected to be the launcher's | non-empty valid path: the mapped image's file |
+| `GetModuleHandleExW(0, NULL)` | `exeBase` (does not increment refcount) | `exeBase` (increments refcount) |
+| `GetModuleHandleExW(UNCHANGED_REFCOUNT, NULL)` | `exeBase` | `exeBase` |
+| `GetModuleFileNameW(NULL)` | non-empty valid path: the launcher's file | non-empty valid path: the mapped image's file |
 | `GetModuleFileNameW(exeBase)` | the image's file | the image's file |
 | Creating and exiting threads | safe | safe |
 

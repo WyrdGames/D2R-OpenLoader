@@ -83,40 +83,70 @@ HMODULE moduleOfTestCode() {
 
 void id01_align_restore() {
     const HMODULE original = GetModuleHandleW(nullptr);
-    ParsedImage img;
-    auto fx = mapMinimal(img);
-    if (!fx.mr.ok) return;
-    const auto base = static_cast<HMODULE>(fx.mr.image.base);
+    {
+        ParsedImage img;
+        auto fx = mapMinimal(img);
+        if (!fx.mr.ok) return;
+        const auto base = static_cast<HMODULE>(fx.mr.image.base);
 
-    if (align(fx.mr.image)) {
-        MT_CHECK(GetModuleHandleW(nullptr) == base);
+        if (align(fx.mr.image)) {
+            MT_CHECK(GetModuleHandleW(nullptr) == base);
 
-        HMODULE h = nullptr;
-        MT_CHECK(GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, nullptr, &h));
-        MT_CHECK(h == base);
+            HMODULE h = nullptr;
+            MT_CHECK(GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, nullptr, &h));
+            MT_CHECK(h == base);
 
-        h = nullptr;
-        const BOOL referenced = GetModuleHandleExW(0, nullptr, &h);
-        MT_CHECK(referenced);
-        MT_CHECK(h == base);
-        // Drop that reference, or freeMappedImage could not unload the view.
-        if (referenced) {
-            MT_CHECK(FreeLibrary(h));
-            MEMORY_BASIC_INFORMATION mbi{};
-            MT_CHECK(VirtualQuery(base, &mbi, sizeof(mbi)) == sizeof(mbi));
-            MT_CHECK(mbi.State == MEM_COMMIT);
+            align(fx.mr.image);
+            MT_CHECK(GetModuleHandleW(nullptr) == base);
+            MT_CHECK(fx.mr.image.identityPrevious == original);
         }
 
-        align(fx.mr.image);
-        MT_CHECK(GetModuleHandleW(nullptr) == base);
-        MT_CHECK(fx.mr.image.identityPrevious == original);
+        freeMappedImage(fx.mr.image, img);
+        MT_CHECK(GetModuleHandleW(nullptr) == original);
+        MEMORY_BASIC_INFORMATION mbiAfter{};
+        MT_CHECK(VirtualQuery(base, &mbiAfter, sizeof(mbiAfter)) == sizeof(mbiAfter));
+        MT_CHECK(mbiAfter.State == MEM_FREE);
     }
 
-    freeMappedImage(fx.mr.image, img);
-    MT_CHECK(GetModuleHandleW(nullptr) == original);
-    MEMORY_BASIC_INFORMATION mbiAfter{};
-    MT_CHECK(VirtualQuery(base, &mbiAfter, sizeof(mbiAfter)) == sizeof(mbiAfter));
-    MT_CHECK(mbiAfter.State == MEM_FREE);
+    // Native Windows returns PEB->ImageBaseAddress from GetModuleHandleExW(0, nullptr, &h)
+    // without incrementing the module refcount (treating the main exe as pinned), whereas
+    // Wine increments it. Hold an extra FROM_ADDRESS ref so FreeLibrary(h) cannot unload
+    // the view while aligned on Windows, and release any leftover ref after freeMappedImage.
+    {
+        ParsedImage img;
+        auto fx = mapMinimal(img);
+        if (!fx.mr.ok) return;
+        const auto base = static_cast<HMODULE>(fx.mr.image.base);
+
+        HMODULE guard = nullptr;
+        const BOOL guarded = GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+                                                reinterpret_cast<LPCWSTR>(base), &guard);
+        MT_CHECK(guarded && guard == base);
+
+        if (guarded && align(fx.mr.image)) {
+            HMODULE h = nullptr;
+            const BOOL ok = GetModuleHandleExW(0, nullptr, &h);
+            MT_CHECK(ok);
+            MT_CHECK(h == base);
+            if (ok) {
+                MT_CHECK(FreeLibrary(h));
+                MEMORY_BASIC_INFORMATION mbi{};
+                MT_CHECK(VirtualQuery(base, &mbi, sizeof(mbi)) == sizeof(mbi));
+                MT_CHECK(mbi.State == MEM_COMMIT);
+            }
+        }
+
+        freeMappedImage(fx.mr.image, img);
+        MT_CHECK(GetModuleHandleW(nullptr) == original);
+
+        MEMORY_BASIC_INFORMATION mbiAfter{};
+        MT_CHECK(VirtualQuery(base, &mbiAfter, sizeof(mbiAfter)) == sizeof(mbiAfter));
+        if (guarded && mbiAfter.State == MEM_COMMIT) {
+            MT_CHECK(FreeLibrary(guard));
+            MT_CHECK(VirtualQuery(base, &mbiAfter, sizeof(mbiAfter)) == sizeof(mbiAfter));
+        }
+        MT_CHECK(mbiAfter.State == MEM_FREE);
+    }
 }
 
 void id02_requires_image() {
