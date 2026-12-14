@@ -7,9 +7,13 @@
 #include <openloader/frontend/v1/overlay_service.h>
 #include <openloader/frontend/v1/ui_service.h>
 #include <openloader/net.h>
+#include <openloader/render_audio/render_audio_service.h>
 #include <openloader/ui_ext/ui_ext_service.h>
 
+#include <atomic>
 #include <cstdint>
+#include <functional>
+#include <thread>
 
 namespace openloader::api {
 class OlSession;
@@ -25,7 +29,10 @@ struct ServiceTable {
 // The service tables OpenLoaderCore serves to Open API plugins.
 class OpenServices {
 public:
-	OpenServices(const ol_core_api& core, uint32_t phase);
+	// One log line (OL_LOG_*) from a service; may be empty.
+	using LogFn = std::function<void(uint32_t level, const char* line)>;
+
+	OpenServices(const ol_core_api& core, uint32_t phase, LogFn log = {});
 	~OpenServices();
 	OpenServices(const OpenServices&)            = delete;
 	OpenServices& operator=(const OpenServices&) = delete;
@@ -40,6 +47,17 @@ public:
 	void BindUi(const ol_ui_backend* backend, void* userData, const UiThread& ui);
 	// Serves OL_SERVICE_UI_EXT over the host's backend, on the same thread rule; see UiExtService::Bind for the results.
 	ol_result BindUiExt(const ol_ui_ext_backend* backend, void* userData, const UiThread& ui) noexcept;
+
+	// Serves OL_SERVICE_RENDER / OL_SERVICE_AUDIO over the host's backend, each only when the backend fills one of
+	// its slots, and applies the overrides already recorded (the user aspect too). Every backend call gets userData
+	// unchanged. A null backend unbinds.
+	ol_result BindRenderAudio(const ol_render_audio_backend* backend, void* userData) noexcept;
+	// Clears the user aspect (the host goes back to stock when no plugin override is left) and drops the backend.
+	void UnbindRenderAudio() noexcept;
+	// [RC-03] The user's base aspect from [render], below every plugin override; null clears it.
+	ol_result SetUserAspect(const ol_aspect_override* aspect) noexcept;
+	// The thread the render calls must come from; until one is set every thread counts.
+	void SetRenderAudioUiThread(std::thread::id thread) noexcept;
 
 	// The table of a served service id, or a null table.
 	[[nodiscard]] ServiceTable Find(uint32_t serviceId) const noexcept;
@@ -59,9 +77,13 @@ public:
 private:
 	const ol_core_api*      core_;
 	api::OlSession*         session_ = nullptr;
+	LogFn                   log_;
+	std::atomic<std::thread::id> renderAudioThread_ {};
 	frontend::v1::UiService      ui_;
 	frontend::v1::OverlayService overlay_;
 	ui_ext::UiExtService         uiExt_;
+	// Declared last: its bindings read the members above, so it goes first.
+	render_audio::RenderAudioService renderAudio_;
 };
 
 // OL_SERVICE_NET v1.1 for a core without a net backend: never joined, opens no socket.

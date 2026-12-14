@@ -15,6 +15,7 @@
 #include <openloader/core/settings_ui_layout.h>
 #include <openloader/core/startup_settings.h>
 #include <openloader_internal/mod_name.h>
+#include <openloader/api/ol_dispatch.h>
 
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
@@ -640,6 +641,62 @@ void TestHostSettings() {
 	CHECK_EQ(badTypes.warnings.size(), size_t {14});
 }
 
+void TestHostSettingsRender() {
+	const auto directory = std::filesystem::temp_directory_path() / L"ol_render_settings_test";
+	std::filesystem::create_directories(directory);
+	const auto path = directory / L"OpenLoader.toml";
+	const auto load = [&](const std::string& body) {
+		std::ofstream(path, std::ios::binary | std::ios::trunc) << body;
+		return LoadHostSettings(path, directory);
+	};
+	const auto loadAspect = [&](const std::string& value) { return load("[render]\naspect = " + value + "\n"); };
+
+	for (const char* body : {"", "[render]\n", "[render]\naspect = \"stock\"\n", "[render]\naspect = \"\"\n", "[render]\naspect = \" StOcK \"\n"}) {
+		const auto settings = load(body);
+		CHECK(settings.fromFile);
+		CHECK_EQ(settings.render.aspectNumerator, 0u);
+		CHECK_EQ(settings.render.aspectDenominator, 0u);
+		CHECK(!settings.render.aspectPillarboxUi);
+		CHECK(settings.warnings.empty());
+	}
+
+	const std::tuple<const char*, uint32_t, uint32_t> accepted[] = {
+		{"\"ultrawide\"", 8, 1}, {"\"ULTRAWIDE\"", 8, 1}, {"\"unclamped\"", 8, 1}, {"\"  Unclamped\\t\"", 8, 1},
+		{"\"21:9\"", 21, 9},     {"\" 64:27 \"", 64, 27},  {"\"43:18\"", 43, 18},   {"\"32:9\"", 32, 9},
+		{"\"16:9\"", 16, 9},     {"\"4:3\"", 4, 3},        {"\"1:4\"", 1, 4},       {"\"8:1\"", 8, 1},
+		{"\"4294967295:4294967295\"", 4294967295u, 4294967295u},
+	};
+	for (const auto& [value, numerator, denominator] : accepted) {
+		const auto settings = loadAspect(value);
+		CHECK_EQ(settings.render.aspectNumerator, numerator);
+		CHECK_EQ(settings.render.aspectDenominator, denominator);
+		CHECK(settings.warnings.empty());
+	}
+
+	for (const char* value : {"\"0:9\"", "\"21:0\"", "\"0:0\"", "\"1:5\"", "\"9:1\"", "\"21/9\"", "\"abc\"", "\"-21:9\"", "\"21:-9\"",
+	                          "\"+21:9\"", "\"21 : 9\"", "\"21:9x\"", "\"x21:9\"", "\"21:9:1\"", "\":9\"", "\"21:\"", "\"21\"",
+	                          "\"2.35:1\"", "\"4294967296:4294967295\"", "21", "2.35", "true", "[\"21:9\"]"}) {
+		const auto settings = loadAspect(value);
+		CHECK_EQ(settings.render.aspectNumerator, 0u);
+		CHECK_EQ(settings.render.aspectDenominator, 0u);
+		CHECK_EQ(settings.warnings.size(), size_t {1});
+		CHECK(settings.warnings.front().starts_with("render.aspect: "));
+	}
+
+	const auto pillarbox = load("[render]\naspect = \"21:9\"\naspect_pillarbox_ui = true\n");
+	CHECK(pillarbox.render.aspectPillarboxUi);
+	CHECK_EQ(pillarbox.render.aspectNumerator, 21u);
+	CHECK(pillarbox.warnings.empty());
+	for (const char* value : {"\"true\"", "1"}) {
+		const auto settings = load(std::string("[render]\naspect_pillarbox_ui = ") + value + "\n");
+		CHECK(!settings.render.aspectPillarboxUi);
+		CHECK_EQ(settings.warnings.size(), size_t {1});
+		CHECK(settings.warnings.front().starts_with("render.aspect_pillarbox_ui: "));
+	}
+
+	std::filesystem::remove_all(directory);
+}
+
 void TestSettingsDraftBackup() {
 	using settings_ui::SettingsDraftState;
 	using settings_ui::SettingsTab;
@@ -1080,6 +1137,90 @@ void TestCrashDumpGate() {
 	core.HandleRuntimeFault(nullptr, "unit test");
 	CHECK_EQ(g_crashDumpSpawnCalls.load(), 0);
 	CHECK_EQ(g_crashDumpEndCalls.load(), 1);
+}
+
+struct CoreAspectHost {
+	int  calls     = 0;
+	bool hasAspect = false;
+	ol_aspect_override last {};
+	void* aspectUserData = nullptr;
+	void* bindUserData   = nullptr;
+};
+CoreAspectHost g_coreAspect;
+
+int32_t OL_CALL CoreFakeSetAspect(const ol_aspect_override* aspect, void* userData) OL_NOEXCEPT {
+	++g_coreAspect.calls;
+	g_coreAspect.aspectUserData = userData;
+	g_coreAspect.hasAspect = aspect != nullptr;
+	g_coreAspect.last      = aspect != nullptr ? *aspect : ol_aspect_override {};
+	return OL_OK;
+}
+
+int32_t OL_CALL CoreFakeBindCore(const ol_render_audio_core_hooks*, void*, void* userData) OL_NOEXCEPT {
+	g_coreAspect.bindUserData = userData;
+	return OL_OK;
+}
+
+// [RC-03] Core forwards the render/audio binding, the user aspect and the UI thread to its Open API services.
+void TestCoreRenderAudio() {
+	g_coreAspect = CoreAspectHost {};
+	CoreOptions options;
+	options.optionalServices = false;
+	Core core(std::move(options));
+	const auto query = [&core](uint32_t id, uint32_t version) {
+		const void* table = nullptr;
+		return core.OpenApi().Table().queryService(ol_plugin {1}, id, version, &table);
+	};
+	CHECK_EQ(query(OL_SERVICE_RENDER, OL_RENDER_VERSION), OL_ERR_UNSUPPORTED);
+	CHECK((core.OpenApi().Capabilities() & (OL_CAP_RENDER | OL_CAP_AUDIO)) == 0);
+
+	ol_aspect_override user {};
+	user.structSize  = OL_ASPECT_OVERRIDE_V1_SIZE;
+	user.numerator   = 8;
+	user.denominator = 1;
+	user.flags       = OL_ASPECT_PILLARBOX;
+	CHECK_EQ(core.SetUserAspect(&user), OL_OK);
+	CHECK_EQ(g_coreAspect.calls, 0);
+
+	ol_render_audio_backend backend {};
+	backend.structSize = OL_RENDER_AUDIO_BACKEND_V1_SIZE;
+	backend.bindCore   = CoreFakeBindCore;
+	backend.setAspect  = CoreFakeSetAspect;
+	int hostContext    = 0;
+	CHECK_EQ(core.BindRenderAudio(&backend, &hostContext), OL_OK);
+	CHECK(g_coreAspect.bindUserData == &hostContext);
+	CHECK(g_coreAspect.aspectUserData == &hostContext);
+	CHECK(g_coreAspect.hasAspect);
+	CHECK_EQ(g_coreAspect.last.numerator, 8u);
+	CHECK_EQ(g_coreAspect.last.denominator, 1u);
+	CHECK_EQ(g_coreAspect.last.flags, OL_ASPECT_PILLARBOX);
+	CHECK_EQ(query(OL_SERVICE_RENDER, OL_RENDER_VERSION), OL_OK);
+	CHECK_EQ(query(OL_SERVICE_AUDIO, OL_AUDIO_VERSION), OL_ERR_UNSUPPORTED);
+	CHECK((core.OpenApi().Capabilities() & (OL_CAP_RENDER | OL_CAP_AUDIO)) == OL_CAP_RENDER);
+
+	const void* table = nullptr;
+	CHECK_EQ(core.OpenApi().Table().queryService(ol_plugin {1}, OL_SERVICE_RENDER, OL_RENDER_VERSION, &table), OL_OK);
+	const auto* render = static_cast<const ol_render_api*>(table);
+	core.SetRenderAudioUiThread(std::this_thread::get_id());
+	ol_aspect_override pushed = user;
+	pushed.numerator   = 21;
+	pushed.denominator = 9;
+	pushed.flags       = 0;
+	ol_render_override record {};
+	ol_result worker = OL_OK;
+	std::thread([&] { worker = render->pushAspect(ol_plugin {2}, &pushed, &record); }).join();
+	CHECK_EQ(worker, OL_ERR_WRONG_THREAD);
+	CHECK_EQ(render->pushAspect(ol_plugin {2}, &pushed, &record), OL_OK);
+	CHECK_EQ(g_coreAspect.last.numerator, 21u);
+	CHECK(g_coreAspect.aspectUserData == &hostContext);
+	CHECK_EQ(render->removeOverride(ol_plugin {2}, record), OL_OK);
+	CHECK_EQ(g_coreAspect.last.numerator, 8u);
+
+	core.UnbindRenderAudio();
+	CHECK(!g_coreAspect.hasAspect);
+	CHECK_EQ(query(OL_SERVICE_RENDER, OL_RENDER_VERSION), OL_ERR_UNSUPPORTED);
+	CHECK((core.OpenApi().Capabilities() & OL_CAP_RENDER) == 0);
+	CHECK_EQ(core.BindRenderAudio(nullptr, nullptr), OL_OK);
 }
 
 void TestSelection() {
@@ -2634,6 +2775,7 @@ int main() {
 	TestStartupSettingsBuildMetadata();
 	TestHostSettings();
 	TestHostSettingsExplicitKeys();
+	TestHostSettingsRender();
 	TestSettingsDraftBackup();
 	TestSettingsDraftMultiplayerButton();
 	TestMultiplayerUiHelpers();
@@ -2641,6 +2783,7 @@ int main() {
 	TestSettingsPanelStateMachine();
 	TestModInfoJson();
 	TestCrashDumpGate();
+	TestCoreRenderAudio();
 	TestSelection();
 	TestScopedOrderPlugins();
 	TestValidatePluginInfo();

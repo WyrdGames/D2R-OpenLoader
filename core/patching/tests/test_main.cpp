@@ -1228,6 +1228,41 @@ void TestHookInvalidFollowingInstruction() {
 	CHECK_EQ(openloader::patching::RemoveHostInlineHook(image.At(rva)), 0);
 }
 
+// Two-phase host hook teardown: Disable restores the bytes but keeps the trampoline callable; Remove frees it.
+void TestHostHookDisableThenRemove() {
+	FakeImage   image;
+	PlaceFunctions(image);
+	FakeHost    host(image);
+	EngineScope scope(host);
+	void* const target   = image.At(FnPrologue);
+	const Bytes before   = image.Read(FnPrologue, 16);
+	void*       original = nullptr;
+	CHECK_EQ(dp::DisableHostInlineHook(target), static_cast<int>(dp::hooks::Status::NotCreated));
+	CHECK_EQ(dp::InstallHostInlineHook(target, reinterpret_cast<void*>(&DetourConstant), &original), 0);
+	CHECK(original != nullptr);
+	CHECK_EQ(Call(image, FnPrologue, 5), -1);
+
+	CHECK_EQ(dp::DisableHostInlineHook(target), 0);
+	CHECK(image.Read(FnPrologue, 16) == before);
+	CHECK_EQ(Call(image, FnPrologue, 5), 7);
+	CHECK_EQ(reinterpret_cast<IntFn>(original)(5), 7);
+	const dp::hooks::HookInfo info = dp::hooks::Query(target);
+	CHECK(info.exists && !info.enabled);
+	// Still registered, so a second install at the address is refused, while Enable re-arms the kept trampoline.
+	CHECK(dp::InstallHostInlineHook(target, reinterpret_cast<void*>(&DetourConstant), &original) != 0);
+	CHECK_EQ(dp::EnableHostInlineHook(target), 0);
+	CHECK_EQ(Call(image, FnPrologue, 5), -1);
+	CHECK_EQ(dp::DisableHostInlineHook(target), 0);
+	CHECK_EQ(Call(image, FnPrologue, 5), 7);
+
+	CHECK_EQ(dp::RemoveHostInlineHook(target), 0);
+	CHECK(!dp::hooks::Query(target).exists);
+	CHECK(image.Read(FnPrologue, 16) == before);
+	CHECK_EQ(dp::DisableHostInlineHook(target), static_cast<int>(dp::hooks::Status::NotCreated));
+	CHECK_EQ(dp::EnableHostInlineHook(target), static_cast<int>(dp::hooks::Status::NotCreated));
+	CHECK_EQ(dp::RemoveHostInlineHook(target), static_cast<int>(dp::hooks::Status::NotCreated));
+}
+
 // A commit overlapping several applied transactions reports the first staged
 // operation that overlaps any of them.
 void TestMutationConflictOrder() {
@@ -1313,6 +1348,7 @@ const NamedTest g_tests[] = {
     {"hook_protection_boundary", &TestHookAcrossProtectionBoundary},
     {"diagnostics_range_order", &TestDiagnosticsRangeOrder},
     {"hook_invalid_following_instruction", &TestHookInvalidFollowingInstruction},
+    {"host_hook_disable_then_remove", &TestHostHookDisableThenRemove},
     {"mutation_conflict_order", &TestMutationConflictOrder},
 };
 

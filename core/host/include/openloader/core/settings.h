@@ -37,6 +37,12 @@ enum class FaultPolicy : uint8_t {
 
 enum class LoaderLogLevel : uint8_t { Error, Warn, Info, Debug, Trace };
 
+struct RenderSettings {
+	uint32_t aspectNumerator   = 0;     // 0/0 = stock
+	uint32_t aspectDenominator = 0;     // 0/0 = stock
+	bool     aspectPillarboxUi = false; // OL_ASPECT_PILLARBOX
+};
+
 // [CF-03] The loader settings from OpenLoader.toml, read once at attach. The
 // host never writes the file and never changes this struct afterwards; every
 // consumer holds a const reference. A bad value is replaced by its default and
@@ -60,6 +66,8 @@ enum class LoaderLogLevel : uint8_t { Error, Warn, Info, Debug, Trace };
 //   [backup]  enabled = false
 //             max_backups = 10               1..100
 //             include_shared_stashes = true
+//   [render]  aspect = "stock"              stock | ultrawide | unclamped | "<num>:<den>" (1:4..8:1)
+//             aspect_pillarbox_ui = false
 struct HostSettings {
 	static constexpr uint16_t kDefaultMultiplayerHostPort = 4000;
 	static constexpr uint16_t kMinMultiplayerHostPort     = 1024;
@@ -84,6 +92,7 @@ struct HostSettings {
 	bool                     backupEnabled              = false;
 	uint32_t                 backupMaxBackups           = 10;
 	bool                     backupIncludeSharedStashes = true;
+	RenderSettings           render;
 	std::vector<std::string> loadOrder;
 	FaultPolicy              defaultFaultPolicy    = FaultPolicy::Disable;
 	std::map<std::string, FaultPolicy>               faultPolicies;

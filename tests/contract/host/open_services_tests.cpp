@@ -6,6 +6,7 @@
 
 #include <openloader/api/ol_dispatch.h>
 #include <openloader/client/client.h>
+#include <openloader/host/backend/render_audio.h>
 #include <openloader/gameplay.h>
 #include <openloader/hooks.h>
 #include <openloader/net.h>
@@ -794,6 +795,279 @@ void TestOverlayFaultIsolation() {
 	CHECK(good.calls == 2);
 }
 
+// A host render backend that records the effective aspect it was handed.
+struct AspectHost {
+	int calls = 0;
+	bool hasAspect = false;
+	ol_aspect_override last {};
+	const ol_render_audio_core_hooks* hooks = nullptr;
+	void* coreContext = nullptr;
+	void* bindUserData = nullptr;
+	void* aspectUserData = nullptr;
+};
+
+AspectHost* g_aspect = nullptr;
+
+int32_t OL_CALL FakeSetAspect(const ol_aspect_override* aspect, void* userData) OL_NOEXCEPT {
+	if (g_aspect == nullptr) return OL_OK;
+	++g_aspect->calls;
+	g_aspect->aspectUserData = userData;
+	g_aspect->hasAspect = aspect != nullptr;
+	g_aspect->last      = aspect != nullptr ? *aspect : ol_aspect_override {};
+	return OL_OK;
+}
+
+int32_t OL_CALL FakeBindRenderCore(const ol_render_audio_core_hooks* hooks, void* coreContext, void* userData) OL_NOEXCEPT {
+	if (g_aspect != nullptr) {
+		g_aspect->hooks        = hooks;
+		g_aspect->coreContext  = coreContext;
+		g_aspect->bindUserData = userData;
+	}
+	return OL_OK;
+}
+
+int32_t OL_CALL FakeLookupSound(const char*, uint32_t* outSoundId, void*) OL_NOEXCEPT {
+	*outSoundId = 1;
+	return OL_OK;
+}
+
+ol_render_audio_backend MakeAspectBackend() {
+	ol_render_audio_backend backend {};
+	backend.structSize = OL_RENDER_AUDIO_BACKEND_V1_SIZE;
+	backend.bindCore   = FakeBindRenderCore;
+	backend.setAspect  = FakeSetAspect;
+	return backend;
+}
+
+ol_aspect_override Aspect(uint32_t numerator, uint32_t denominator, int32_t priority = 0, uint32_t flags = 0) {
+	ol_aspect_override aspect {};
+	aspect.structSize  = OL_ASPECT_OVERRIDE_V1_SIZE;
+	aspect.priority    = priority;
+	aspect.numerator   = numerator;
+	aspect.denominator = denominator;
+	aspect.flags       = flags;
+	return aspect;
+}
+
+bool HostHolds(const AspectHost& host, uint32_t numerator, uint32_t denominator, uint32_t flags = 0) {
+	return host.hasAspect && host.last.numerator == numerator && host.last.denominator == denominator && host.last.flags == flags;
+}
+
+const ol_render_api* RenderTable(const OpenServices& services) {
+	const void* table = nullptr;
+	return services.Query(OL_SERVICE_RENDER, OL_RENDER_VERSION, &table) == OL_OK ? static_cast<const ol_render_api*>(table)
+	                                                                            : nullptr;
+}
+
+// Neither table is served, nor its capability set, until a backend fills one of its slots.
+void TestRenderAudioCapabilities() {
+	openloader::api::OlSession session;
+	OpenServices services(session.Table(), session.Phase());
+	CHECK(Query(services, OL_SERVICE_RENDER, OL_RENDER_VERSION) == OL_ERR_UNSUPPORTED);
+	CHECK(Query(services, OL_SERVICE_AUDIO, OL_AUDIO_VERSION) == OL_ERR_UNSUPPORTED);
+	CHECK((services.Capabilities() & (OL_CAP_RENDER | OL_CAP_AUDIO)) == 0);
+
+	const ol_render_audio_backend aspectOnly = MakeAspectBackend();
+	CHECK(services.BindRenderAudio(&aspectOnly, nullptr) == OL_OK);
+	const void* table = nullptr;
+	CHECK(Query(services, OL_SERVICE_RENDER, OL_RENDER_VERSION, &table) == OL_OK);
+	CHECK(table != nullptr && static_cast<const ol_render_api*>(table)->pushAspect != nullptr);
+	CHECK(Query(services, OL_SERVICE_RENDER, OL_MAKE_VERSION(2, 0)) == OL_ERR_UNSUPPORTED_VERSION);
+	CHECK(Query(services, OL_SERVICE_AUDIO, OL_AUDIO_VERSION) == OL_ERR_UNSUPPORTED);
+	CHECK((services.Capabilities() & OL_CAP_RENDER) != 0);
+	CHECK((services.Capabilities() & OL_CAP_AUDIO) == 0);
+
+	ol_render_audio_backend audioOnly {};
+	audioOnly.structSize  = OL_RENDER_AUDIO_BACKEND_V1_SIZE;
+	audioOnly.lookupSound = FakeLookupSound;
+	CHECK(services.BindRenderAudio(&audioOnly, nullptr) == OL_OK);
+	CHECK(Query(services, OL_SERVICE_AUDIO, OL_AUDIO_VERSION, &table) == OL_OK);
+	CHECK(table != nullptr && static_cast<const ol_audio_api*>(table)->lookupSound != nullptr);
+	CHECK(Query(services, OL_SERVICE_RENDER, OL_RENDER_VERSION) == OL_ERR_UNSUPPORTED);
+	CHECK((services.Capabilities() & (OL_CAP_RENDER | OL_CAP_AUDIO)) == OL_CAP_AUDIO);
+
+	ol_render_audio_backend both = MakeAspectBackend();
+	both.lookupSound = FakeLookupSound;
+	CHECK(services.BindRenderAudio(&both, nullptr) == OL_OK);
+	CHECK((services.Capabilities() & (OL_CAP_RENDER | OL_CAP_AUDIO)) == (OL_CAP_RENDER | OL_CAP_AUDIO));
+
+	// A backend the service refuses serves nothing new; null unbinds.
+	ol_render_audio_backend shortTable = MakeAspectBackend();
+	shortTable.structSize = OL_RENDER_AUDIO_BACKEND_V1_SIZE - 8u;
+	services.UnbindRenderAudio();
+	CHECK(services.BindRenderAudio(&shortTable, nullptr) == OL_ERR_BAD_STRUCT_SIZE);
+	CHECK(Query(services, OL_SERVICE_RENDER, OL_RENDER_VERSION) == OL_ERR_UNSUPPORTED);
+	CHECK(services.BindRenderAudio(&both, nullptr) == OL_OK);
+	CHECK(services.BindRenderAudio(nullptr, nullptr) == OL_OK);
+	CHECK(Query(services, OL_SERVICE_RENDER, OL_RENDER_VERSION) == OL_ERR_UNSUPPORTED);
+	CHECK((services.Capabilities() & (OL_CAP_RENDER | OL_CAP_AUDIO)) == 0);
+}
+
+// [RC-03] Plugin aspect overrides stack over the user's base aspect, which stays below them all.
+void TestRenderAspectStacking() {
+	AspectHost host;
+	g_aspect = &host;
+	openloader::api::OlSession session;
+	{
+		OpenServices services(session.Table(), session.Phase());
+		services.Connect(session);
+		const ol_aspect_override user = Aspect(21, 9, 0, OL_ASPECT_PILLARBOX);
+		CHECK(services.SetUserAspect(&user) == OL_OK);
+		CHECK(host.calls == 0); // nothing to hand over before a backend is bound
+		const ol_render_audio_backend backend = MakeAspectBackend();
+		int hostContext = 0;
+		CHECK(services.BindRenderAudio(&backend, &hostContext) == OL_OK);
+		CHECK(HostHolds(host, 21, 9, OL_ASPECT_PILLARBOX));
+		// The host's userData reaches every backend slot unchanged.
+		CHECK(host.bindUserData == &hostContext && host.aspectUserData == &hostContext);
+		const ol_render_api* render = RenderTable(services);
+		CHECK(render != nullptr);
+		if (render == nullptr) return;
+
+		const ol_plugin low {71};
+		const ol_plugin high {72};
+		ol_render_override lowRecord {};
+		ol_render_override highRecord {};
+		const ol_aspect_override lowAspect = Aspect(16, 9, 1);
+		CHECK(render->pushAspect(low, &lowAspect, &lowRecord) == OL_OK);
+		CHECK(HostHolds(host, 16, 9));
+		const ol_aspect_override highAspect = Aspect(32, 9, 5, OL_ASPECT_PILLARBOX);
+		CHECK(render->pushAspect(high, &highAspect, &highRecord) == OL_OK);
+		CHECK(HostHolds(host, 32, 9, OL_ASPECT_PILLARBOX));
+		// A lower priority pushed later does not win.
+		const ol_aspect_override lowUpdate = Aspect(4, 3, 1);
+		CHECK(render->updateAspect(low, lowRecord, &lowUpdate) == OL_OK);
+		CHECK(HostHolds(host, 32, 9, OL_ASPECT_PILLARBOX));
+		// Out-of-range and half-stock values are refused and change nothing.
+		ol_render_override refused {};
+		for (const ol_aspect_override bad : {Aspect(9, 1), Aspect(1, 5), Aspect(16, 0), Aspect(16, 9, 0, 0x2u)}) {
+			CHECK(render->pushAspect(high, &bad, &refused) == OL_ERR_INVALID_ARG);
+			CHECK(render->updateAspect(high, highRecord, &bad) == OL_ERR_INVALID_ARG);
+			CHECK(services.SetUserAspect(&bad) == OL_ERR_INVALID_ARG);
+		}
+		CHECK(HostHolds(host, 32, 9, OL_ASPECT_PILLARBOX));
+		// Another plugin's record is not this plugin's to change.
+		CHECK(render->removeOverride(low, highRecord) == OL_ERR_DENIED);
+
+		CHECK(render->removeOverride(high, highRecord) == OL_OK);
+		CHECK(HostHolds(host, 4, 3));
+		CHECK(render->removeOverride(high, highRecord) == OL_ERR_STALE_HANDLE);
+		// Unloading the last plugin falls back to the user's base aspect.
+		services.RemovePlugin(low);
+		CHECK(HostHolds(host, 21, 9, OL_ASPECT_PILLARBOX));
+		// A removed plugin's retained table records nothing new.
+		int calls = host.calls;
+		CHECK(render->pushAspect(low, &lowAspect, &refused) == OL_ERR_STALE_HANDLE);
+		CHECK(OL_HANDLE_IS_NULL(refused) && host.calls == calls && HostHolds(host, 21, 9, OL_ASPECT_PILLARBOX));
+
+		// A plugin stopped by the session (onClosePlugin) drops its overrides too.
+		const ol_plugin faulted {73};
+		ol_render_override faultedRecord {};
+		const ol_aspect_override faultedAspect = Aspect(8, 1);
+		CHECK(render->pushAspect(faulted, &faultedAspect, &faultedRecord) == OL_OK);
+		CHECK(HostHolds(host, 8, 1));
+		session.ClosePlugin(faulted);
+		CHECK(HostHolds(host, 21, 9, OL_ASPECT_PILLARBOX));
+		calls = host.calls;
+		CHECK(render->pushAspect(faulted, &faultedAspect, &refused) == OL_ERR_STALE_HANDLE);
+		CHECK(render->updateAspect(faulted, faultedRecord, &faultedAspect) == OL_ERR_STALE_HANDLE);
+		CHECK(OL_HANDLE_IS_NULL(refused) && host.calls == calls && HostHolds(host, 21, 9, OL_ASPECT_PILLARBOX));
+		CHECK(host.aspectUserData == &hostContext);
+
+		// Clearing the user aspect hands the host back stock.
+		CHECK(services.SetUserAspect(nullptr) == OL_OK);
+		CHECK(!host.hasAspect);
+		CHECK(services.SetUserAspect(&user) == OL_OK);
+		CHECK(HostHolds(host, 21, 9, OL_ASPECT_PILLARBOX));
+
+		const ol_aspect_override left = Aspect(16, 10, 2);
+		CHECK(render->pushAspect(ol_plugin {74}, &left, &faultedRecord) == OL_OK);
+		services.RemovePlugin(ol_plugin {74});
+		services.UnbindRenderAudio();
+		CHECK(!host.hasAspect);
+		calls = host.calls;
+		CHECK(Query(services, OL_SERVICE_RENDER, OL_RENDER_VERSION) == OL_ERR_UNSUPPORTED);
+		// The table a plugin kept answers UNSUPPORTED once the backend is gone, and touches no host.
+		CHECK(render->pushAspect(ol_plugin {75}, &left, &faultedRecord) == OL_ERR_UNSUPPORTED);
+		CHECK(host.calls == calls);
+	}
+	g_aspect = nullptr;
+}
+
+// Render calls are UI-thread calls once the host's UI thread is known; any thread counts before.
+void TestRenderWrongThread() {
+	AspectHost host;
+	g_aspect = &host;
+	openloader::api::OlSession session;
+	{
+		OpenServices services(session.Table(), session.Phase());
+		const ol_render_audio_backend backend = MakeAspectBackend();
+		CHECK(services.BindRenderAudio(&backend, nullptr) == OL_OK);
+		const ol_render_api* render = RenderTable(services);
+		CHECK(render != nullptr);
+		if (render == nullptr) return;
+		const ol_plugin self {81};
+		const ol_aspect_override aspect = Aspect(21, 9);
+		ol_render_override record {};
+		ol_result worker = OL_ERR_INTERNAL;
+		std::thread([&] { worker = render->pushAspect(self, &aspect, &record); }).join();
+		CHECK(worker == OL_OK);
+		CHECK(HostHolds(host, 21, 9));
+
+		services.SetRenderAudioUiThread(std::this_thread::get_id());
+		const ol_aspect_override other = Aspect(32, 9);
+		std::thread([&] { worker = render->updateAspect(self, record, &other); }).join();
+		CHECK(worker == OL_ERR_WRONG_THREAD);
+		std::thread([&] { worker = render->removeOverride(self, record); }).join();
+		CHECK(worker == OL_ERR_WRONG_THREAD);
+		CHECK(HostHolds(host, 21, 9));
+		// An empty id does not clear the recorded thread.
+		services.SetRenderAudioUiThread(std::thread::id {});
+		std::thread([&] { worker = render->removeOverride(self, record); }).join();
+		CHECK(worker == OL_ERR_WRONG_THREAD);
+		CHECK(render->updateAspect(self, record, &other) == OL_OK);
+		CHECK(HostHolds(host, 32, 9));
+		CHECK(render->removeOverride(self, record) == OL_OK);
+		CHECK(!host.hasAspect);
+	}
+	g_aspect = nullptr;
+}
+
+// The host's render events reach the session's subscribers with a core sequence.
+void TestRenderEventsReachSession() {
+	AspectHost host;
+	g_aspect = &host;
+	openloader::api::OlSession session;
+	{
+		OpenServices services(session.Table(), session.Phase());
+		services.Connect(session);
+		const ol_render_audio_backend backend = MakeAspectBackend();
+		CHECK(services.BindRenderAudio(&backend, nullptr) == OL_OK);
+		CHECK(host.hooks != nullptr && host.hooks->renderModeChanged != nullptr);
+		if (host.hooks == nullptr || host.hooks->renderModeChanged == nullptr) return;
+		struct Seen {
+			int count = 0;
+			uint64_t sequence = 0;
+			uint64_t source = 1;
+		} seen;
+		ol_subscription sub {};
+		CHECK(session.Events().Subscribe(ol_plugin {91}, OL_EVENT_RENDER_MODE, OL_THREAD_ANY, 0,
+		                                 [](const ol_event* event, void* userData) OL_NOEXCEPT {
+			                                 auto* out = static_cast<Seen*>(userData);
+			                                 ++out->count;
+			                                 out->sequence = event->sequence;
+			                                 out->source   = event->source.value;
+		                                 },
+		                                 &seen, &sub)
+		      == OL_OK);
+		host.hooks->renderModeChanged(host.coreContext);
+		host.hooks->renderModeChanged(host.coreContext);
+		CHECK(seen.count == 2);
+		CHECK(seen.sequence != 0 && seen.source == 0);
+	}
+	g_aspect = nullptr;
+}
+
 int main(int argc, char** argv) {
 	const std::vector<std::pair<const char*, void (*)()>> cases {
 	    {"unknown_service_ids", TestUnknownServiceIds},
@@ -810,6 +1084,10 @@ int main(int argc, char** argv) {
 	    {"overlay_and_capabilities", TestOverlayAndCapabilities},
 	    {"overlay_quiesce_and_ui_thread_destroy", TestOverlayQuiesceAndUiThreadDestroy},
 	    {"overlay_fault_isolation", TestOverlayFaultIsolation},
+	    {"render_audio_capabilities", TestRenderAudioCapabilities},
+	    {"render_aspect_stacking", TestRenderAspectStacking},
+	    {"render_wrong_thread", TestRenderWrongThread},
+	    {"render_events_reach_session", TestRenderEventsReachSession},
 	};
 	const char* filter = argc > 1 ? argv[1] : nullptr;
 	bool ran = false;

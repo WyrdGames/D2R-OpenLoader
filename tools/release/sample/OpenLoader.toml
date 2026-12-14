@@ -13,6 +13,12 @@ enable_hooks = true
 # Suppress the core's own message boxes (useful for unattended test runs).
 no_dialogs = false
 
+[render]
+# "stock", "ultrawide"/"unclamped" (up to 8:1) or "<width>:<height>" such as "21:9", from 1:4 to 8:1.
+aspect = "stock"
+# true keeps the UI inside the stock aspect ratio.
+aspect_pillarbox_ui = false
+
 [diagnostics]
 # Startup self-checks that report into the log. Leave off for normal play.
 probes = false

@@ -117,6 +117,10 @@ public:
     virtual int32_t vfsRead(const char* virtualPath, void* buffer, size_t capacity, size_t* outBytesRead) noexcept = 0;
     // An ol_symbol_status_t: OL_SYM_NOT_FOUND when the host has no resolver, else the host's answer.
     virtual int32_t resolveGameSymbol(const char* name, ol_symbol_kind_t kind, uint64_t* outValue) noexcept = 0;
+    // The host's render/audio backend (ol_host_services.renderAudio), or null when it supplied none.
+    [[nodiscard]] virtual const ol_render_audio_backend* renderAudio() const noexcept { return nullptr; }
+    // ol_host_services.userData, which every host service and backend above receives unchanged.
+    [[nodiscard]] virtual void* hostUserData() const noexcept { return nullptr; }
 };
 
 // The game events of ol_core_callbacks. A true result consumes the event; the defaults ignore everything.

@@ -26,6 +26,31 @@ std::filesystem::path Utf8Path(std::string_view text) {
 	return std::filesystem::path(Widen(text));
 }
 
+// [RC-03] The [render] base aspect first, so binding hands the host the effective value at once.
+void BindRenderAudio(Core& core, const HostSettings& settings, internal::HostServices& host, LogSink& log) noexcept {
+	const RenderSettings& render = settings.render;
+	if (render.aspectNumerator != 0 && render.aspectDenominator != 0) {
+		ol_aspect_override aspect {};
+		aspect.structSize  = OL_ASPECT_OVERRIDE_V1_SIZE;
+		aspect.numerator   = render.aspectNumerator;
+		aspect.denominator = render.aspectDenominator;
+		aspect.flags       = render.aspectPillarboxUi ? OL_ASPECT_PILLARBOX : 0u;
+		if (OL_FAILED(core.SetUserAspect(&aspect))) {
+			log.Write(LogLevel::Warn, "OpenLoader.toml: the [render] aspect was refused; the game keeps its own.");
+		}
+	}
+	const ol_render_audio_backend* backend = host.renderAudio();
+	if (backend == nullptr) {
+		return;
+	}
+	if (const ol_result result = core.BindRenderAudio(backend, host.hostUserData()); OL_FAILED(result)) {
+		try {
+			log.Write(LogLevel::Warn, "The host's render/audio backend was refused (" + std::to_string(result) + ").");
+		} catch (...) {
+		}
+	}
+}
+
 // ABI 2 and 3 plugins are served on the ABI 4 surface.
 uint32_t ServedAbi(uint32_t abi) noexcept {
 	return abi < 4 ? 4 : abi;
@@ -354,6 +379,7 @@ bool HostSession::Link() {
 		Unlink();
 		return false;
 	}
+	BindRenderAudio(*core_, settings_, host_, log_);
 	// Single coordinated sink brackets SDK and Open API callbacks inside runtime session and shutdown windows.
 	ownedSinks_.push_back(std::make_unique<OpenLifecycleSink>(*this));
 	for (const auto& sink : ownedSinks_) {
@@ -382,6 +408,10 @@ void HostSession::Unlink() noexcept {
 	patching_.SetApi(nullptr);
 	hub_ = nullptr;
 	unloadAll();
+	// After the plugins: their overrides are gone, so clearing the user aspect hands the host back stock.
+	if (core_ != nullptr) {
+		core_->UnbindRenderAudio();
+	}
 	ReleaseFamilies();
 }
 
@@ -420,6 +450,7 @@ void HostSession::OpenLifecycleSink::onUiFrame(uint64_t frameIndex) noexcept {
 	}
 	try {
 		if (session_.core_ != nullptr) {
+			session_.core_->SetRenderAudioUiThread(std::this_thread::get_id());
 			session_.core_->RunOpenOverlayFrame(frameIndex);
 		}
 	} catch (...) {

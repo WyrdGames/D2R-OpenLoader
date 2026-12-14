@@ -9,6 +9,7 @@
 #include <openloader/presentation.h>
 #include <openloader/research.h>
 
+#include <cstddef>
 #include <cstring>
 
 namespace openloader::core {
@@ -202,12 +203,43 @@ bool IsAssignedServiceId(uint32_t serviceId) noexcept {
 	}
 }
 
-OpenServices::OpenServices(const ol_core_api& core, uint32_t phase) : core_(&core) {
+OpenServices::OpenServices(const ol_core_api& core, uint32_t phase, LogFn log) : core_(&core), log_(std::move(log)) {
 	uiExt_.SetPhase(phase);
 	uiExt_.Install();
+	render_audio::CoreBindings bindings;
+	bindings.userData   = this;
+	bindings.isUiThread = [](void* self) noexcept -> int32_t {
+		const std::thread::id ui = static_cast<OpenServices*>(self)->renderAudioThread_.load();
+		return ui == std::thread::id {} || ui == std::this_thread::get_id() ? 1 : 0;
+	};
+	bindings.postEvent = [](const ol_event* event, void* self) noexcept {
+		api::OlSession* session = static_cast<OpenServices*>(self)->session_;
+		if (session == nullptr || event == nullptr || event->structSize < sizeof(ol_event)) return;
+		// The core stamps the sequence, so the event is copied first.
+		alignas(std::max_align_t) unsigned char copy[256];
+		if (event->structSize > sizeof(copy)) return;
+		std::memcpy(copy, event, event->structSize);
+		auto* stamped     = reinterpret_cast<ol_event*>(copy);
+		stamped->source   = ol_plugin {0};
+		stamped->sequence = session->Events().NextSequence();
+		try {
+			session->Events().Fire(stamped);
+		} catch (...) {
+		}
+	};
+	bindings.log = [](uint32_t level, const char* line, void* self) noexcept {
+		const LogFn& sink = static_cast<OpenServices*>(self)->log_;
+		if (!sink || line == nullptr) return;
+		try {
+			sink(level, line);
+		} catch (...) {
+		}
+	};
+	renderAudio_.setCoreBindings(bindings);
 }
 
 OpenServices::~OpenServices() {
+	UnbindRenderAudio();
 	uiExt_.Uninstall();
 	if (session_ != nullptr) {
 		uiExt_.Unbind(); // waits out the host's calls, which may be running a plugin's
@@ -221,6 +253,7 @@ void OpenServices::Connect(api::OlSession& session) {
 	session.onClosePlugin = [this](ol_plugin plugin) {
 		uiExt_.ClosePlugin(plugin);
 		overlay_.OnPluginUnload(plugin);
+		renderAudio_.onPluginUnload(plugin);
 	};
 	session.onPluginIdle  = [this](ol_plugin plugin) {
 		return uiExt_.PluginIdle(plugin) && overlay_.PluginIdle(plugin);
@@ -236,6 +269,7 @@ void OpenServices::SetPhase(uint32_t phase) noexcept {
 void OpenServices::BindUi(const ol_ui_backend* backend, void* userData, const UiThread& ui) {
 	// Withdrawing the table keeps the thread: UI-ext and queued cleanup still need it.
 	if (backend != nullptr) {
+		SetRenderAudioUiThread(ui.id);
 		ui_.SetUiThread(ui.id, ui.post);
 		overlay_.SetUiThread(ui.id, ui.post);
 		uiExt_.SetUiThread(ui.id, ui.post);
@@ -247,10 +281,32 @@ void OpenServices::BindUi(const ol_ui_backend* backend, void* userData, const Ui
 ol_result OpenServices::BindUiExt(const ol_ui_ext_backend* backend, void* userData, const UiThread& ui) noexcept {
 	// The thread changes only once the backend bound before is gone: its teardown belongs to its own.
 	return uiExt_.Bind(backend, userData, [this, &ui] {
+		SetRenderAudioUiThread(ui.id);
 		ui_.SetUiThread(ui.id, ui.post);
 		overlay_.SetUiThread(ui.id, ui.post);
 		uiExt_.SetUiThread(ui.id, ui.post);
 	});
+}
+
+ol_result OpenServices::BindRenderAudio(const ol_render_audio_backend* backend, void* userData) noexcept {
+	if (backend == nullptr) {
+		UnbindRenderAudio();
+		return OL_OK;
+	}
+	return renderAudio_.bindBackend(backend, userData);
+}
+
+void OpenServices::UnbindRenderAudio() noexcept {
+	renderAudio_.setUserAspect(nullptr);
+	renderAudio_.unbindBackend();
+}
+
+ol_result OpenServices::SetUserAspect(const ol_aspect_override* aspect) noexcept {
+	return renderAudio_.setUserAspect(aspect);
+}
+
+void OpenServices::SetRenderAudioUiThread(std::thread::id thread) noexcept {
+	if (thread != std::thread::id {} && renderAudioThread_.load() != thread) renderAudioThread_.store(thread);
 }
 
 ServiceTable OpenServices::Find(uint32_t serviceId) const noexcept {
@@ -265,6 +321,10 @@ ServiceTable OpenServices::Find(uint32_t serviceId) const noexcept {
 		return {overlay_.Table(), OL_OVERLAY_VERSION};
 	case OL_SERVICE_UI_EXT:
 		return uiExt_.Bound() ? ServiceTable {uiExt_.Table(), OL_UI_EXT_VERSION} : ServiceTable {};
+	case OL_SERVICE_RENDER:
+		return renderAudio_.hasRenderCapability() ? ServiceTable {renderAudio_.renderTable(), OL_RENDER_VERSION} : ServiceTable {};
+	case OL_SERVICE_AUDIO:
+		return renderAudio_.hasAudioCapability() ? ServiceTable {renderAudio_.audioTable(), OL_AUDIO_VERSION} : ServiceTable {};
 	default:
 		return {};
 	}
@@ -278,6 +338,8 @@ uint64_t OpenServices::Capabilities() const noexcept {
 	if (uiExt_.Bound()) {
 		caps |= OL_CAP_UI_EXT | OL_CAP_UI_THREAD;
 	}
+	if (renderAudio_.hasRenderCapability()) caps |= OL_CAP_RENDER;
+	if (renderAudio_.hasAudioCapability()) caps |= OL_CAP_AUDIO;
 	return caps;
 }
 
@@ -314,6 +376,7 @@ void OpenServices::RemovePlugin(ol_plugin plugin) noexcept {
 	uiExt_.OnPluginUnload(plugin);
 	overlay_.OnPluginUnload(plugin);
 	ui_.OnPluginUnload(plugin);
+	renderAudio_.onPluginUnload(plugin);
 }
 
 } // namespace openloader::core
