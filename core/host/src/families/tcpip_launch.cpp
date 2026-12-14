@@ -50,28 +50,37 @@ void SetMissing(const char** outMissing, const char* name) noexcept {
 	}
 }
 
+[[nodiscard]] bool TryExclusiveBind(uint32_t hostOrderAddr, uint16_t port, int32_t* outError) noexcept {
+	const SOCKET probe = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+	if (probe == INVALID_SOCKET) {
+		*outError = WSAGetLastError();
+		return false;
+	}
+	const BOOL  exclusive = TRUE;
+	sockaddr_in address {};
+	address.sin_family      = AF_INET;
+	address.sin_port        = htons(port);
+	address.sin_addr.s_addr = htonl(hostOrderAddr);
+	const bool ok = setsockopt(probe, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, reinterpret_cast<const char*>(&exclusive),
+	                           sizeof(exclusive)) == 0
+	                && bind(probe, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) == 0;
+	*outError = ok ? 0 : WSAGetLastError();
+	closesocket(probe);
+	return ok;
+}
+
 [[nodiscard]] bool SocketProbeHostPort(uint16_t port, bool allowLan, int32_t* outError) noexcept {
 	WSADATA data {};
 	if (const int startup = WSAStartup(MAKEWORD(2, 2), &data); startup != 0) {
 		*outError = startup;
 		return false;
 	}
-	bool         available = false;
-	const SOCKET probe     = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-	if (probe != INVALID_SOCKET) {
-		// Without exclusive use Windows lets a loopback bind succeed beside a wildcard listener.
-		const BOOL  exclusive = TRUE;
-		sockaddr_in address {};
-		address.sin_family      = AF_INET;
-		address.sin_port        = htons(port);
-		address.sin_addr.s_addr = htonl(allowLan ? INADDR_ANY : INADDR_LOOPBACK);
-		available = setsockopt(probe, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, reinterpret_cast<const char*>(&exclusive),
-		                       sizeof(exclusive)) == 0
-		            && bind(probe, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) == 0;
-	}
-	*outError = available ? 0 : WSAGetLastError();
-	if (probe != INVALID_SOCKET) {
-		closesocket(probe);
+	// Probe the target bind address first; when binding loopback-only, also probe INADDR_ANY
+	// because native Windows allows a specific 127.0.0.1 bind (even with SO_EXCLUSIVEADDRUSE)
+	// alongside an existing default-option 0.0.0.0 wildcard listener.
+	bool available = TryExclusiveBind(allowLan ? INADDR_ANY : INADDR_LOOPBACK, port, outError);
+	if (available && !allowLan) {
+		available = TryExclusiveBind(INADDR_ANY, port, outError);
 	}
 	WSACleanup();
 	return available;
