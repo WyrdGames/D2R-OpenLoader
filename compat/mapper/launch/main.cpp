@@ -17,6 +17,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <string>
 #include <vector>
 
 #ifndef WIN32_LEAN_AND_MEAN
@@ -119,8 +120,9 @@ int launcherMain(int argc, const char* const* argv) {
 
     // Game-data preflight: the install's .build.info and Data/ must describe one build, and that build must
     // not be one the owner's data policy refuses for this image. Runs before the image is read.
+    GameDataReport gameData;
     if (!args.gameDir.empty()) {
-        int rc = runGameDataPreflight(args.gameDir, args.dataPolicyPath, args.strictDataBuild, log);
+        int rc = runGameDataPreflight(args.gameDir, args.dataPolicyPath, args.strictDataBuild, log, &gameData);
         if (rc != kExitOk) return rc;
     }
 
@@ -202,8 +204,11 @@ int launcherMain(int argc, const char* const* argv) {
     uint32_t ifaceVer = (OL_HOST_ATTACH_INTERFACE_VERSION < coreVer)
                             ? OL_HOST_ATTACH_INTERFACE_VERSION : coreVer;
 
+    const std::string gameBuild =
+        gameData.dataBuild != 0 ? std::to_string(gameData.dataBuild) : gameData.configBuildName;
+
     ol_host_attach_info info{};
-    info.structSize      = sizeof(ol_host_attach_info);
+    info.structSize     = sizeof(ol_host_attach_info);
     info.interfaceVersion = ifaceVer;
     info.moduleBase      = mr.image.base;
     info.moduleSize      = mr.image.sizeOfImage;
@@ -212,6 +217,9 @@ int launcherMain(int argc, const char* const* argv) {
     info.configPath      = args.configPath.empty() ? nullptr : args.configPath.c_str();
     info.pluginDir       = args.pluginDir.empty() ? nullptr : args.pluginDir.c_str();
     info.imageHash       = igr.computedHash.c_str();
+    info.gameVersion     = gameData.version.empty() ? nullptr : gameData.version.c_str();
+    info.gameBuild       = gameBuild.empty() ? nullptr : gameBuild.c_str();
+    info.dataBuildNumber = gameData.dataBuild;
 
     if (profile && profile->populateAttachInfo) {
         if (profile->populateAttachInfo(&info, profile->context) != 0) {

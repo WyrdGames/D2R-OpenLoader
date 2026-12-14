@@ -306,6 +306,23 @@ Session::Session(const ol_host_attach_info& info, const ol_host_services& servic
     snapshot.manifestPath = manifestPath;
     snapshot.configPath = configPath;
     snapshot.pluginDir = pluginDir;
+    if (OL_STRUCT_HAS_FIELD(&info, ol_host_attach_info, gameVersion)) {
+        gameVersion_ = internal::cstrView(info.gameVersion);
+    }
+    if (OL_STRUCT_HAS_FIELD(&info, ol_host_attach_info, gameBuild)) {
+        gameBuild_ = internal::cstrView(info.gameBuild);
+    }
+    snapshot.gameVersion = gameVersion_.empty() ? nullptr : gameVersion_.c_str();
+    snapshot.gameBuild = gameBuild_.empty() ? nullptr : gameBuild_.c_str();
+    if (OL_STRUCT_HAS_FIELD(&info, ol_host_attach_info, dataBuildNumber)) {
+        snapshot.dataBuildNumber = info.dataBuildNumber;
+    }
+    if (OL_STRUCT_HAS_FIELD(&info, ol_host_attach_info, launchPlatform)) {
+        snapshot.launchPlatform = info.launchPlatform;
+    }
+    if (OL_STRUCT_HAS_FIELD(&info, ol_host_attach_info, runtimeFlags)) {
+        snapshot.runtimeFlags = info.runtimeFlags;
+    }
 }
 
 Session* activeSession() noexcept {

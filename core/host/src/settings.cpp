@@ -72,13 +72,21 @@ HostSettings ParseHostSettings(const ConfigDocument& document, const std::filesy
 		note("core.crash_dumps", crashDumps.status);
 	}
 
+	if (const auto pool = document.GetInt("core.entity_pool_mb"); pool.ok()) {
+		settings.entityPoolMb         = ClampEntityPoolMb("core.entity_pool_mb", pool.value, settings.warnings);
+		settings.entityPoolMbExplicit = true;
+	} else {
+		note("core.entity_pool_mb", pool.status);
+	}
+
 	if (const auto allowGlobal = document.GetBool("plugins.allow_global_extensions"); allowGlobal.ok()) {
 		settings.allowGlobalExtensions = allowGlobal.value;
 	} else {
 		note("plugins.allow_global_extensions", allowGlobal.status);
 	}
 	if (const auto allowMod = document.GetBool("plugins.allow_mod_extensions"); allowMod.ok()) {
-		settings.allowModExtensions = allowMod.value;
+		settings.allowModExtensions         = allowMod.value;
+		settings.allowModExtensionsExplicit = true;
 	} else {
 		note("plugins.allow_mod_extensions", allowMod.status);
 	}

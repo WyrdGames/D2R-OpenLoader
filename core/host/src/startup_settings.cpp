@@ -10,12 +10,57 @@
 
 #include <fstream>
 #include <iterator>
+#include <optional>
 
 namespace openloader::core {
 
 namespace {
 
 constexpr std::uintmax_t MaxSettingsBytes = 1024 * 1024;
+
+// False when the file cannot be read within the size cap; a missing file succeeds and leaves text empty.
+bool ReadSettingsFile(const std::filesystem::path& file, std::optional<std::string>& text) {
+	std::error_code error;
+	if (!std::filesystem::exists(file, error)) {
+		return !error;
+	}
+	const auto size = std::filesystem::file_size(file, error);
+	if (error || size > MaxSettingsBytes) {
+		return false;
+	}
+	std::ifstream input(file, std::ios::binary);
+	if (!input) {
+		return false;
+	}
+	std::string content((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+	if (input.bad()) {
+		return false;
+	}
+	text = std::move(content);
+	return true;
+}
+
+void ApplyGlobalLoaderToml(const HostSettings& host, StartupSettings& result) {
+	const std::filesystem::path file = ResolveScope(result.loader, D2RL::LoadScope::Global).configDirectory / L"d2rloader.toml";
+	std::optional<std::string>  text;
+	if (!ReadSettingsFile(file, text)) {
+		result.warnings.push_back("d2rloader.toml: " + Narrow(file.wstring()) + ": could not be read");
+		return;
+	}
+	if (!text) {
+		return;
+	}
+	const GlobalLoaderTomlResult global = ParseGlobalLoaderToml(*text);
+	for (const std::string& warning : global.warnings) {
+		result.warnings.push_back("d2rloader.toml: " + warning);
+	}
+	if (!host.allowModExtensionsExplicit && global.allowModExtensions) {
+		result.loader.allowModExtensions = *global.allowModExtensions;
+	}
+	if (!host.entityPoolMbExplicit && global.entityPoolMb) {
+		result.loader.entityPoolMb = *global.entityPoolMb;
+	}
+}
 
 }
 
@@ -53,7 +98,8 @@ LaunchScope ResolveLaunchScope(const EnvLookup& env) {
 	return launch;
 }
 
-StartupSettings ReadStartupSettings(const LaunchScope& launch, const HostSettings& host, uintptr_t imageBase) {
+StartupSettings ReadStartupSettings(const LaunchScope& launch, const HostSettings& host, uintptr_t imageBase,
+                                    const AttachBuildMetadata& buildMeta) {
 	StartupSettings result;
 	LoaderSettings& settings       = result.loader;
 	settings.gameDirectory         = launch.gameDirectory;
@@ -63,29 +109,31 @@ StartupSettings ReadStartupSettings(const LaunchScope& launch, const HostSetting
 	settings.exeBase               = imageBase;
 	settings.loadOrder             = host.loadOrder;
 	settings.dependencies          = host.dependencies;
+	settings.entityPoolMb          = host.entityPoolMb;
+	settings.buildVersion          = buildMeta.buildVersion;
+	settings.buildName             = buildMeta.buildName;
+	settings.runtimeFlags          = buildMeta.runtimeFlags;
+	settings.launchPlatform        = buildMeta.launchPlatform;
+	settings.modDataVersionBuild   = buildMeta.modDataVersionBuild;
+	if (!launch.gameDirectory.empty() && (!host.allowModExtensionsExplicit || !host.entityPoolMbExplicit)) {
+		ApplyGlobalLoaderToml(host, result);
+	}
 	if (launch.activeMod.empty()) {
 		return result;
 	}
 
 	const std::filesystem::path file = ResolveScope(settings, D2RL::LoadScope::Mod).configDirectory / L"d2rloader.toml";
-	std::error_code             error;
-	if (!std::filesystem::exists(file, error)) {
-		return result;
-	}
-	const std::string name = Narrow(file.wstring());
-	const auto        size = std::filesystem::file_size(file, error);
-	if (error || size > MaxSettingsBytes) {
+	const std::string           name = Narrow(file.wstring());
+	std::optional<std::string>  text;
+	if (!ReadSettingsFile(file, text)) {
 		result.warnings.push_back(name + ": could not be read");
 		return result;
 	}
-	std::ifstream input(file, std::ios::binary);
-	const std::string text((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
-	if (input.bad()) {
-		result.warnings.push_back(name + ": could not be read");
+	if (!text) {
 		return result;
 	}
 
-	const ModLoaderTomlResult parsed = ParseModLoaderToml(text);
+	const ModLoaderTomlResult parsed = ParseModLoaderToml(*text);
 	if (parsed.loadOrder.status == LoadOrderParseStatus::Valid) {
 		settings.loadOrder = parsed.loadOrder.entries;
 	} else if (parsed.loadOrder.status == LoadOrderParseStatus::Invalid) {
