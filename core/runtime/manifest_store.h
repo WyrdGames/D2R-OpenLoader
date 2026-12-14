@@ -5,6 +5,7 @@
 #include <openloader_internal/hook_service.h>
 
 #include <cstdint>
+#include <filesystem>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -46,7 +47,10 @@ private:
 	void refuse(const char* reason) noexcept;
 	// One [SP-06] OL-MANIFEST-ENTRY line (docs/integration/log-lines.md); empty section or name is left out.
 	void error(std::string_view section, std::string_view name, const char* reason, std::string_view detail) noexcept;
-	bool collect(const internal::AttachSnapshot& attach, std::vector<Section>& sections);
+	bool loadFromPath(const internal::AttachSnapshot& attach, std::vector<Section>& sections);
+	bool loadFromBuffers(const internal::AttachSnapshot& attach, std::vector<Section>& sections);
+	// The rules one section passes whether it came from a file or a host buffer.
+	bool addSection(const std::filesystem::path& fileName, const std::string& text, std::vector<Section>& sections);
 	bool parseSection(const std::string& name, const std::string& text, Section& out);
 	bool verify(const internal::AttachSnapshot& attach, const std::vector<Section>& sections);
 

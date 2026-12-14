@@ -64,6 +64,45 @@ inline constexpr size_t kSha256HexLength = 64;
     return static_cast<size_t>(structSize) >= offset + size;
 }
 
+// Empty = none supplied (load manifestPath). A field outside structSize counts as absent.
+struct ManifestBufferInput {
+    const ol_host_manifest_buffer* buffers = nullptr;
+    uint32_t count = 0;
+};
+
+[[nodiscard]] constexpr ManifestBufferInput manifestBufferInput(const ol_host_attach_info& info) noexcept {
+    ManifestBufferInput input;
+    if (OL_STRUCT_HAS_FIELD(&info, ol_host_attach_info, manifestBuffers)) {
+        input.buffers = info.manifestBuffers;
+    }
+    if (OL_STRUCT_HAS_FIELD(&info, ol_host_attach_info, manifestBufferCount)) {
+        input.count = info.manifestBufferCount;
+    }
+    return input;
+}
+
+// Null when every entry is usable and no name repeats, else the refusal reason.
+[[nodiscard]] constexpr const char* checkManifestBuffers(const ManifestBufferInput& input) noexcept {
+    if ((input.buffers == nullptr) != (input.count == 0)) {
+        return "manifestBuffers and manifestBufferCount disagree";
+    }
+    for (uint32_t i = 0; i < input.count; ++i) {
+        const ol_host_manifest_buffer& entry = input.buffers[i];
+        if (cstrView(entry.name).empty()) {
+            return "manifest buffer name missing";
+        }
+        if (entry.bytes == nullptr && entry.byteLength != 0) {
+            return "manifest buffer bytes missing";
+        }
+        for (uint32_t j = 0; j < i; ++j) {
+            if (cstrView(input.buffers[j].name) == cstrView(entry.name)) {
+                return "duplicate manifest buffer name";
+            }
+        }
+    }
+    return nullptr;
+}
+
 struct AttachCheck {
     int32_t status = OL_OK;
     const char* reason = nullptr; // static text for the log line, null on OL_OK
@@ -71,8 +110,8 @@ struct AttachCheck {
 
 // The fail-closed input check of ol_host_attach, in its fixed order:
 // null pointers, struct sizes, interface version, reserved fields, image
-// bounds, image key, manifest path, image hash. Reads only v1 fields, all of
-// which lie inside a structSize that passed the size check.
+// bounds, image key, manifest source (buffers, else path), image hash. Appended
+// fields are read only when structSize covers them.
 [[nodiscard]] inline AttachCheck checkAttachInputs(const ol_host_attach_info* info, const ol_host_services* services,
                                                    const ol_core_callbacks* callbacks,
                                                    uint32_t coreVersion = kCoreInterfaceVersion) noexcept {
@@ -97,6 +136,9 @@ struct AttachCheck {
     if (OL_STRUCT_HAS_FIELD(info, ol_host_attach_info, reserved0) && info->reserved0 != 0) {
         return {OL_ERR_INVALID_ARG, "ol_host_attach_info.reserved0 must be 0"};
     }
+    if (OL_STRUCT_HAS_FIELD(info, ol_host_attach_info, reserved1) && info->reserved1 != 0) {
+        return {OL_ERR_INVALID_ARG, "ol_host_attach_info.reserved1 must be 0"};
+    }
     if (info->moduleBase == nullptr || info->moduleSize == 0) {
         return {OL_ERR_INVALID_ARG, "moduleBase/moduleSize missing"};
     }
@@ -106,7 +148,11 @@ struct AttachCheck {
     if (!isValidImageKey(cstrView(info->imageKey))) {
         return {OL_ERR_INVALID_ARG, "imageKey must be 1..64 of [A-Za-z0-9_.-]"};
     }
-    if (cstrView(info->manifestPath).empty()) {
+    const ManifestBufferInput manifest = manifestBufferInput(*info);
+    if (const char* reason = checkManifestBuffers(manifest)) {
+        return {OL_ERR_INVALID_ARG, reason};
+    }
+    if (manifest.count == 0 && cstrView(info->manifestPath).empty()) {
         return {OL_ERR_INVALID_ARG, "manifestPath missing"};
     }
     if (!isValidImageHash(cstrView(info->imageHash))) {
