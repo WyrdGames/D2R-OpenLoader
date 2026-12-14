@@ -3498,65 +3498,35 @@ static void test_builtin_loader_strings_and_lookup_api() {
     CR_CHECK_EQ(RebuildStringStore(), 1u);
     CR_CHECK(g_log.empty());
 
-    const uint8_t expected_socket_bytes[] = {
-        0x20, 0xee, 0x81, 0xbe, 0x30, 0x5b, 0xee, 0x81, 0xbe,
-        0x34, 0x2b, 0x25, 0x64, 0xee, 0x81, 0xbe, 0x30, 0x5d,
+    constexpr std::pair<const char*, const char*> kBuiltins[] = {
+        {"D2RLoaderGroundSocketCount", " \xee\x81\xbe" "0[\xee\x81\xbe" "4+%d\xee\x81\xbe" "0]"},
+        {"D2RLoaderAutomapGameId", "ID"},
+        {"D2RLoaderAutomapVanilla", "OpenLoader"},
+        {"D2RLoaderItemTooltipRangeHint", "Hold %s to Show Ranges"},
+        {"D2RLoaderItemTooltipStaffModPossibility", "Staffmod Possibility"},
+        {"D2RLoaderItemTooltipPossibleBaseRolls", "Possible Base Rolls"},
+        {"D2RLoaderControllerPromptItemRanges", "Show Ranges"},
+        {"D2RLoaderCharacterLoadFailed",
+         "This character could not be loaded.\nPlease check the loader log for details."},
+        {"D2RLoaderEnvironmentMismatch", "Your loader environment does not match the host."},
+        {"D2RLoaderLevelDifferenceMismatch", "Your character level is outside the game's allowed level difference."},
     };
-    const char* ground_sock = ol_cr_string_lookup_by_key("d2rloader", "D2RLoaderGroundSocketCount", false);
-    CR_CHECK(ground_sock != nullptr);
-    if (ground_sock) {
-        CR_CHECK_EQ(std::strlen(ground_sock), sizeof(expected_socket_bytes));
-        CR_CHECK(std::memcmp(ground_sock, expected_socket_bytes, sizeof(expected_socket_bytes)) == 0);
-    }
-    const char* ground_sock_q = ol_cr_string_lookup_by_key("d2r", "d2rloader:D2RLoaderGroundSocketCount", false);
-    CR_CHECK(ground_sock_q != nullptr && ground_sock != nullptr && std::strcmp(ground_sock_q, ground_sock) == 0);
-
-    const char* automap_id = ol_cr_string_lookup_by_key("d2rloader", "D2RLoaderAutomapGameId", false);
-    CR_CHECK(automap_id != nullptr && std::strcmp(automap_id, "ID") == 0);
-
-    const char* automap_vanilla = ol_cr_string_lookup_by_key("d2rloader", "D2RLoaderAutomapVanilla", false);
-    CR_CHECK(automap_vanilla != nullptr && std::strcmp(automap_vanilla, "OpenLoader") == 0);
-
-    const char* range_hint = ol_cr_string_lookup_by_key("d2rloader", "D2RLoaderItemTooltipRangeHint", false);
-    CR_CHECK(range_hint != nullptr && std::strcmp(range_hint, "Hold %s to Show Ranges") == 0);
-
-    const char* staff_mod = ol_cr_string_lookup_by_key("d2rloader", "D2RLoaderItemTooltipStaffModPossibility", false);
-    CR_CHECK(staff_mod != nullptr && std::strcmp(staff_mod, "Staffmod Possibility") == 0);
-
-    const char* base_rolls = ol_cr_string_lookup_by_key("d2rloader", "D2RLoaderItemTooltipPossibleBaseRolls", false);
-    CR_CHECK(base_rolls != nullptr && std::strcmp(base_rolls, "Possible Base Rolls") == 0);
-
-    const char* ctrl_ranges = ol_cr_string_lookup_by_key("d2rloader", "D2RLoaderControllerPromptItemRanges", false);
-    CR_CHECK(ctrl_ranges != nullptr && std::strcmp(ctrl_ranges, "Show Ranges") == 0);
-
-    const char* char_fail = ol_cr_string_lookup_by_key("d2rloader", "D2RLoaderCharacterLoadFailed", false);
-    CR_CHECK(char_fail != nullptr &&
-             std::strcmp(char_fail, "This character could not be loaded.\nPlease check the loader log for details.") == 0);
-
-    const char* env_mismatch = ol_cr_string_lookup_by_key("d2rloader", "D2RLoaderEnvironmentMismatch", false);
-    CR_CHECK(env_mismatch != nullptr &&
-             std::strcmp(env_mismatch, "Your loader environment does not match the host.") == 0);
-
-    const char* lvl_mismatch = ol_cr_string_lookup_by_key("d2rloader", "D2RLoaderLevelDifferenceMismatch", false);
-    CR_CHECK(lvl_mismatch != nullptr &&
-             std::strcmp(lvl_mismatch, "Your character level is outside the game's allowed level difference.") == 0);
-
-    CR_CHECK(ol_cr_string_lookup_by_key("d2rloader", "DoesNotExist", false) == nullptr);
 
     for (int lang = 0; lang < 13; ++lang) {
         g_language = lang;
         g_log.clear();
         CR_CHECK_EQ(RebuildStringStore(), 1u);
         CR_CHECK(g_log.empty());
-        const char* s = ol_cr_string_lookup_by_key("d2rloader", "D2RLoaderGroundSocketCount", false);
-        CR_CHECK(s != nullptr && std::strlen(s) == sizeof(expected_socket_bytes) &&
-                 std::memcmp(s, expected_socket_bytes, sizeof(expected_socket_bytes)) == 0);
-        const char* v = ol_cr_string_lookup_by_key("d2rloader", "D2RLoaderAutomapVanilla", false);
-        CR_CHECK(v != nullptr && std::strcmp(v, "OpenLoader") == 0);
-        const char* sm = ol_cr_string_lookup_by_key("d2rloader", "D2RLoaderItemTooltipStaffModPossibility", false);
-        CR_CHECK(sm != nullptr && std::strcmp(sm, "Staffmod Possibility") == 0);
-        const char* br = ol_cr_string_lookup_by_key("d2rloader", "D2RLoaderItemTooltipPossibleBaseRolls", false);
-        CR_CHECK(br != nullptr && std::strcmp(br, "Possible Base Rolls") == 0);
+        for (const auto& [key, expected] : kBuiltins) {
+            const std::string qualified = std::string("d2rloader:") + key;
+            const char* bare = ol_cr_string_lookup_by_key("d2rloader", key, false);
+            CR_CHECK(bare != nullptr && std::strcmp(bare, expected) == 0);
+            const char* full = ol_cr_string_lookup_by_key("d2rloader", qualified.c_str(), true);
+            CR_CHECK(full != nullptr && std::strcmp(full, expected) == 0);
+            const char* cross = ol_cr_string_lookup_by_key("d2r", qualified.c_str(), false);
+            CR_CHECK(cross != nullptr && std::strcmp(cross, expected) == 0);
+        }
+        CR_CHECK(ol_cr_string_lookup_by_key("d2rloader", "DoesNotExist", false) == nullptr);
     }
     g_language = 0;
 
