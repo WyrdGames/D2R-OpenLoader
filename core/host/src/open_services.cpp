@@ -205,6 +205,7 @@ bool IsAssignedServiceId(uint32_t serviceId) noexcept {
 
 OpenServices::OpenServices(const ol_core_api& core, uint32_t phase, LogFn log) : core_(&core), log_(std::move(log)) {
 	uiExt_.SetPhase(phase);
+	uiExt_.SetEvents(this);
 	uiExt_.Install();
 	render_audio::CoreBindings bindings;
 	bindings.userData   = this;
@@ -213,19 +214,7 @@ OpenServices::OpenServices(const ol_core_api& core, uint32_t phase, LogFn log) :
 		return ui == std::thread::id {} || ui == std::this_thread::get_id() ? 1 : 0;
 	};
 	bindings.postEvent = [](const ol_event* event, void* self) noexcept {
-		api::OlSession* session = static_cast<OpenServices*>(self)->session_;
-		if (session == nullptr || event == nullptr || event->structSize < sizeof(ol_event)) return;
-		// The core stamps the sequence, so the event is copied first.
-		alignas(std::max_align_t) unsigned char copy[256];
-		if (event->structSize > sizeof(copy)) return;
-		std::memcpy(copy, event, event->structSize);
-		auto* stamped     = reinterpret_cast<ol_event*>(copy);
-		stamped->source   = ol_plugin {0};
-		stamped->sequence = session->Events().NextSequence();
-		try {
-			session->Events().Fire(stamped);
-		} catch (...) {
-		}
+		static_cast<OpenServices*>(self)->FireHostEvent(ol_plugin {0}, event);
 	};
 	bindings.log = [](uint32_t level, const char* line, void* self) noexcept {
 		const LogFn& sink = static_cast<OpenServices*>(self)->log_;
@@ -252,6 +241,7 @@ void OpenServices::Connect(api::OlSession& session) {
 	session_              = &session;
 	session.onClosePlugin = [this](ol_plugin plugin) {
 		uiExt_.ClosePlugin(plugin);
+		uiExt_.RemovePluginPages(plugin);
 		overlay_.OnPluginUnload(plugin);
 		renderAudio_.onPluginUnload(plugin);
 	};
@@ -269,10 +259,7 @@ void OpenServices::SetPhase(uint32_t phase) noexcept {
 void OpenServices::BindUi(const ol_ui_backend* backend, void* userData, const UiThread& ui) {
 	// Withdrawing the table keeps the thread: UI-ext and queued cleanup still need it.
 	if (backend != nullptr) {
-		SetRenderAudioUiThread(ui.id);
-		ui_.SetUiThread(ui.id, ui.post);
-		overlay_.SetUiThread(ui.id, ui.post);
-		uiExt_.SetUiThread(ui.id, ui.post);
+		ApplyUiThread(ui);
 	}
 	ui_.SetBackend(backend, userData);
 	overlay_.SetBackend(backend, userData);
@@ -280,12 +267,71 @@ void OpenServices::BindUi(const ol_ui_backend* backend, void* userData, const Ui
 
 ol_result OpenServices::BindUiExt(const ol_ui_ext_backend* backend, void* userData, const UiThread& ui) noexcept {
 	// The thread changes only once the backend bound before is gone: its teardown belongs to its own.
-	return uiExt_.Bind(backend, userData, [this, &ui] {
-		SetRenderAudioUiThread(ui.id);
-		ui_.SetUiThread(ui.id, ui.post);
-		overlay_.SetUiThread(ui.id, ui.post);
-		uiExt_.SetUiThread(ui.id, ui.post);
-	});
+	return uiExt_.Bind(backend, userData, [this, &ui] { ApplyUiThread(ui); });
+}
+
+void OpenServices::ApplyUiThread(const UiThread& ui) {
+	std::lock_guard lock(uiThreadMutex_);
+	uiThread_ = ui;
+	SetRenderAudioUiThread(ui.id);
+	ui_.SetUiThread(ui.id, ui.post);
+	overlay_.SetUiThread(ui.id, ui.post);
+	uiExt_.SetUiThread(ui.id, ui.post);
+}
+
+void OpenServices::UpdateUiThreadId(std::thread::id thread) noexcept {
+	SetRenderAudioUiThread(thread);
+	try {
+		std::lock_guard lock(uiThreadMutex_);
+		// A service given a thread but no post would drop the cleanup other threads owe it.
+		if (!uiThread_.post || uiThread_.id == thread) return;
+		uiThread_.id = thread;
+		ui_.SetUiThread(thread, uiThread_.post);
+		overlay_.SetUiThread(thread, uiThread_.post);
+		uiExt_.SetUiThread(thread, uiThread_.post);
+	} catch (...) {
+	}
+}
+
+void OpenServices::ClearUiThreadPost() noexcept {
+	try {
+		std::lock_guard lock(uiThreadMutex_);
+		uiThread_.post = nullptr;
+		uiExt_.SetUiThread(uiThread_.id, nullptr);
+	} catch (...) {
+	}
+}
+
+void OpenServices::SetUiExtConfig(std::unique_ptr<ui_ext::UiExtConfig> config) noexcept {
+	uiExt_.SetConfig(config.get());
+	uiExtConfig_ = std::move(config);
+}
+
+void OpenServices::SetUiExtOwnerNameResolver(std::function<std::string(uint64_t owner)> resolver) noexcept {
+	uiExt_.SetOwnerNameResolver(std::move(resolver));
+}
+
+void OpenServices::raise(uint64_t target, const ol_event* event) noexcept {
+	FireHostEvent(ol_plugin {target}, event);
+}
+
+void OpenServices::FireHostEvent(ol_plugin target, const ol_event* event) noexcept {
+	if (session_ == nullptr || event == nullptr || event->structSize < sizeof(ol_event)) return;
+	// The core stamps the sequence, so the event is copied first.
+	alignas(std::max_align_t) unsigned char copy[256];
+	if (event->structSize > sizeof(copy)) return;
+	std::memcpy(copy, event, event->structSize);
+	auto* stamped     = reinterpret_cast<ol_event*>(copy);
+	stamped->source   = ol_plugin {0};
+	stamped->sequence = session_->Events().NextSequence();
+	try {
+		if (OL_HANDLE_IS_NULL(target)) {
+			session_->Events().Fire(stamped);
+		} else {
+			session_->Events().FireTo(target, *stamped);
+		}
+	} catch (...) {
+	}
 }
 
 ol_result OpenServices::BindRenderAudio(const ol_render_audio_backend* backend, void* userData) noexcept {

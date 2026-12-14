@@ -3,8 +3,10 @@
 // Host-neutral: builds on Linux against the same open_services.cpp the Windows core links.
 
 #include "open_services.h"
+#include "../../../services/chat/src/text_sink.h"
 
 #include <openloader/api/ol_dispatch.h>
+#include <openloader/client/ui_ext.h>
 #include <openloader/client/client.h>
 #include <openloader/host/backend/render_audio.h>
 #include <openloader/gameplay.h>
@@ -524,6 +526,278 @@ void UiExtRebindBody() {
 
 void TestUiExtRebindKeepsOldThread() {
 	RunWithDeadline(UiExtRebindBody);
+}
+
+// The host's options menu behind the settings slots.
+struct SettingsMenu {
+	struct Page {
+		uint64_t    id = 0;
+		bool        hasTitle = false;
+		std::string title;
+	};
+	const ol_ui_ext_core_hooks* hooks = nullptr;
+	void*                       context = nullptr;
+	std::vector<Page>           added;
+	std::vector<uint64_t>       removed;
+	std::thread::id             thread = std::this_thread::get_id();
+	int                         offThread = 0;
+};
+
+SettingsMenu* g_menu = nullptr;
+
+ol_ui_ext_backend MakeSettingsBackend() {
+	ol_ui_ext_backend backend = MakeExtBackend();
+	backend.structSize        = sizeof(backend);
+	backend.bindCore          = [](const ol_ui_ext_core_hooks* hooks, void* context, void*) OL_NOEXCEPT -> int32_t {
+		g_menu->hooks   = hooks;
+		g_menu->context = context;
+		return OL_OK;
+	};
+	backend.addSettingsPage = [](uint64_t page, const ol_uix_settings_page_desc* desc, void*) OL_NOEXCEPT -> int32_t {
+		g_menu->added.push_back({page, desc->title != nullptr, desc->title != nullptr ? desc->title : ""});
+		return OL_OK;
+	};
+	backend.removeSettingsPage = [](uint64_t page, void*) OL_NOEXCEPT -> int32_t {
+		g_menu->offThread += std::this_thread::get_id() != g_menu->thread ? 1 : 0;
+		g_menu->removed.push_back(page);
+		return OL_OK;
+	};
+	backend.setLayoutOps = [](const char*, const ol_uix_patch_op*, uint32_t, uint32_t* failed, void*) OL_NOEXCEPT -> int32_t {
+		*failed = 0;
+		return OL_OK;
+	};
+	return backend;
+}
+
+class MapConfig final : public openloader::ui_ext::UiExtConfig {
+public:
+	using Values = std::map<std::pair<uint64_t, std::string>, openloader::ui_ext::ConfigValue>;
+	explicit MapConfig(Values& values) : values_(values) {}
+
+	ol_result get(uint64_t plugin, const std::string& name, openloader::ui_ext::ConfigValue& out) noexcept override {
+		const auto it = values_.find({plugin, name});
+		if (it == values_.end()) return OL_ERR_NOT_FOUND;
+		out = it->second;
+		return OL_OK;
+	}
+	ol_result set(uint64_t plugin, const std::string& name, const openloader::ui_ext::ConfigValue& value) noexcept override {
+		values_[{plugin, name}] = value;
+		return OL_OK;
+	}
+
+private:
+	Values& values_;
+};
+
+struct SettingsEvents {
+	std::vector<ol_event_settings> applied;
+	int                            layouts = 0;
+};
+
+void OL_CALL OnSettingsEvent(const ol_event* event, void* userData) OL_NOEXCEPT {
+	auto* seen = static_cast<SettingsEvents*>(userData);
+	if (event->eventId == OL_EVENT_LAYOUT_PATCHED) {
+		++seen->layouts;
+		return;
+	}
+	ol_event_settings copy {};
+	std::memcpy(&copy, event, sizeof(copy));
+	seen->applied.push_back(copy);
+}
+
+void SubscribeSettingsEvents(openloader::api::OlSession& session, ol_plugin plugin, SettingsEvents& into) {
+	for (const uint32_t id : {static_cast<uint32_t>(OL_EVENT_SETTINGS_APPLIED), static_cast<uint32_t>(OL_EVENT_LAYOUT_PATCHED)}) {
+		ol_subscription sub {};
+		CHECK(session.Events().Subscribe(plugin, id, OL_THREAD_ANY, 0, OnSettingsEvent, &into, &sub) == OL_OK);
+	}
+}
+
+ol_result RegisterValuePage(const ol_ui_ext_api* ext, ol_plugin self, const char* title, ol_settings_page& out,
+                            uint32_t kind = OL_SETTING_BOOL, const char* def = "false") {
+	ol_uix_setting_desc toggle {static_cast<uint32_t>(sizeof(ol_uix_setting_desc)), kind, "value", "Value",
+	                            nullptr, 0, 0, 0, nullptr, nullptr, 0, 0, def};
+	ol_uix_settings_page_desc desc {};
+	desc.structSize   = sizeof(desc);
+	desc.title        = title;
+	desc.settingCount = 1;
+	desc.settings     = &toggle;
+	return ext->registerSettingsPage(self, &desc, &out);
+}
+
+// Settings pages read and write the injected plugin tables with their types.
+void TestUiExtConfig() {
+	SettingsMenu menu;
+	g_menu = &menu;
+	openloader::api::OlSession session;
+	MapConfig::Values values;
+	{
+		OpenServices services(session.Table(), session.Phase());
+		services.Connect(session);
+		services.SetUiExtConfig(std::make_unique<MapConfig>(values));
+		const ol_ui_ext_backend backend = MakeSettingsBackend();
+		UiHost ui_host;
+		CHECK(services.BindUiExt(&backend, nullptr, ui_host.Binding()) == OL_OK);
+		const ol_ui_ext_api* ext = UiExtTable(services);
+		CHECK(ext != nullptr && menu.hooks != nullptr);
+		if (ext == nullptr || menu.hooks == nullptr) return;
+
+		openloader::ui_ext::ConfigValue text;
+		text.type = openloader::ui_ext::ConfigType::String;
+		text.s    = "x";
+		values[{71, "value"}] = text;
+		ol_settings_page page {};
+		CHECK(RegisterValuePage(ext, ol_plugin {71}, "Bad", page, OL_SETTING_FLOAT, "1.0") == OL_ERR_TYPE_MISMATCH);
+		CHECK(menu.added.empty());
+		values.clear();
+		CHECK(RegisterValuePage(ext, ol_plugin {71}, "Good", page, OL_SETTING_FLOAT, "1.0") == OL_OK);
+
+		openloader::chat::detail::TextSink read(256);
+		CHECK(menu.hooks->settingValue(page.value, "value", read.view(), menu.context) == OL_OK);
+		CHECK(read.text() == "1.0");
+		CHECK(menu.hooks->settingsAction(page.value, OL_SETTINGS_APPLY, "value", "3", menu.context) == OL_OK);
+		CHECK(menu.hooks->settingsAction(page.value, OL_SETTINGS_APPLY, nullptr, nullptr, menu.context) == OL_OK);
+		const auto& stored = values[{71, "value"}];
+		CHECK(stored.type == openloader::ui_ext::ConfigType::Float && stored.f == 3.0);
+		read.reset();
+		CHECK(menu.hooks->settingValue(page.value, "value", read.view(), menu.context) == OL_OK);
+		CHECK(read.text() == "3.0");
+		CHECK(menu.hooks->settingsAction(page.value, OL_SETTINGS_APPLY, "value", "abc", menu.context) == OL_ERR_INVALID_ARG);
+		CHECK(stored.f == 3.0);
+		CHECK(menu.hooks->settingsAction(page.value, OL_SETTINGS_RESET, nullptr, nullptr, menu.context) == OL_OK);
+		CHECK(stored.f == 1.0);
+	}
+	g_menu = nullptr;
+}
+
+// SETTINGS_APPLIED goes to the page's owner; an event with target 0 goes to everyone.
+void TestUiExtSettingsAppliedIsTargeted() {
+	SettingsMenu menu;
+	g_menu = &menu;
+	openloader::api::OlSession session;
+	MapConfig::Values values;
+	{
+		OpenServices services(session.Table(), session.Phase());
+		services.Connect(session);
+		services.SetUiExtConfig(std::make_unique<MapConfig>(values));
+		const ol_ui_ext_backend backend = MakeSettingsBackend();
+		UiHost ui_host;
+		CHECK(services.BindUiExt(&backend, nullptr, ui_host.Binding()) == OL_OK);
+		const ol_ui_ext_api* ext = UiExtTable(services);
+		CHECK(ext != nullptr && menu.hooks != nullptr);
+		if (ext == nullptr || menu.hooks == nullptr) return;
+
+		SettingsEvents owner;
+		SettingsEvents sibling;
+		SubscribeSettingsEvents(session, ol_plugin {71}, owner);
+		SubscribeSettingsEvents(session, ol_plugin {72}, sibling);
+		ol_settings_page page {};
+		CHECK(RegisterValuePage(ext, ol_plugin {71}, "Owner", page) == OL_OK);
+		CHECK(menu.hooks->settingsAction(page.value, OL_SETTINGS_APPLY, "value", "true", menu.context) == OL_OK);
+		CHECK(owner.applied.empty());
+		CHECK(menu.hooks->settingsAction(page.value, OL_SETTINGS_APPLY, nullptr, nullptr, menu.context) == OL_OK);
+		CHECK(sibling.applied.empty());
+		CHECK(owner.applied.size() == 1);
+		if (owner.applied.size() == 1) {
+			CHECK(owner.applied[0].page.value == page.value && owner.applied[0].action == OL_SETTINGS_APPLY);
+			CHECK(owner.applied[0].changed == 1);
+			CHECK(owner.applied[0].header.source.value == 0 && owner.applied[0].header.sequence != 0);
+		}
+
+		ol_uix_patch_op op {};
+		op.structSize = sizeof(op);
+		op.kind       = OL_PATCH_OP_HIDE;
+		op.path       = "Root/Gold";
+		ol_uix_layout_patch_desc patch {};
+		patch.structSize = sizeof(patch);
+		patch.layout     = "Inventory";
+		patch.opCount    = 1;
+		patch.ops        = &op;
+		ol_layout_patch handle {};
+		CHECK(ext->registerLayoutPatch(ol_plugin {71}, &patch, &handle) == OL_OK);
+		CHECK(owner.layouts == 1 && sibling.layouts == 1);
+		CHECK(owner.applied.size() == 1 && sibling.applied.empty());
+	}
+	g_menu = nullptr;
+}
+
+// A page without a title is named after its plugin.
+void TestUiExtPageTitleFallback() {
+	SettingsMenu menu;
+	g_menu = &menu;
+	openloader::api::OlSession session;
+	{
+		OpenServices services(session.Table(), session.Phase());
+		services.Connect(session);
+		const ol_ui_ext_backend backend = MakeSettingsBackend();
+		UiHost ui_host;
+		CHECK(services.BindUiExt(&backend, nullptr, ui_host.Binding()) == OL_OK);
+		const ol_ui_ext_api* ext = UiExtTable(services);
+		CHECK(ext != nullptr);
+		if (ext == nullptr) return;
+		ol_settings_page page {};
+		CHECK(RegisterValuePage(ext, ol_plugin {71}, nullptr, page) == OL_OK);
+		services.SetUiExtOwnerNameResolver([](uint64_t owner) { return "Plugin " + std::to_string(owner); });
+		CHECK(RegisterValuePage(ext, ol_plugin {71}, nullptr, page) == OL_OK);
+		CHECK(RegisterValuePage(ext, ol_plugin {72}, "Titled", page) == OL_OK);
+		CHECK(menu.added.size() == 3);
+		if (menu.added.size() == 3) {
+			CHECK(!menu.added[0].hasTitle);
+			CHECK(menu.added[1].hasTitle && menu.added[1].title == "Plugin 71");
+			CHECK(menu.added[2].title == "Titled");
+		}
+	}
+	g_menu = nullptr;
+}
+
+// Closing a plugin takes its pages, and only its pages, out of the host on the UI thread.
+void TestUiExtCloseRemovesPages() {
+	for (const bool offThread : {false, true}) {
+		SettingsMenu menu;
+		g_menu = &menu;
+		openloader::api::OlSession session;
+		MapConfig::Values values;
+		{
+			OpenServices services(session.Table(), session.Phase());
+			services.Connect(session);
+			services.SetUiExtConfig(std::make_unique<MapConfig>(values));
+			const ol_ui_ext_backend backend = MakeSettingsBackend();
+			UiHost ui_host;
+			CHECK(services.BindUiExt(&backend, nullptr, ui_host.Binding()) == OL_OK);
+			const ol_ui_ext_api* ext = UiExtTable(services);
+			CHECK(ext != nullptr && menu.hooks != nullptr);
+			if (ext == nullptr || menu.hooks == nullptr) return;
+			ol_settings_page first {};
+			ol_settings_page other {};
+			ol_settings_page second {};
+			CHECK(RegisterValuePage(ext, ol_plugin {71}, "First", first) == OL_OK);
+			CHECK(RegisterValuePage(ext, ol_plugin {72}, "Other", other) == OL_OK);
+			CHECK(RegisterValuePage(ext, ol_plugin {71}, "Second", second) == OL_OK);
+
+			if (offThread) {
+				std::thread([&] { session.DetachPlugin(ol_plugin {71}); }).join();
+				CHECK(menu.removed.empty());
+				ui_host.Run();
+			} else {
+				session.DetachPlugin(ol_plugin {71});
+			}
+			CHECK((menu.removed == std::vector<uint64_t> {second.value, first.value}));
+			CHECK(menu.offThread == 0);
+			services.RemovePlugin(ol_plugin {71});
+			ui_host.Run();
+			CHECK(menu.removed.size() == 2);
+
+			openloader::chat::detail::TextSink read(256);
+			CHECK(menu.hooks->settingValue(first.value, "value", read.view(), menu.context) == OL_ERR_STALE_HANDLE);
+			CHECK(menu.hooks->settingsAction(second.value, OL_SETTINGS_APPLY, "value", "true", menu.context)
+			      == OL_ERR_STALE_HANDLE);
+			CHECK(menu.hooks->settingsAction(other.value, OL_SETTINGS_APPLY, "value", "true", menu.context) == OL_OK);
+			CHECK(menu.hooks->settingsAction(other.value, OL_SETTINGS_APPLY, nullptr, nullptr, menu.context) == OL_OK);
+			CHECK(values.size() == 1);
+			ol_settings_page again {};
+			CHECK(RegisterValuePage(ext, ol_plugin {71}, "Again", again) == OL_ERR_STALE_HANDLE);
+		}
+		g_menu = nullptr;
+	}
 }
 
 } // namespace
@@ -1088,6 +1362,10 @@ int main(int argc, char** argv) {
 	    {"render_aspect_stacking", TestRenderAspectStacking},
 	    {"render_wrong_thread", TestRenderWrongThread},
 	    {"render_events_reach_session", TestRenderEventsReachSession},
+	    {"ui_ext_config", TestUiExtConfig},
+	    {"ui_ext_settings_applied_is_targeted", TestUiExtSettingsAppliedIsTargeted},
+	    {"ui_ext_page_title_fallback", TestUiExtPageTitleFallback},
+	    {"ui_ext_close_removes_pages", TestUiExtCloseRemovesPages},
 	};
 	const char* filter = argc > 1 ? argv[1] : nullptr;
 	bool ran = false;

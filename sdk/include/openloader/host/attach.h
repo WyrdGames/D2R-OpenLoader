@@ -244,8 +244,9 @@ typedef struct ol_host_attach_info {
     uint32_t reserved0;           /* must be 0; pads trailing fields to 8-byte boundary */
 } ol_host_attach_info;
 
-/* Defined in <openloader/host/backend/render_audio.h>; including it here would be circular. */
+/* Defined in <openloader/host/backend/render_audio.h> and <openloader/host/backend/ui_ext.h>; including them here would be circular. */
 struct ol_render_audio_backend;
+struct ol_ui_ext_backend;
 
 typedef struct ol_host_services {
     uint32_t structSize; /* >= OL_HOST_SERVICES_V1_SIZE */
@@ -256,6 +257,7 @@ typedef struct ol_host_services {
     ol_vfs_read_fn vfsRead;                  /* NULL = plain files only */
     ol_resolve_game_symbol_fn resolveGameSymbol; /* NULL = no game symbols */
     const struct ol_render_audio_backend* renderAudio; /* NULL = render/audio backend unavailable */
+    const struct ol_ui_ext_backend* uiExt; /* NULL = UI extension backend unavailable */
     /* Later versions append optional per-area backends here. */
 } ol_host_services;
 

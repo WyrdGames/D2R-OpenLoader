@@ -41,6 +41,8 @@ public:
 	void SetCallbackGuard(CallbackGuard guard, FaultFn onFault);
 
 	void Fire(const ol_event* event);
+	// Fire, but only to target's own subscriptions; a null target delivers nothing.
+	void FireTo(ol_plugin target, const ol_event& event) noexcept;
 	void FireAllLoaded(uint32_t loadedCount, uint32_t notLoadedCount);
 	void FireReady();
 	void FireShutdown();
@@ -96,7 +98,9 @@ private:
 	};
 	using SubscriberPtr = std::shared_ptr<Subscriber>;
 
-	std::vector<SubscriberPtr> GetSubscribers(uint32_t eventId) const;
+	// A null owner selects every plugin's subscriptions.
+	std::vector<SubscriberPtr> GetSubscribers(uint32_t eventId, ol_plugin owner) const;
+	void Deliver(const ol_event* event, ol_plugin owner);
 	void WaitForCallbacksLocked(std::unique_lock<std::mutex>& lock, const SubscriberPtr& sub);
 
 	mutable std::mutex mutex_;

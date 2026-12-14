@@ -13,6 +13,9 @@
 #include <atomic>
 #include <cstdint>
 #include <functional>
+#include <memory>
+#include <mutex>
+#include <string>
 #include <thread>
 
 namespace openloader::api {
@@ -27,7 +30,7 @@ struct ServiceTable {
 };
 
 // The service tables OpenLoaderCore serves to Open API plugins.
-class OpenServices {
+class OpenServices : private ui_ext::UiExtEvents {
 public:
 	// One log line (OL_LOG_*) from a service; may be empty.
 	using LogFn = std::function<void(uint32_t level, const char* line)>;
@@ -47,6 +50,13 @@ public:
 	void BindUi(const ol_ui_backend* backend, void* userData, const UiThread& ui);
 	// Serves OL_SERVICE_UI_EXT over the host's backend, on the same thread rule; see UiExtService::Bind for the results.
 	ol_result BindUiExt(const ol_ui_ext_backend* backend, void* userData, const UiThread& ui) noexcept;
+	// The plugins' config tables and display names behind UI-ext settings pages; set both before a plugin loads.
+	void SetUiExtConfig(std::unique_ptr<ui_ext::UiExtConfig> config) noexcept;
+	void SetUiExtOwnerNameResolver(std::function<std::string(uint64_t owner)> resolver) noexcept;
+	// Moves the bound UiThread to thread and keeps its post; without one only the render calls' thread changes.
+	void UpdateUiThreadId(std::thread::id thread) noexcept;
+	// Drops the UI-ext service's post and keeps its thread, so its teardown cannot wait on a closed queue.
+	void ClearUiThreadPost() noexcept;
 
 	// Serves OL_SERVICE_RENDER / OL_SERVICE_AUDIO over the host's backend, each only when the backend fills one of
 	// its slots, and applies the overrides already recorded (the user aspect too). Every backend call gets userData
@@ -75,12 +85,20 @@ public:
 	void RemovePlugin(ol_plugin plugin) noexcept;
 
 private:
+	void raise(uint64_t target, const ol_event* event) noexcept override;
+	// Fires a host event stamped with the session's sequence; a null target reaches every subscriber.
+	void FireHostEvent(ol_plugin target, const ol_event* event) noexcept;
+	void ApplyUiThread(const UiThread& ui);
+
 	const ol_core_api*      core_;
 	api::OlSession*         session_ = nullptr;
 	LogFn                   log_;
 	std::atomic<std::thread::id> renderAudioThread_ {};
 	frontend::v1::UiService      ui_;
 	frontend::v1::OverlayService overlay_;
+	std::mutex                   uiThreadMutex_;
+	UiThread                     uiThread_; // the last one bound
+	std::unique_ptr<ui_ext::UiExtConfig> uiExtConfig_; // uiExt_ borrows it, so it outlives uiExt_
 	ui_ext::UiExtService         uiExt_;
 	// Declared last: its bindings read the members above, so it goes first.
 	render_audio::RenderAudioService renderAudio_;

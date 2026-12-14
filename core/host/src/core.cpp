@@ -7,12 +7,15 @@
 #include <openloader/core/crash_dump.h>
 #include <openloader/core/load_order.h>
 #include <openloader/core/plugin_order.h>
+#include <openloader/core/toml_patch.h>
 #include <openloader/frontend/frontend.h>
 #include <openloader/gamedata/gamedata.h>
 #include <openloader/runtime/runtime_services.h>
+#include <openloader/ui_ext/ui_ext_service.h>
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
@@ -89,6 +92,40 @@ std::filesystem::path OpenDataDirectory(const PluginRuntime& runtime) {
 	return std::filesystem::path(runtime.pluginDirectory) / Widen(runtime.id);
 }
 
+// The typed value at a dotted key; a read never converts, so an integer stays an integer.
+ol_result ReadConfigValue(const ConfigDocument& doc, std::string_view key, ui_ext::ConfigValue& out) {
+	if (!doc.Has(key)) {
+		return OL_ERR_NOT_FOUND;
+	}
+	out = {};
+	if (const auto value = doc.GetBool(key); value.ok()) {
+		out.type = ui_ext::ConfigType::Bool;
+		out.b    = value.value;
+	} else if (const auto integer = doc.GetInt(key); integer.ok()) {
+		out.type = ui_ext::ConfigType::Int;
+		out.i    = integer.value;
+	} else if (const auto number = doc.GetDouble(key); number.ok()) {
+		out.type = ui_ext::ConfigType::Float;
+		out.f    = number.value;
+	} else if (auto text = doc.GetString(key); text.ok()) {
+		out.type = ui_ext::ConfigType::String;
+		out.s    = std::move(text.value);
+	} else {
+		return OL_ERR_TYPE_MISMATCH;
+	}
+	return OL_OK;
+}
+
+TomlPatchValue ToPatchValue(const ui_ext::ConfigValue& value) {
+	switch (value.type) {
+	case ui_ext::ConfigType::Bool: return value.b;
+	case ui_ext::ConfigType::Int: return value.i;
+	case ui_ext::ConfigType::Float: return value.f;
+	case ui_ext::ConfigType::String: break;
+	}
+	return value.s;
+}
+
 std::pair<std::string_view, std::string_view> SplitCommand(std::string_view input) {
 	size_t nameEnd = 0;
 	while (nameEnd < input.size() && input[nameEnd] != ' ' && input[nameEnd] != '\t') {
@@ -133,6 +170,42 @@ std::vector<OrderInput> BuildOrderInputs(const std::vector<PluginCandidate>& can
 }
 
 }
+
+class Core::UiExtConfigTables final : public ui_ext::UiExtConfig {
+public:
+	explicit UiExtConfigTables(Core& core) noexcept : core_(core) {}
+
+	ol_result get(uint64_t plugin, const std::string& key, ui_ext::ConfigValue& out) noexcept override {
+		try {
+			ConfigDocument  doc;
+			const ol_result rc = core_.ResolveOpenConfig(ol_plugin {plugin}, OL_CONFIG_PLUGIN, key.c_str(), doc);
+			return OL_FAILED(rc) ? rc : ReadConfigValue(doc, key, out);
+		} catch (...) {
+			return OL_ERR_INTERNAL;
+		}
+	}
+
+	ol_result set(uint64_t plugin, const std::string& key, const ui_ext::ConfigValue& value) noexcept override {
+		try {
+			// A float setting accepts an integer in the table, so applying it may make that key a float.
+			return core_.WriteOpenConfig(ol_plugin {plugin}, key.c_str(), value, true);
+		} catch (...) {
+			return OL_ERR_INTERNAL;
+		}
+	}
+
+	ol_result setBatch(uint64_t owner,
+	                   const std::vector<std::pair<std::string, ui_ext::ConfigValue>>& entries) noexcept override {
+		try {
+			return core_.WriteOpenConfigEntries(ol_plugin {owner}, entries, true);
+		} catch (...) {
+			return OL_ERR_INTERNAL;
+		}
+	}
+
+private:
+	Core& core_;
+};
 
 std::vector<OwnerKey> OrderOwnersForUnload(const std::vector<OwnerKey>&                      reverseLoadOrder,
                                            const std::vector<std::pair<OwnerKey, OwnerKey>>& edges) {
@@ -222,10 +295,24 @@ Core::Core(CoreOptions options)
 		                                     size_t* outLength) {
 			return OpenConfigGetString(self, scope, key, buffer, capacity, outLength);
 		};
+		openApi_->onConfigSetBool = [this](ol_plugin self, const char* key, int32_t value) {
+			return OpenConfigSetBool(self, key, value);
+		};
+		openApi_->onConfigSetInt = [this](ol_plugin self, const char* key, int64_t value) {
+			return OpenConfigSetInt(self, key, value);
+		};
+		openApi_->onConfigSetFloat = [this](ol_plugin self, const char* key, double value) {
+			return OpenConfigSetFloat(self, key, value);
+		};
+		openApi_->onConfigSetString = [this](ol_plugin self, const char* key, const char* value) {
+			return OpenConfigSetString(self, key, value);
+		};
 		openServices_ = std::make_unique<OpenServices>(openApi_->Table(), openApi_->Phase(), [this](uint32_t level, const char* line) {
 			log_->Write(level == OL_LOG_ERROR ? LogLevel::Error : level == OL_LOG_WARN ? LogLevel::Warn : LogLevel::Info, line);
 		});
 		openServices_->Connect(*openApi_);
+		openServices_->SetUiExtConfig(std::make_unique<UiExtConfigTables>(*this));
+		openServices_->SetUiExtOwnerNameResolver([this](uint64_t owner) { return ResolveOpenPluginDisplayName(owner); });
 		openServices_->SetOverlayCallbackGuard(
 		    [](ol_draw_fn callback, const ol_draw_context* dc, void* userData, api::FaultCapture* fault) noexcept {
 			    return detail::GuardedOverlayDraw(callback, dc, userData, fault) == detail::CallStatus::Ok;
@@ -787,6 +874,14 @@ void Core::SetRenderAudioUiThread(std::thread::id thread) noexcept {
 	openServices_->SetRenderAudioUiThread(thread);
 }
 
+void Core::SetUiThreadId(std::thread::id thread) noexcept {
+	openServices_->UpdateUiThreadId(thread);
+}
+
+void Core::ClearUiThreadPost() noexcept {
+	openServices_->ClearUiThreadPost();
+}
+
 bool Core::QuiesceOpenPlugin(PluginRuntime& runtime) {
 	openServices_->QuiescePlugin(runtime.openHandle);
 	if (openApi_->QuiescePlugin(runtime.openHandle)) {
@@ -866,9 +961,13 @@ ol_result Core::ResolveOpenConfig(ol_plugin self, uint32_t scope, const char* ke
 	if (scope != OL_CONFIG_PLUGIN) {
 		return OL_ERR_INVALID_ARG;
 	}
-	if (!runtime->configPath.empty()) {
-		std::lock_guard lock(runtime->configMutex);
-		const ConfigDocument pluginDoc = ConfigDocument::ReadFile(std::filesystem::path(runtime->configPath));
+	std::lock_guard lock(runtime->configMutex);
+	return LookupPluginConfig(*runtime, key, outDoc);
+}
+
+ol_result Core::LookupPluginConfig(const PluginRuntime& runtime, const char* key, ConfigDocument& outDoc) const {
+	if (!runtime.configPath.empty()) {
+		const ConfigDocument pluginDoc = ConfigDocument::ReadFile(std::filesystem::path(runtime.configPath));
 		if (!pluginDoc.ok()) {
 			return OL_ERR_INTERNAL;
 		}
@@ -883,12 +982,12 @@ ol_result Core::ResolveOpenConfig(ol_plugin self, uint32_t scope, const char* ke
 			return OL_ERR_INTERNAL;
 		}
 		if (!host.fileMissing()) {
-			const ConfigDocument direct = host.Subtable(runtime->id);
+			const ConfigDocument direct = host.Subtable(runtime.id);
 			if (!direct.fileMissing() && direct.Has(key)) {
 				outDoc = direct;
 				return OL_OK;
 			}
-			const ConfigDocument underPlugins = host.Subtable("plugins").Subtable(runtime->id);
+			const ConfigDocument underPlugins = host.Subtable("plugins").Subtable(runtime.id);
 			if (!underPlugins.fileMissing() && underPlugins.Has(key)) {
 				outDoc = underPlugins;
 				return OL_OK;
@@ -964,6 +1063,103 @@ ol_result Core::OpenConfigGetString(ol_plugin self, uint32_t scope, const char* 
 		return CopyOut(val.value, buffer, capacity, outLength);
 	}
 	return val.status == ConfigStatus::Missing ? OL_ERR_NOT_FOUND : OL_ERR_TYPE_MISMATCH;
+}
+
+ol_result Core::OpenConfigSetBool(ol_plugin self, const char* key, int32_t value) {
+	ui_ext::ConfigValue typed;
+	typed.type = ui_ext::ConfigType::Bool;
+	typed.b    = value != 0;
+	return WriteOpenConfig(self, key, typed, false);
+}
+
+ol_result Core::OpenConfigSetInt(ol_plugin self, const char* key, int64_t value) {
+	ui_ext::ConfigValue typed;
+	typed.type = ui_ext::ConfigType::Int;
+	typed.i    = value;
+	return WriteOpenConfig(self, key, typed, false);
+}
+
+ol_result Core::OpenConfigSetFloat(ol_plugin self, const char* key, double value) {
+	ui_ext::ConfigValue typed;
+	typed.type = ui_ext::ConfigType::Float;
+	typed.f    = value;
+	return WriteOpenConfig(self, key, typed, false);
+}
+
+ol_result Core::OpenConfigSetString(ol_plugin self, const char* key, const char* value) {
+	if (value == nullptr) {
+		return OL_ERR_INVALID_ARG;
+	}
+	ui_ext::ConfigValue typed;
+	typed.type = ui_ext::ConfigType::String;
+	typed.s    = value;
+	return WriteOpenConfig(self, key, typed, false);
+}
+
+ol_result Core::WriteOpenConfig(ol_plugin self, const char* key, const ui_ext::ConfigValue& value, bool floatReplacesInt) {
+	if (key == nullptr) {
+		return OL_ERR_INVALID_ARG;
+	}
+	const std::pair<std::string, ui_ext::ConfigValue> entry {key, value};
+	return WriteOpenConfigEntries(self, {&entry, 1}, floatReplacesInt);
+}
+
+ol_result Core::WriteOpenConfigEntries(ol_plugin self, std::span<const std::pair<std::string, ui_ext::ConfigValue>> entries,
+                                       bool floatReplacesInt) {
+	std::vector<TomlPatchEntry> edits;
+	edits.reserve(entries.size());
+	for (const auto& [key, value] : entries) {
+		const std::string_view path(key);
+		if (path.empty() || path.front() == '.' || path.back() == '.' || path.find("..") != std::string_view::npos) {
+			return OL_ERR_INVALID_ARG;
+		}
+		if (value.type == ui_ext::ConfigType::Float && !std::isfinite(value.f)) {
+			return OL_ERR_INVALID_ARG;
+		}
+		// The dotted path reads resolve: everything before the last dot names the table.
+		const size_t dot = path.rfind('.');
+		edits.push_back({std::string(path.substr(0, dot == std::string_view::npos ? 0 : dot)),
+		                 std::string(path.substr(dot == std::string_view::npos ? 0 : dot + 1)), ToPatchValue(value)});
+	}
+	const auto runtime = ResolveOpenRuntime(self);
+	if (!runtime) {
+		return OL_ERR_STALE_HANDLE;
+	}
+	if (runtime->configPath.empty()) {
+		return OL_ERR_UNAVAILABLE;
+	}
+
+	std::lock_guard lock(runtime->configMutex);
+	for (const auto& [key, value] : entries) {
+		ConfigDocument      current;
+		const ol_result     found = LookupPluginConfig(*runtime, key.c_str(), current);
+		ui_ext::ConfigValue now;
+		if (found == OL_OK) {
+			const bool sameType = ReadConfigValue(current, key, now) == OL_OK
+			                      && (now.type == value.type
+			                          || (floatReplacesInt && now.type == ui_ext::ConfigType::Int
+			                              && value.type == ui_ext::ConfigType::Float));
+			if (!sameType) {
+				return OL_ERR_TYPE_MISMATCH;
+			}
+		} else if (found != OL_ERR_NOT_FOUND) {
+			return found;
+		}
+	}
+	std::string error;
+	if (!WritePatchedTomlAtomic(std::filesystem::path(runtime->configPath), edits, error)) {
+		log_->Write(LogLevel::Error, "OL-CONFIG-WRITE plugin=" + runtime->id + " " + error);
+		return OL_ERR_INTERNAL;
+	}
+	return OL_OK;
+}
+
+std::string Core::ResolveOpenPluginDisplayName(uint64_t owner) const {
+	const auto runtime = ResolveOpenRuntime(ol_plugin {owner});
+	if (!runtime) {
+		return {};
+	}
+	return !runtime->name.empty() ? runtime->name : runtime->id;
 }
 
 LoadReport Core::LoadPluginDirectory(const DirectoryLoadRequest& request) {

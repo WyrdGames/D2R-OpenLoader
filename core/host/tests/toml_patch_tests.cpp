@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -257,6 +258,51 @@ void TestInvalidInputsRejected() {
 	CHECK(!error.empty());
 }
 
+void TestFloatValues() {
+	const std::vector<TomlPatchEntry> edits = {
+		{"core", "scale", 0.75},
+		{"core", "whole", 1.0},
+		{"core", "tenth", 0.3},
+		{"core", "sum", 0.1 + 0.2},
+		{"core", "negative_zero", -0.0},
+		{"core", "round", 100000.0},
+		{"core", "huge", 1e300},
+		{"core", "tiny", 1e-7},
+	};
+
+	std::string out;
+	std::string error;
+	CHECK(PatchTomlText("", edits, out, error));
+	CHECK(error.empty());
+	CHECK_EQ(out, std::string("[core]\nscale = 0.75\nwhole = 1.0\ntenth = 0.3\nsum = 0.30000000000000004\n"
+	                          "negative_zero = -0.0\nround = 100000.0\nhuge = 1e+300\ntiny = 1e-07\n"));
+
+	const std::vector<TomlPatchEntry> update = {
+		{"core", "scale", 2.0},
+		{"core", "added", 1.5},
+	};
+	CHECK(PatchTomlText("[core]\nscale = 0.5 # keep\ncount = 3\n", update, out, error));
+	CHECK_EQ(out, std::string("[core]\nscale = 2.0 # keep\ncount = 3\nadded = 1.5\n"));
+}
+
+void TestNonFiniteFloatsRejected() {
+	ScopedTempDir temp;
+	const auto    file = temp.path / "new" / "settings.toml";
+
+	for (const double value : {std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::infinity(),
+	                           -std::numeric_limits<double>::infinity()}) {
+		const std::vector<TomlPatchEntry> edits = {{"core", "scale", value}};
+		std::string                       out   = "untouched";
+		std::string                       error;
+		CHECK(!PatchTomlText("", edits, out, error));
+		CHECK(!error.empty());
+		CHECK_EQ(out, std::string("untouched"));
+		CHECK(!WritePatchedTomlAtomic(file, edits, error));
+		CHECK(!error.empty());
+		CHECK(!std::filesystem::exists(file.parent_path()));
+	}
+}
+
 void TestWritePatchedTomlAtomic() {
 	ScopedTempDir temp;
 	const auto    nestedFile = temp.path / "a" / "b" / "settings.toml";
@@ -303,6 +349,8 @@ int main() {
 	TestCrlfAndBomPreservation();
 	TestDuplicateEditsLastWins();
 	TestInvalidInputsRejected();
+	TestFloatValues();
+	TestNonFiniteFloatsRejected();
 	TestWritePatchedTomlAtomic();
 	std::printf("toml_patch_tests: all tests passed\n");
 	return 0;

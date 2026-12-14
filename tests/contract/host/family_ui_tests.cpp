@@ -6,7 +6,10 @@
 
 #include <compose.h>
 
+#include <openloader/api/ol_dispatch.h>
 #include <openloader/backup/backup_manager.h>
+#include <openloader/client/ui_ext.h>
+#include <openloader/core/config.h>
 #include <openloader/core/core_event_hub.h>
 #include <openloader/core/host_session.h>
 #include <openloader/core/multiplayer_ui.h>
@@ -16,6 +19,7 @@
 #include <openloader/core/settings_ui_layout.h>
 #include <openloader/core/tcpip_launch.h>
 #include <openloader/frontend/input.h>
+#include <openloader/host/backend/ui_ext.h>
 #include <openloader/runtime/runtime_services.h>
 
 #include <D2RLPlugin/panels.h>
@@ -34,6 +38,7 @@
 #include <set>
 #include <vector>
 
+#include "../../../services/chat/src/text_sink.h"
 #include "panel_widget_game.h"
 #include "seam_fakes.h"
 #include "test_support.h"
@@ -147,6 +152,9 @@ bool    g_charSelectPresent = false;
 bool    g_charSelectDirectTabs = false;
 bool    g_onlineSettingsPresent = false;
 bool    g_olSettingsPanelPresent = false;
+bool    g_extPluginWidgetsPresent = false;
+// The Extensions tab's plugin settings widgets, made the first time the host looks one up.
+std::map<std::string, Widget> g_extWidgets;
 bool    g_mainMenuPresent = false;
 bool    g_mpPanelPresent = false;
 bool    g_selectedOfflineCharPresent = false;
@@ -343,6 +351,15 @@ void* FindChild(void* widget, const char* name) {
 		if (std::strcmp(name, "ExtOpenGlobalPluginsBtn") == 0) {
 			return &g_olExtOpenGlobalPluginsBtn;
 		}
+		if (g_extPluginWidgetsPresent
+		    && (std::strncmp(name, "ExtPlg", 6) == 0 || std::strncmp(name, "Row ExtPlg", 10) == 0)) {
+			const auto [it, added] = g_extWidgets.try_emplace(name);
+			if (added) {
+				it->second.vtable = g_vtable;
+				it->second.parent = &g_olExtensionsTab;
+			}
+			return &it->second;
+		}
 		return nullptr;
 	}
 	if (widget == &g_olBackupTab) {
@@ -527,6 +544,8 @@ void Reset() {
 	g_charSelectDirectTabs = false;
 	g_onlineSettingsPresent = false;
 	g_olSettingsPanelPresent = false;
+	g_extPluginWidgetsPresent = false;
+	g_extWidgets.clear();
 	g_mainMenuPresent = false;
 	g_mpPanelPresent = false;
 	g_selectedOfflineCharPresent = false;
@@ -958,6 +977,8 @@ public:
 	bool hasPostToGameThread() const noexcept override { return false; }
 	bool hasVfsRead() const noexcept override { return false; }
 	bool hasGameSymbols() const noexcept override { return hasSymbols; }
+	const ol_ui_ext_backend* uiExtBackend = nullptr;
+	const ol_ui_ext_backend* uiExt() const noexcept override { return uiExtBackend; }
 	int32_t resolveGameSymbol(const char* name, ol_symbol_kind_t, uint64_t* out) noexcept override {
 		const auto it = symbols.find(name);
 		if (!hasSymbols || it == symbols.end()) {
@@ -982,7 +1003,29 @@ struct SessionOptions {
 	bool bindKeyState = false;
 	bool bindUi       = false;
 	bool bindImGui    = false;
+	// The host has a UI-ext table and two Open API plugins, so settings pages can be registered.
+	bool pluginSettings = false;
+	bool keepFiles      = false; // the files of an earlier session of this name stay
 };
+
+// The hooks the core handed to the host's UI-ext table.
+struct UiExtHostHooks {
+	const ol_ui_ext_core_hooks* hooks   = nullptr;
+	void*                       context = nullptr;
+} g_uiExtHooks;
+
+const ol_ui_ext_backend* HostUiExtBackend() {
+	static const ol_ui_ext_backend backend = [] {
+		ol_ui_ext_backend out {};
+		out.structSize = sizeof(out);
+		out.bindCore   = [](const ol_ui_ext_core_hooks* hooks, void* context, void*) OL_NOEXCEPT -> int32_t {
+			g_uiExtHooks = {hooks, context};
+			return OL_OK;
+		};
+		return out;
+	}();
+	return &backend;
+}
 
 struct Session;
 Session* g_session = nullptr;
@@ -1005,10 +1048,22 @@ struct Session {
 	Session(const std::string& name, SessionOptions options) {
 		root = fs::path(FAMILY_UI_WORK_DIR) / name;
 		std::error_code error;
-		fs::remove_all(root, error);
+		if (!options.keepFiles) {
+			fs::remove_all(root, error);
+		}
 		fs::create_directories(root / L"plugins");
-		std::ofstream(root / L"OpenLoader.toml");
-		openloader::test::CopyFile(FAMILY_UI_FIXTURE_DLL, root / L"plugins" / L"input.dll");
+		std::ofstream(root / L"OpenLoader.toml", std::ios::app);
+		if (options.pluginSettings) {
+			host.uiExtBackend = HostUiExtBackend();
+			g_uiExtHooks      = {};
+		}
+		if (!options.keepFiles) { // the earlier session's modules stay mapped
+			openloader::test::CopyFile(FAMILY_UI_FIXTURE_DLL, root / L"plugins" / L"input.dll");
+			if (options.pluginSettings) {
+				openloader::test::CopyFile(FAMILY_UI_OPEN_PLUGIN_DLL, root / L"plugins" / L"open_good.dll");
+				openloader::test::CopyFile(FAMILY_UI_OPEN_SIBLING_DLL, root / L"plugins" / L"open_second.dll");
+			}
+		}
 		pluginDirText             = core::Narrow((root / L"plugins").wstring());
 		configText                = core::Narrow((root / L"OpenLoader.toml").wstring());
 		snapshot.interfaceVersion = 1;
@@ -2726,6 +2781,879 @@ void MultiplayerJoinSocket() {
 	CHECK_EQ(modal.Banner(), std::string());
 }
 
+
+// ---- plugin settings pages on the Extensions tab -----------------------------
+
+constexpr const char* kOwnerPlugin   = "open.good";
+constexpr const char* kSiblingPlugin = "open.second";
+
+struct SettingsApplied {
+	std::vector<ol_event_settings> events;
+};
+
+void OL_CALL OnSettingsApplied(const ol_event* event, void* userData) OL_NOEXCEPT {
+	ol_event_settings copy {};
+	std::memcpy(&copy, event, sizeof(copy));
+	static_cast<SettingsApplied*>(userData)->events.push_back(copy);
+}
+
+void OL_CALL FaultingSettingsApplied(const ol_event*, void*) OL_NOEXCEPT {
+	*static_cast<volatile int*>(nullptr) = 5;
+}
+
+ol_uix_setting_desc Setting(uint32_t kind, const char* key, const char* label, const char* def = nullptr,
+                            uint32_t flags = 0, double min = 0, double max = 0, double step = 0) {
+	ol_uix_setting_desc out {};
+	out.structSize   = sizeof(out);
+	out.kind         = kind;
+	out.key          = key;
+	out.label        = label;
+	out.defaultValue = def;
+	out.flags        = flags;
+	out.minValue     = min;
+	out.maxValue     = max;
+	out.step         = step;
+	return out;
+}
+
+const char* const kModeChoices[] = {"small", "large"};
+const char* const kModeLabels[]  = {"Small", "Large"};
+
+// 13 shown settings (two groups) and one advanced one; the on-screen slot is the index here.
+std::vector<ol_uix_setting_desc> OwnerSettings() {
+	std::vector<ol_uix_setting_desc> out {
+	    Setting(OL_SETTING_HEADER, nullptr, "General"),
+	    Setting(OL_SETTING_BOOL, "on", "Enabled", "false"),
+	    Setting(OL_SETTING_INT, "count", "Count", "3", 0, 1, 10, 2),
+	    Setting(OL_SETTING_INT, "free", "Free Count", "5", 0, 1, 100, 0),
+	    Setting(OL_SETTING_FLOAT, "alpha", "Alpha", "0.1", 0, 0, 1, 0.1),
+	    Setting(OL_SETTING_FLOAT, "scale", "Scale", "1.5", 0, 1, 100, 0),
+	    Setting(OL_SETTING_CHOICE, "mode", "Mode", "\"small\""),
+	    Setting(OL_SETTING_STRING, "name", "Name", "\"abc\""),
+	    Setting(OL_SETTING_COLOR, "color", "Color", "0xFF00FF00"),
+	    Setting(OL_SETTING_HOTKEY, "hotkey", "Hotkey", "\"F12\""),
+	    Setting(OL_SETTING_BOOL, "locked", "Locked", "true", OL_SETTING_FLAG_READONLY),
+	    Setting(OL_SETTING_BOOL, "restart", "Needs Restart", "false", OL_SETTING_FLAG_RESTART),
+	    Setting(OL_SETTING_BOOL, "extra", "Extra", "false"),
+	    Setting(OL_SETTING_BOOL, "advanced", "Advanced", "true", OL_SETTING_FLAG_ADVANCED),
+	};
+	out[1].help        = "turn it on";
+	out[6].choices     = kModeChoices;
+	out[6].choiceLabels = kModeLabels;
+	out[6].choiceCount = 2;
+	return out;
+}
+
+std::vector<ol_uix_setting_desc> SiblingSettings() {
+	return {Setting(OL_SETTING_BOOL, "on", "Sibling Switch", "false")};
+}
+
+// A session at the frontend with the Extensions tab's plugin widgets, and the registering plugins' view of it.
+struct PluginSettingsSession {
+	SettingsApplied ownerEvents;
+	SettingsApplied siblingEvents;
+	Session         s;
+	uint64_t        frame = 1;
+
+	explicit PluginSettingsSession(const std::string& name, bool keepFiles = false)
+		: s(name, SessionOptions {.bindUi = true, .pluginSettings = true, .keepFiles = keepFiles}) {
+		s.Attach();
+		fake_game::g_extPluginWidgetsPresent = true;
+		Subscribe(kOwnerPlugin, OnSettingsApplied, &ownerEvents);
+		Subscribe(kSiblingPlugin, OnSettingsApplied, &siblingEvents);
+		CHECK(g_uiExtHooks.hooks != nullptr);
+	}
+
+	[[nodiscard]] api::OlSession& OpenApi() const { return s.Host().CoreRef().OpenApi(); }
+
+	[[nodiscard]] ol_plugin Plugin(const char* id) const {
+		const auto record = OpenApi().FindPlugin(id);
+		CHECK(record.has_value());
+		return record->handle;
+	}
+
+	void Subscribe(const char* id, ol_event_fn callback, void* userData) const {
+		ol_subscription sub {};
+		CHECK_EQ(OpenApi().Events().Subscribe(Plugin(id), OL_EVENT_SETTINGS_APPLIED, OL_THREAD_ANY, 0, callback, userData,
+		                                      &sub),
+		         static_cast<ol_result>(OL_OK));
+	}
+
+	[[nodiscard]] const ol_ui_ext_api* Ext(const char* id) const {
+		const void* table = nullptr;
+		CHECK_EQ(OpenApi().Table().queryService(Plugin(id), OL_SERVICE_UI_EXT, OL_UI_EXT_VERSION, &table),
+		         static_cast<ol_result>(OL_OK));
+		return static_cast<const ol_ui_ext_api*>(table);
+	}
+
+	ol_settings_page Register(const char* id, const std::vector<ol_uix_setting_desc>& settings, const char* title) const {
+		ol_uix_settings_page_desc desc {};
+		desc.structSize   = sizeof(desc);
+		desc.title        = title;
+		desc.settingCount = static_cast<uint32_t>(settings.size());
+		desc.settings     = settings.data();
+		ol_settings_page page {};
+		CHECK_EQ(Ext(id)->registerSettingsPage(Plugin(id), &desc, &page), static_cast<ol_result>(OL_OK));
+		return page;
+	}
+
+	void Remove(const char* id, ol_settings_page page) const {
+		CHECK_EQ(Ext(id)->removeSettingsPage(Plugin(id), page), static_cast<ol_result>(OL_OK));
+	}
+
+	void Frame(int count = 1) {
+		for (int i = 0; i < count; ++i) {
+			s.UiFrame(frame++);
+		}
+	}
+
+	void SetSettingsMenuVisible(bool visible) const {
+		fake_game::g_onlineSettingsPresent   = true;
+		fake_game::g_olSettingsPanelPresent  = true;
+		fake_game::g_onlineSettings.visible  = visible;
+		fake_game::g_onlineSettings.active   = visible;
+		fake_game::g_olSettingsPanel.visible = visible;
+		fake_game::g_olSettingsPanel.active  = visible;
+	}
+
+	void OpenExtensionsTab() {
+		SetSettingsMenuVisible(true);
+		Frame();
+		Send("Tab3");
+		Frame();
+	}
+
+	void ClosePanel() {
+		SetSettingsMenuVisible(false);
+		Frame();
+	}
+
+	// As a settings panel button sends it.
+	void Send(const std::string& command) {
+		const std::string text    = "OLSettings:" + command;
+		auto              message = NativeMessage("PanelManager", "OpenPanel", text.c_str());
+		CHECK(s.Host().Events().onUiMessage(&message));
+	}
+
+	void SetDraft(const std::string& slotAndValue) {
+		auto message = NativeMessage("OpenLoaderSettings", "SetPluginDraft", slotAndValue.c_str());
+		CHECK(s.Host().Events().onUiMessage(&message));
+	}
+
+	void Key(uint32_t vk) const { CHECK(s.Host().Events().onKeyEvent(vk, true)); }
+
+	void TypeKeys(int backspaces, const std::string& text) {
+		for (int i = 0; i < backspaces; ++i) Key(VK_BACK);
+		for (const char c : text) {
+			Key(c >= 'a' && c <= 'z' ? static_cast<uint32_t>(c - 'a' + 'A') : static_cast<uint32_t>(c));
+		}
+		Frame();
+	}
+};
+
+bool Has(const std::string& widget) {
+	return fake_game::g_extWidgets.contains(widget);
+}
+
+const fake_game::Widget& Widget(const std::string& name) {
+	const auto it = fake_game::g_extWidgets.find(name);
+	if (it == fake_game::g_extWidgets.end()) {
+		std::fprintf(stderr, "widget never looked up: %s\n", name.c_str());
+	}
+	CHECK(it != fake_game::g_extWidgets.end());
+	return it->second;
+}
+
+bool Visible(const std::string& name) {
+	return Widget(name).visible != 0;
+}
+
+std::string TextOf(const std::string& name) {
+	return fake_game::g_textBoxTexts[&Widget(name)];
+}
+
+std::string Banner() {
+	return fake_game::g_olStatusBanner.visible != 0 ? fake_game::g_textBoxTexts[&fake_game::g_olStatusBanner]
+	                                               : std::string();
+}
+
+bool ApplyEnabled() {
+	return fake_game::g_olAcceptBtn.disabled == 0;
+}
+
+std::string Slot(size_t slot, const char* part) {
+	return "ExtPlgSlot" + std::to_string(slot) + part;
+}
+
+std::string SlotValue(size_t slot) {
+	return TextOf(Slot(slot, "Value"));
+}
+
+bool Focusable(const fake_game::Widget& w) {
+	return w.visible != 0 && w.active != 0;
+}
+
+bool ArrowsEnabled(const std::string& base) {
+	return Widget(base + "Left").disabled == 0 && Widget(base + "Right").disabled == 0;
+}
+
+// Every linked control stays shown and active, and the shown slots run from 0 with no gap.
+void CheckNoFocusDeadEnds(size_t shownSlots) {
+	CHECK(Focusable(fake_game::g_olExtOpenModPluginsBtn));
+	CHECK(Focusable(fake_game::g_olExtOpenGlobalPluginsBtn));
+	for (const char* name :
+	     {"ExtPlgPageLeft", "ExtPlgPageRight", "ExtPlgSectionLeft", "ExtPlgSectionRight", "ExtPlgShowAdvanced"}) {
+		if (!Focusable(Widget(name))) {
+			std::fprintf(stderr, "focus dead end: %s\n", name);
+		}
+		CHECK(Focusable(Widget(name)));
+	}
+	for (size_t i = 0; i < core::kMaxExtensionPluginSettingSlots; ++i) {
+		CHECK_EQ(Visible("ExtPlgSlotRow" + std::to_string(i)), i < shownSlots);
+		if (i < shownSlots) {
+			CHECK(Focusable(Widget(Slot(i, "Left"))));
+			CHECK(Focusable(Widget(Slot(i, "Right"))));
+		}
+	}
+}
+
+void CheckNoSettingsPages() {
+	CHECK_EQ(TextOf("ExtPlgPageValue"), std::string("No plugin settings"));
+	CHECK(!ArrowsEnabled("ExtPlgPage"));
+	CHECK_EQ(TextOf("ExtPlgSectionValue"), std::string("1 / 1"));
+	CHECK(!ArrowsEnabled("ExtPlgSection"));
+	CHECK_EQ(int {Widget("ExtPlgShowAdvanced").disabled}, 1);
+	CheckNoFocusDeadEnds(0);
+}
+
+std::string FileText(const fs::path& path) {
+	std::ifstream in(path, std::ios::binary);
+	return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+}
+
+fs::path PluginConfig(const Session& s, const char* id) {
+	return s.root / L"config" / (core::Widen(id) + L".toml");
+}
+
+void SettingsUiPluginWidgets() {
+	PluginSettingsSession t("settings_ui_plugin_widgets");
+	// No page yet: the page row says so, and no footer to apply with.
+	t.OpenExtensionsTab();
+	CheckNoSettingsPages();
+	CHECK_EQ(int {fake_game::g_olFooterBar.visible}, 0);
+
+	(void)t.Register(kOwnerPlugin, OwnerSettings(), "Owner Page");
+	(void)t.Register(kSiblingPlugin, SiblingSettings(), nullptr);
+	t.Frame();
+	CHECK_EQ(int {fake_game::g_olFooterBar.visible}, 1);
+	CHECK(!ApplyEnabled());
+	CHECK_EQ(TextOf("ExtPlgPageValue"), std::string("Owner Page (1/2)"));
+	CHECK(ArrowsEnabled("ExtPlgPage"));
+	CHECK(fake_game::g_widgetFocusCalls.back() == &Widget("ExtPlgPageLeft"));
+	CheckNoFocusDeadEnds(12);
+
+	// A header passes focus through with its arrows greyed out.
+	CHECK_EQ(TextOf(Slot(0, "Label")), std::string("General"));
+	CHECK_EQ(SlotValue(0), std::string());
+	CHECK(!ArrowsEnabled(Slot(0, "")));
+	CHECK_EQ(TextOf(Slot(1, "Label")), std::string("Enabled"));
+	CHECK_EQ(SlotValue(1), std::string("OFF"));
+	CHECK(ArrowsEnabled(Slot(1, "")));
+	CHECK_EQ(SlotValue(2), std::string("3"));
+	CHECK_EQ(TextOf(Slot(3, "Label")), std::string("Free Count"));
+	CHECK_EQ(SlotValue(3), std::string("[EDIT] 5"));
+	CHECK(ArrowsEnabled(Slot(3, "")));
+	CHECK_EQ(SlotValue(4), std::string("0.1"));
+	CHECK_EQ(SlotValue(5), std::string("[EDIT] 1.5"));
+	CHECK_EQ(SlotValue(6), std::string("Small"));
+	CHECK_EQ(SlotValue(7), std::string("[EDIT] abc"));
+	CHECK_EQ(SlotValue(8), std::string("#00FF00"));
+	CHECK_EQ(SlotValue(9), std::string("F12"));
+	CHECK_EQ(TextOf(Slot(10, "Label")), std::string("Locked [Read-Only]"));
+	CHECK_EQ(SlotValue(10), std::string("ON"));
+	CHECK(!ArrowsEnabled(Slot(10, "")));
+	CHECK_EQ(TextOf(Slot(11, "Label")), std::string("Needs Restart *"));
+	CHECK(Visible("ExtPlgRestartNoteRow"));
+	CHECK(Visible("ExtPlgHelpRow"));
+	CHECK_EQ(TextOf("ExtPlgHelp"), std::string("Enabled: turn it on"));
+
+	// Two groups of twelve slots, and the advanced setting only on request.
+	CHECK_EQ(TextOf("ExtPlgSectionValue"), std::string("1 / 2"));
+	CHECK(ArrowsEnabled("ExtPlgSection"));
+	CHECK_EQ(int {Widget("ExtPlgShowAdvanced").disabled}, 0);
+	t.Send("Step_PluginSection_Inc");
+	t.Frame();
+	CHECK_EQ(TextOf("ExtPlgSectionValue"), std::string("2 / 2"));
+	CHECK_EQ(TextOf(Slot(0, "Label")), std::string("Extra"));
+	CheckNoFocusDeadEnds(1);
+	t.Send("Toggle_PluginShowAdvanced");
+	t.Frame();
+	CHECK_EQ(TextOf(Slot(1, "Label")), std::string("Advanced"));
+	CheckNoFocusDeadEnds(2);
+
+	// The other page, named after its plugin: one group and nothing advanced, still in the focus chain.
+	t.Send("Step_PluginPage_Inc");
+	t.Frame();
+	CHECK_EQ(TextOf("ExtPlgPageValue"), std::string("Open Fixture (2/2)"));
+	CHECK_EQ(TextOf(Slot(0, "Label")), std::string("Sibling Switch"));
+	CHECK_EQ(TextOf("ExtPlgSectionValue"), std::string("1 / 1"));
+	CHECK(!ArrowsEnabled("ExtPlgSection"));
+	CHECK_EQ(int {Widget("ExtPlgShowAdvanced").disabled}, 1);
+	CHECK(!Visible("ExtPlgRestartNoteRow"));
+	CHECK(!Visible("ExtPlgHelpRow"));
+	CheckNoFocusDeadEnds(1);
+	t.Send("Step_PluginPage_Dec");
+	t.Frame();
+	CHECK_EQ(TextOf("ExtPlgPageValue"), std::string("Owner Page (1/2)"));
+
+	// Every widget the sync looks up exists in both layouts.
+	for (const char* path : {core::kSettingsPanelVirtualPath, core::kSettingsPanelControllerVirtualPath}) {
+		const std::string json = ReadVirtualLayout(t.s, path);
+		for (const auto& [name, widget] : fake_game::g_extWidgets) {
+			// The unchecked image is optional: the layouts draw it with the button itself.
+			if (!name.ends_with("Unchecked") && json.find("\"name\":\"" + name + "\"") == std::string::npos) {
+				std::fprintf(stderr, "missing from %s: %s\n", path, name.c_str());
+				CHECK(false);
+			}
+		}
+	}
+	CHECK(Has(Slot(11, "Right")));
+}
+
+// Each slot is one carousel: the arrows flip bools, step values, and open free-entry values for typing.
+// Posts a key message to the UI thread's own queue and pumps it as the game's loop does, without dispatching.
+UINT PumpKeyMessage(HWND window, UINT message, uint32_t vk, bool altChord = false) {
+	const bool   up     = message == WM_KEYUP || message == WM_SYSKEYUP;
+	const LPARAM lParam = static_cast<LPARAM>(1u | (MapVirtualKeyW(vk, MAPVK_VK_TO_VSC) << 16)
+	                                          | (altChord ? (1u << 29) : 0u) | (up ? 0xC0000000u : 0u));
+	CHECK(PostMessageW(window, message, vk, lParam));
+	MSG msg {};
+	CHECK(PeekMessageW(&msg, window, 0, 0, PM_REMOVE));
+	const UINT seen = msg.message;
+	(void)TranslateMessage(&msg);
+	MSG generated {};
+	while (PeekMessageW(&generated, window, 0, 0, PM_REMOVE)) {
+	}
+	return seen;
+}
+
+// Character Select keys come through the window's message queue, not onKeyEvent.
+void CheckInlineEditWin32Keys(PluginSettingsSession& t) {
+	const HWND window = CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, nullptr, nullptr);
+	CHECK(window != nullptr);
+	CHECK_EQ(PumpKeyMessage(window, WM_KEYDOWN, 'A'), static_cast<UINT>(WM_KEYDOWN));
+
+	t.Send("Action_EditPluginSetting_3");
+	t.Frame();
+	CHECK_EQ(SlotValue(3), std::string("[TYPING] 9_"));
+	CHECK_EQ(PumpKeyMessage(window, WM_KEYDOWN, VK_BACK), static_cast<UINT>(WM_NULL));
+	CHECK_EQ(PumpKeyMessage(window, WM_KEYUP, VK_BACK), static_cast<UINT>(WM_NULL));
+	CHECK_EQ(PumpKeyMessage(window, WM_KEYUP, VK_SHIFT), static_cast<UINT>(WM_KEYUP));
+	// Swallowed before TranslateMessage, so the press types once and makes no second WM_CHAR.
+	CHECK_EQ(PumpKeyMessage(window, WM_KEYDOWN, '4'), static_cast<UINT>(WM_NULL));
+	CHECK_EQ(PumpKeyMessage(window, WM_CHAR, '2'), static_cast<UINT>(WM_NULL));
+	CHECK_EQ(PumpKeyMessage(window, WM_KEYDOWN, VK_F10), static_cast<UINT>(WM_NULL));
+	CHECK_EQ(PumpKeyMessage(window, WM_SYSKEYDOWN, 'Q', true), static_cast<UINT>(WM_SYSKEYDOWN));
+	t.Frame();
+	CHECK_EQ(SlotValue(3), std::string("[TYPING] 42_"));
+
+	// Escape ends only the typing; the panel stays and keys go back to the game.
+	const int posted = fake_game::g_posted.count;
+	CHECK_EQ(PumpKeyMessage(window, WM_KEYDOWN, VK_ESCAPE), static_cast<UINT>(WM_NULL));
+	t.Frame();
+	CHECK_EQ(fake_game::g_posted.count, posted);
+	CHECK_EQ(SlotValue(3), std::string("[EDIT] 9"));
+	CHECK_EQ(PumpKeyMessage(window, WM_KEYDOWN, 'A'), static_cast<UINT>(WM_KEYDOWN));
+
+	t.Send("Action_EditPluginSetting_3");
+	t.Frame();
+	CHECK_EQ(PumpKeyMessage(window, WM_KEYDOWN, VK_BACK), static_cast<UINT>(WM_NULL));
+	CHECK_EQ(PumpKeyMessage(window, WM_KEYDOWN, '7'), static_cast<UINT>(WM_NULL));
+	CHECK_EQ(PumpKeyMessage(window, WM_KEYDOWN, VK_RETURN), static_cast<UINT>(WM_NULL));
+	t.Frame();
+	CHECK_EQ(SlotValue(3), std::string("[EDIT] 7"));
+	CHECK_EQ(PumpKeyMessage(window, WM_KEYDOWN, VK_RETURN), static_cast<UINT>(WM_KEYDOWN));
+	CHECK(DestroyWindow(window));
+}
+
+void SettingsUiPluginSlotCarousel() {
+	PluginSettingsSession t("settings_ui_plugin_slot_carousel");
+	(void)t.Register(kOwnerPlugin, OwnerSettings(), "Owner Page");
+	t.OpenExtensionsTab();
+
+	t.Send("Step_PluginSetting_1_Inc");
+	t.Frame();
+	CHECK_EQ(SlotValue(1), std::string("ON"));
+	t.Send("Step_PluginSetting_1_Dec");
+	t.Frame();
+	CHECK_EQ(SlotValue(1), std::string("OFF"));
+	t.Send("Step_PluginSetting_2_Dec");
+	t.Frame();
+	CHECK_EQ(SlotValue(2), std::string("1"));
+
+	// A free-entry number: > steps it, < opens it for typing, and either arrow confirms the typing.
+	t.Send("Step_PluginSetting_3_Inc");
+	t.Frame();
+	CHECK_EQ(SlotValue(3), std::string("[EDIT] 6"));
+	t.Send("Step_PluginSetting_3_Dec");
+	t.Frame();
+	CHECK_EQ(SlotValue(3), std::string("[TYPING] 6_"));
+	CHECK_EQ(TextOf("ExtPlgHelp"), std::string("Type value and press Enter to confirm, or Esc to cancel."));
+	t.TypeKeys(1, "9");
+	t.Send("Step_PluginSetting_3_Inc");
+	t.Frame();
+	CHECK_EQ(SlotValue(3), std::string("[EDIT] 9"));
+	t.Send("Step_PluginSetting_3_Dec");
+	t.Send("Step_PluginSetting_3_Dec");
+	t.Frame();
+	CHECK_EQ(SlotValue(3), std::string("[EDIT] 9"));
+
+	// Text has nothing to step: either arrow opens it.
+	t.Send("Step_PluginSetting_7_Inc");
+	t.Frame();
+	CHECK_EQ(SlotValue(7), std::string("[TYPING] abc_"));
+	t.TypeKeys(3, "xy");
+	t.Send("Step_PluginSetting_7_Inc");
+	t.Frame();
+	CHECK_EQ(SlotValue(7), std::string("[EDIT] xy"));
+
+	// Headers and read-only values take nothing.
+	t.Send("Step_PluginSetting_0_Inc");
+	t.Send("Step_PluginSetting_10_Inc");
+	t.Frame();
+	CHECK_EQ(SlotValue(0), std::string());
+	CHECK_EQ(SlotValue(10), std::string("ON"));
+	CheckNoFocusDeadEnds(12);
+
+	t.Send("Action_Apply");
+	t.Frame();
+	const auto doc = core::ConfigDocument::ReadFile(PluginConfig(t.s, kOwnerPlugin));
+	CHECK(doc.ok() && !doc.fileMissing());
+	CHECK(doc.GetInt("count").ok() && doc.GetInt("count").value == 1);
+	CHECK(doc.GetInt("free").ok() && doc.GetInt("free").value == 9);
+	CHECK(doc.GetString("name").ok() && doc.GetString("name").value == "xy");
+	CHECK(!doc.GetBool("locked").ok());
+
+	CheckInlineEditWin32Keys(t);
+}
+
+void SettingsUiPluginValidateBlocksApply() {
+	PluginSettingsSession t("settings_ui_plugin_validate_blocks_apply");
+	(void)t.Register(kOwnerPlugin, OwnerSettings(), "Owner Page");
+	(void)t.Register(kSiblingPlugin, SiblingSettings(), "Sibling Page");
+	const std::string loaderBefore = FileText(t.s.root / L"OpenLoader.toml");
+	t.OpenExtensionsTab();
+
+	// Valid edits of the loader, this page and the other page: one invalid value holds all of them back.
+	t.Send("Toggle_NoDialogs");
+	t.Send("Toggle_PluginSetting_1");
+	t.Send("Step_PluginPage_Inc");
+	t.Send("Toggle_PluginSetting_0");
+	t.Send("Step_PluginPage_Dec");
+
+	const auto blocked = [&](const std::string& message, const char* apply, int line) {
+		t.Send(apply);
+		t.Frame();
+		if (Banner() != message) {
+			std::fprintf(stderr, "line %d banner: '%s'\n", line, Banner().c_str());
+		}
+		CHECK_EQ(Banner(), message);
+		CHECK(!fs::exists(PluginConfig(t.s, kOwnerPlugin)));
+		CHECK(!fs::exists(PluginConfig(t.s, kSiblingPlugin)));
+		CHECK_EQ(FileText(t.s.root / L"OpenLoader.toml"), loaderBefore);
+		CHECK_EQ(t.ownerEvents.events.size(), size_t {0});
+		CHECK_EQ(t.siblingEvents.events.size(), size_t {0});
+		CHECK(ApplyEnabled());
+	};
+
+	t.SetDraft("3:999");
+	blocked("'Free Count' must be between 1 and 100.", "Action_Apply", __LINE__);
+	t.SetDraft("3:abc");
+	blocked("'Free Count' must be a whole number.", "Action_Apply", __LINE__);
+	t.SetDraft("3:5");
+	t.SetDraft("5:999");
+	blocked("'Scale' must be between 1 and 100.", "Action_Apply", __LINE__);
+	t.SetDraft("5:abc");
+	blocked("'Scale' must be a number.", "Action_Apply", __LINE__);
+	t.SetDraft("5:1.5");
+	t.SetDraft("6:\"medium\"");
+	blocked("'Mode' must be one of the listed choices.", "Action_Apply", __LINE__);
+	t.SetDraft("6:\"small\"");
+
+	// Typed in, and applied while the edit is still open.
+	t.Send("Action_EditPluginSetting_3");
+	t.Frame();
+	CHECK_EQ(SlotValue(3), std::string("[TYPING] 5_"));
+	t.TypeKeys(1, "999");
+	CHECK_EQ(SlotValue(3), std::string("[TYPING] 999_"));
+	blocked("'Free Count' must be between 1 and 100.", "Action_Apply", __LINE__);
+	CHECK_EQ(SlotValue(3), std::string("[EDIT] 999"));
+
+	// The menu's own apply button goes the same way.
+	auto accept = NativeMessage("OptionsPanelMessage", "AcceptChanges", nullptr);
+	CHECK(t.s.Host().Events().onUiMessage(&accept));
+	t.Frame();
+	CHECK_EQ(Banner(), std::string("'Free Count' must be between 1 and 100."));
+	CHECK(!fs::exists(PluginConfig(t.s, kOwnerPlugin)));
+	CHECK_EQ(t.ownerEvents.events.size(), size_t {0});
+
+	// A read-only setting takes no edit by any route.
+	t.SetDraft("3:5");
+	t.SetDraft("10:false");
+	t.Send("Toggle_PluginSetting_10");
+	t.Send("Step_PluginSetting_10_Inc");
+	t.Send("Step_PluginSetting_10_Dec");
+	t.Send("Action_EditPluginSetting_10");
+	t.Frame();
+	CHECK_EQ(SlotValue(10), std::string("ON"));
+
+	t.Send("Action_Apply");
+	t.Frame();
+	CHECK_EQ(Banner(), std::string("Settings saved. Restart D2R for marked changes to take effect."));
+	CHECK(fs::exists(PluginConfig(t.s, kOwnerPlugin)));
+	CHECK(FileText(PluginConfig(t.s, kOwnerPlugin)).find("locked") == std::string::npos);
+	CHECK(FileText(t.s.root / L"OpenLoader.toml") != loaderBefore);
+	CHECK_EQ(t.ownerEvents.events.size(), size_t {1});
+	CHECK_EQ(t.siblingEvents.events.size(), size_t {1});
+}
+
+void SettingsUiPluginDiscardReverts() {
+	PluginSettingsSession t("settings_ui_plugin_discard_reverts");
+	(void)t.Register(kOwnerPlugin, OwnerSettings(), "Owner Page");
+	const std::string loaderBefore = FileText(t.s.root / L"OpenLoader.toml");
+	t.OpenExtensionsTab();
+	CHECK(!ApplyEnabled());
+
+	t.Send("Toggle_PluginSetting_1");
+	t.Send("Step_PluginSetting_2_Inc");
+	t.Send("Step_PluginSetting_6_Inc");
+	t.SetDraft("3:999");
+	t.Send("Action_Apply");
+	t.Frame();
+	CHECK_EQ(Banner(), std::string("'Free Count' must be between 1 and 100."));
+	CHECK(ApplyEnabled());
+	CHECK_EQ(SlotValue(1), std::string("ON"));
+	CHECK_EQ(SlotValue(2), std::string("5"));
+	CHECK_EQ(SlotValue(6), std::string("Large"));
+	t.Send("Action_EditPluginSetting_7");
+	t.Frame();
+	t.TypeKeys(3, "zzz");
+	CHECK_EQ(SlotValue(7), std::string("[TYPING] zzz_"));
+
+	t.Send("Action_Discard");
+	t.Frame();
+	CHECK_EQ(Banner(), std::string());
+	CHECK(!ApplyEnabled());
+	CHECK_EQ(SlotValue(1), std::string("OFF"));
+	CHECK_EQ(SlotValue(2), std::string("3"));
+	CHECK_EQ(SlotValue(6), std::string("Small"));
+	CHECK_EQ(SlotValue(3), std::string("[EDIT] 5"));
+	CHECK_EQ(SlotValue(7), std::string("[EDIT] abc"));
+	t.Send("Action_Apply");
+	t.Frame();
+	CHECK(!fs::exists(PluginConfig(t.s, kOwnerPlugin)));
+	CHECK_EQ(FileText(t.s.root / L"OpenLoader.toml"), loaderBefore);
+	CHECK_EQ(t.ownerEvents.events.size(), size_t {0});
+
+	// Escape ends only the typing, not the panel.
+	t.Send("Action_EditPluginSetting_7");
+	t.Frame();
+	t.TypeKeys(3, "zzz");
+	const int posted = fake_game::g_posted.count;
+	t.Key(VK_F10);
+	t.Key(VK_ESCAPE);
+	t.Frame();
+	CHECK_EQ(fake_game::g_posted.count, posted);
+	CHECK_EQ(SlotValue(7), std::string("[EDIT] abc"));
+	CHECK(!ApplyEnabled());
+
+	// Closing the panel throws away what was not applied.
+	t.Send("Toggle_PluginSetting_1");
+	t.Send("Action_EditPluginSetting_3");
+	t.Frame();
+	t.ClosePanel();
+	t.OpenExtensionsTab();
+	CHECK_EQ(SlotValue(1), std::string("OFF"));
+	CHECK_EQ(SlotValue(3), std::string("[EDIT] 5"));
+	CHECK(!ApplyEnabled());
+	CHECK(!fs::exists(PluginConfig(t.s, kOwnerPlugin)));
+
+	// The menu's reset button stages the defaults of the shown page, without writing them.
+	t.Send("Toggle_PluginSetting_1");
+	auto reset = NativeMessage("OptionsPanelMessage", "ResetToDefaults", nullptr);
+	CHECK(t.s.Host().Events().onUiMessage(&reset));
+	t.Frame();
+	CHECK_EQ(SlotValue(1), std::string("OFF"));
+	CHECK(!ApplyEnabled());
+	CHECK_EQ(t.ownerEvents.events.size(), size_t {0});
+}
+
+void SettingsUiPluginApplyPersists() {
+	const std::string name = "settings_ui_plugin_apply_persists";
+	uint64_t          firstPage = 0;
+	{
+		PluginSettingsSession t(name);
+		fs::create_directories(t.s.root / L"config");
+		std::ofstream(PluginConfig(t.s, kOwnerPlugin), std::ios::binary) << "# keep me\nscale = 2\n";
+		const ol_settings_page page = t.Register(kOwnerPlugin, OwnerSettings(), "Owner Page");
+		(void)t.Register(kSiblingPlugin, SiblingSettings(), "Sibling Page");
+		firstPage = page.value;
+		t.OpenExtensionsTab();
+		CHECK_EQ(SlotValue(5), std::string("[EDIT] 2"));
+
+		t.Send("Toggle_PluginSetting_1");
+		t.Send("Step_PluginSetting_2_Inc");
+		t.Send("Action_EditPluginSetting_3");
+		t.Frame();
+		t.TypeKeys(1, "42");
+		t.Key(VK_RETURN);
+		t.Frame();
+		CHECK_EQ(SlotValue(3), std::string("[EDIT] 42"));
+		t.Send("Action_EditPluginSetting_5");
+		t.Frame();
+		t.TypeKeys(1, "3");
+		t.Send("Action_EditPluginSetting_5"); // DONE
+		t.Frame();
+		t.Send("Step_PluginSetting_6_Inc");
+		t.Send("Action_EditPluginSetting_7");
+		t.Frame();
+		t.TypeKeys(3, "hello");
+		t.Key(VK_RETURN);
+		t.Frame();
+		CHECK(ApplyEnabled());
+
+		t.Send("Action_Apply");
+		t.Frame();
+		CHECK_EQ(Banner(), std::string("Settings saved."));
+		CHECK(!ApplyEnabled());
+		CHECK_EQ(t.siblingEvents.events.size(), size_t {0});
+		CHECK_EQ(t.ownerEvents.events.size(), size_t {1});
+		if (t.ownerEvents.events.size() == 1) {
+			CHECK_EQ(t.ownerEvents.events[0].page.value, page.value);
+			CHECK_EQ(t.ownerEvents.events[0].action, static_cast<uint32_t>(OL_SETTINGS_APPLY));
+			CHECK_EQ(t.ownerEvents.events[0].changed, uint32_t {6});
+		}
+
+		const std::string text = FileText(PluginConfig(t.s, kOwnerPlugin));
+		CHECK(text.find("# keep me") != std::string::npos);
+		CHECK(text.find("scale = 3.0") != std::string::npos);
+		const auto doc = core::ConfigDocument::ReadFile(PluginConfig(t.s, kOwnerPlugin));
+		CHECK(doc.ok() && !doc.fileMissing());
+		CHECK(doc.GetBool("on").ok() && doc.GetBool("on").value);
+		CHECK(doc.GetInt("count").ok() && doc.GetInt("count").value == 5);
+		CHECK(doc.GetInt("free").ok() && doc.GetInt("free").value == 42);
+		CHECK(!doc.GetInt("scale").ok());
+		CHECK(doc.GetDouble("scale").ok() && doc.GetDouble("scale").value == 3.0);
+		CHECK(doc.GetString("mode").ok() && doc.GetString("mode").value == "large");
+		CHECK(doc.GetString("name").ok() && doc.GetString("name").value == "hello");
+		CHECK(!doc.Has("alpha"));
+		CHECK(!fs::exists(PluginConfig(t.s, kSiblingPlugin)));
+		for (const auto& entry : fs::directory_iterator(t.s.root / L"config")) {
+			CHECK(entry.path().extension() == L".toml");
+		}
+
+		// A RESTART setting raises the restart banner.
+		t.Send("Toggle_PluginSetting_11");
+		t.Send("Action_Apply");
+		t.Frame();
+		CHECK_EQ(Banner(), std::string("Settings saved. Restart D2R for marked changes to take effect."));
+		CHECK_EQ(t.ownerEvents.events.size(), size_t {2});
+
+		// Reopening the panel reads the values back.
+		t.ClosePanel();
+		t.OpenExtensionsTab();
+		CHECK_EQ(SlotValue(1), std::string("ON"));
+		CHECK_EQ(SlotValue(2), std::string("5"));
+		CHECK(!ApplyEnabled());
+	}
+
+	// And so does a new core over the same files.
+	PluginSettingsSession t(name, true);
+	const ol_settings_page page = t.Register(kOwnerPlugin, OwnerSettings(), "Owner Page");
+	CHECK(page.value != 0 && firstPage != 0);
+	t.OpenExtensionsTab();
+	CHECK_EQ(SlotValue(1), std::string("ON"));
+	CHECK_EQ(SlotValue(11), std::string("ON"));
+	CHECK_EQ(SlotValue(2), std::string("5"));
+	CHECK_EQ(SlotValue(3), std::string("[EDIT] 42"));
+	CHECK_EQ(SlotValue(5), std::string("[EDIT] 3.0"));
+	CHECK_EQ(SlotValue(6), std::string("Large"));
+	CHECK_EQ(SlotValue(7), std::string("[EDIT] hello"));
+	CHECK(!ApplyEnabled());
+}
+
+void SettingsUiPluginOpenSettingsPage() {
+	PluginSettingsSession t("settings_ui_plugin_open_settings_page");
+	const ol_settings_page owner   = t.Register(kOwnerPlugin, OwnerSettings(), "Owner Page");
+	const ol_settings_page sibling = t.Register(kSiblingPlugin, SiblingSettings(), "Sibling Page");
+	const auto open = [&](const char* id, ol_settings_page page) {
+		return t.Ext(id)->openSettingsPage(t.Plugin(id), page);
+	};
+
+	// Away from the frontend there is no panel to open.
+	t.Frame();
+	CHECK_EQ(open(kSiblingPlugin, sibling), static_cast<ol_result>(OL_ERR_UNAVAILABLE));
+
+	fake_game::g_charSelectPresent = true;
+	t.SetSettingsMenuVisible(false);
+	t.Frame();
+	const int posted = fake_game::g_posted.count;
+	CHECK_EQ(open(kSiblingPlugin, sibling), static_cast<ol_result>(OL_OK));
+	t.Frame();
+	CHECK_EQ(fake_game::g_posted.count, posted + 1);
+	CHECK(fake_game::g_posted.command == "OpenPanel" && fake_game::g_posted.text == "OnlineGameSettingsPanel");
+	t.SetSettingsMenuVisible(true);
+	t.Frame(2);
+	CHECK(fake_game::g_tabBarSelectCalls.back().tabIndex == 3);
+	CHECK_EQ(int {fake_game::g_olExtensionsTab.visible}, 1);
+	CHECK_EQ(TextOf("ExtPlgPageValue"), std::string("Sibling Page (2/2)"));
+
+	// With the panel open it switches to the tab and the page.
+	t.Send("Tab1");
+	t.Frame();
+	CHECK_EQ(open(kOwnerPlugin, owner), static_cast<ol_result>(OL_OK));
+	t.Frame();
+	CHECK(fake_game::g_tabBarSelectCalls.back().tabIndex == 3);
+	CHECK_EQ(TextOf("ExtPlgPageValue"), std::string("Owner Page (1/2)"));
+}
+
+void SettingsUiPluginRemovedWhileClosed() {
+	PluginSettingsSession t("settings_ui_plugin_removed_while_closed");
+	const ol_settings_page owner   = t.Register(kOwnerPlugin, OwnerSettings(), "Owner Page");
+	const ol_settings_page sibling = t.Register(kSiblingPlugin, SiblingSettings(), "Sibling Page");
+	t.OpenExtensionsTab();
+	t.Send("Toggle_PluginSetting_1");
+	t.ClosePanel();
+
+	t.Remove(kOwnerPlugin, owner);
+	t.Frame();
+	std::string value;
+	chat::detail::TextSink sink(64);
+	CHECK_EQ(g_uiExtHooks.hooks->settingValue(owner.value, "on", sink.view(), g_uiExtHooks.context),
+	         static_cast<ol_result>(OL_ERR_STALE_HANDLE));
+	t.OpenExtensionsTab();
+	CHECK_EQ(TextOf("ExtPlgPageValue"), std::string("Sibling Page"));
+	CHECK_EQ(TextOf(Slot(0, "Label")), std::string("Sibling Switch"));
+	CHECK(!Visible("ExtPlgSlotRow1"));
+	CHECK(!ApplyEnabled());
+
+	// The other one goes from a thread that is not the UI thread, while the panel is closed.
+	t.ClosePanel();
+	const ol_plugin plugin = t.Plugin(kSiblingPlugin);
+	std::thread([&] { t.OpenApi().DetachPlugin(plugin); }).join();
+	CHECK_EQ(g_uiExtHooks.hooks->settingsAction(sibling.value, OL_SETTINGS_APPLY, "on", "true", g_uiExtHooks.context),
+	         static_cast<ol_result>(OL_ERR_STALE_HANDLE));
+	t.Frame(2);
+	t.OpenExtensionsTab();
+	CheckNoSettingsPages();
+	CHECK_EQ(int {fake_game::g_olFooterBar.visible}, 0);
+	CHECK(!fs::exists(PluginConfig(t.s, kOwnerPlugin)));
+	CHECK(!fs::exists(PluginConfig(t.s, kSiblingPlugin)));
+}
+
+void SettingsUiPluginRemovedWhileOpen() {
+	PluginSettingsSession t("settings_ui_plugin_removed_while_open");
+	const ol_settings_page sibling = t.Register(kSiblingPlugin, SiblingSettings(), "Sibling Page");
+	const ol_settings_page owner   = t.Register(kOwnerPlugin, OwnerSettings(), "Owner Page");
+	t.OpenExtensionsTab();
+	t.Send("Step_PluginPage_Inc");
+	t.Send("Step_PluginSection_Inc");
+	t.Send("Step_PluginSection_Inc");
+	t.Send("Action_EditPluginSetting_3");
+	t.Frame();
+	t.TypeKeys(1, "77");
+	CHECK_EQ(TextOf("ExtPlgPageValue"), std::string("Owner Page (2/2)"));
+	CHECK_EQ(SlotValue(3), std::string("[TYPING] 77_"));
+	const size_t focuses = fake_game::g_widgetFocusCalls.size();
+
+	// The shown page goes in mid-edit, with keys still queued.
+	t.Key('8');
+	t.Remove(kOwnerPlugin, owner);
+	t.Frame();
+	CHECK_EQ(TextOf("ExtPlgPageValue"), std::string("Sibling Page"));
+	CHECK_EQ(TextOf(Slot(0, "Label")), std::string("Sibling Switch"));
+	CHECK(!Visible("ExtPlgSlotRow3"));
+	CHECK_EQ(TextOf("ExtPlgSectionValue"), std::string("1 / 1"));
+	CheckNoFocusDeadEnds(1);
+	CHECK(!ApplyEnabled());
+	CHECK(fake_game::g_widgetFocusCalls.size() > focuses);
+	CHECK(fake_game::g_widgetFocusCalls.back() == &Widget("ExtPlgPageLeft"));
+	// The typing went with the page: escape closes the panel again.
+	const int posted = fake_game::g_posted.count;
+	t.Key(VK_ESCAPE);
+	t.Frame();
+	CHECK_EQ(fake_game::g_posted.count, posted + 1);
+	CHECK(fake_game::g_posted.command == "ClosePanel");
+	t.Send("Action_Apply");
+	t.Frame();
+	CHECK(!fs::exists(PluginConfig(t.s, kOwnerPlugin)));
+	CHECK_EQ(t.ownerEvents.events.size(), size_t {0});
+
+	// A rejected value's banner does not outlive the last page.
+	const ol_settings_page again = t.Register(kOwnerPlugin, OwnerSettings(), "Owner Again");
+	t.Frame();
+	t.Send("Step_PluginPage_Inc");
+	t.SetDraft("3:999");
+	t.Send("Action_Apply");
+	t.Frame();
+	CHECK_EQ(Banner(), std::string("'Free Count' must be between 1 and 100."));
+	t.Remove(kSiblingPlugin, sibling);
+	t.Remove(kOwnerPlugin, again);
+	t.Frame();
+	CHECK_EQ(Banner(), std::string());
+	CheckNoSettingsPages();
+	CHECK_EQ(int {fake_game::g_olFooterBar.visible}, 0);
+	CHECK(fake_game::g_widgetFocusCalls.back() == &fake_game::g_olExtOpenModPluginsBtn
+	      || fake_game::g_widgetFocusCalls.back() == &fake_game::g_olExtOpenGlobalPluginsBtn);
+
+	// Registered again, then the host shuts down in mid-edit.
+	(void)t.Register(kOwnerPlugin, OwnerSettings(), "Owner Last");
+	t.Frame();
+	t.Send("Action_EditPluginSetting_7");
+	t.Frame();
+	t.s.Stop();
+	CHECK(g_uiExtHooks.hooks == nullptr);
+}
+
+void SettingsUiPluginFaultRemovesPages() {
+	PluginSettingsSession t("settings_ui_plugin_fault_removes_pages");
+	const ol_settings_page owner   = t.Register(kOwnerPlugin, OwnerSettings(), "Owner Page");
+	const ol_settings_page sibling = t.Register(kSiblingPlugin, SiblingSettings(), "Sibling Page");
+	t.Subscribe(kOwnerPlugin, FaultingSettingsApplied, nullptr);
+	const ol_ui_ext_api* ext    = t.Ext(kOwnerPlugin);
+	const ol_plugin      plugin = t.Plugin(kOwnerPlugin);
+	t.OpenExtensionsTab();
+	t.Send("Toggle_PluginSetting_1");
+	t.Send("Step_PluginPage_Inc");
+	t.Send("Toggle_PluginSetting_0");
+	t.Send("Step_PluginPage_Dec");
+
+	// The first plugin's handler faults inside the apply; the second page still applies.
+	t.Send("Action_Apply");
+	t.Frame(2);
+	CHECK_EQ(t.OpenApi().FindPlugin(kOwnerPlugin)->state, static_cast<uint32_t>(OL_PLUGIN_STATE_FAULTED));
+	CHECK_EQ(t.siblingEvents.events.size(), size_t {1});
+	CHECK(fs::exists(PluginConfig(t.s, kSiblingPlugin)));
+	CHECK_EQ(TextOf("ExtPlgPageValue"), std::string("Sibling Page"));
+	CHECK_EQ(SlotValue(0), std::string("ON"));
+	CHECK(!ApplyEnabled());
+
+	CHECK_EQ(g_uiExtHooks.hooks->settingsAction(owner.value, OL_SETTINGS_APPLY, "on", "false", g_uiExtHooks.context),
+	         static_cast<ol_result>(OL_ERR_STALE_HANDLE));
+	chat::detail::TextSink sink(64);
+	CHECK_EQ(g_uiExtHooks.hooks->settingValue(owner.value, "on", sink.view(), g_uiExtHooks.context),
+	         static_cast<ol_result>(OL_ERR_STALE_HANDLE));
+	ol_uix_settings_page_desc desc {};
+	const auto                settings = SiblingSettings();
+	desc.structSize   = sizeof(desc);
+	desc.settingCount = 1;
+	desc.settings     = settings.data();
+	ol_settings_page page {};
+	CHECK_EQ(ext->registerSettingsPage(plugin, &desc, &page), static_cast<ol_result>(OL_ERR_STALE_HANDLE));
+	CHECK_EQ(g_uiExtHooks.hooks->settingsAction(sibling.value, OL_SETTINGS_APPLY, "on", "false", g_uiExtHooks.context),
+	         static_cast<ol_result>(OL_OK));
+}
+
 }
 
 extern "C" __declspec(dllexport) int __cdecl D2RLTestUiProbe(const char* command, const char* text) {
@@ -2758,7 +3686,16 @@ int main(int argc, char** argv) {
 		{"multiplayer_host_listener_failed", MultiplayerHostListenerFailed},
 		{"multiplayer_join_retry", MultiplayerJoinRetry},
 		{"multiplayer_join_preflight", MultiplayerJoinPreflight},
-		{"multiplayer_join_socket", MultiplayerJoinSocket}};
+		{"multiplayer_join_socket", MultiplayerJoinSocket},
+		{"settings_ui_plugin_widgets", SettingsUiPluginWidgets},
+		{"settings_ui_plugin_slot_carousel", SettingsUiPluginSlotCarousel},
+		{"settings_ui_plugin_validate_blocks_apply", SettingsUiPluginValidateBlocksApply},
+		{"settings_ui_plugin_discard_reverts", SettingsUiPluginDiscardReverts},
+		{"settings_ui_plugin_apply_persists", SettingsUiPluginApplyPersists},
+		{"settings_ui_plugin_open_settings_page", SettingsUiPluginOpenSettingsPage},
+		{"settings_ui_plugin_removed_while_closed", SettingsUiPluginRemovedWhileClosed},
+		{"settings_ui_plugin_removed_while_open", SettingsUiPluginRemovedWhileOpen},
+		{"settings_ui_plugin_fault_removes_pages", SettingsUiPluginFaultRemovesPages}};
 	const auto scenario = argc > 1 ? scenarios.find(argv[1]) : scenarios.end();
 	if (scenario == scenarios.end()) {
 		std::fprintf(stderr, "usage: ol_family_ui_contract_tests <scenario>\n");

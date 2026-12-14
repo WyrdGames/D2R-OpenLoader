@@ -11,6 +11,7 @@
 #include <openloader/core/log.h>
 #include <openloader/core/multiplayer_ui.h>
 #include <openloader/core/native_ui_helpers.h>
+#include <openloader/core/plugin_settings_store.h>
 #include <openloader/core/service_family.h>
 #include <openloader/core/settings_ui.h>
 #include <openloader/core/settings_ui_layout.h>
@@ -31,6 +32,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 namespace openloader::core {
 
@@ -93,14 +95,125 @@ void SetWidgetVisibleAndEnabled(const NativeUiWidgetBindings& b, void* widget, b
 	return true;
 }
 
+enum class InlineEditKeyKind : uint8_t { Char, Backspace, Commit, Cancel };
+
+struct InlineEditKey {
+	InlineEditKeyKind kind = InlineEditKeyKind::Char;
+	char              ch   = 0;
+};
+
+constexpr size_t kMaxQueuedInlineEditKeys = 64;
+
+// US-layout text for a key press, or 0 for a key that types nothing.
+[[nodiscard]] char InlineEditCharFor(uint32_t vk, bool shift, bool capsLock) noexcept {
+	if (vk >= 'A' && vk <= 'Z') {
+		return shift != capsLock ? static_cast<char>(vk) : static_cast<char>(vk - 'A' + 'a');
+	}
+	if (vk >= '0' && vk <= '9') {
+		constexpr char kShiftedDigits[] = ")!@#$%^&*(";
+		return shift ? kShiftedDigits[vk - '0'] : static_cast<char>(vk);
+	}
+	if (vk >= VK_NUMPAD0 && vk <= VK_NUMPAD9) {
+		return static_cast<char>('0' + (vk - VK_NUMPAD0));
+	}
+	switch (vk) {
+	case VK_SPACE:      return ' ';
+	case VK_OEM_MINUS:  return shift ? '_' : '-';
+	case VK_OEM_PLUS:   return shift ? '+' : '=';
+	case VK_OEM_PERIOD: return shift ? '>' : '.';
+	case VK_OEM_COMMA:  return shift ? '<' : ',';
+	case VK_OEM_1:      return shift ? ':' : ';';
+	case VK_OEM_2:      return shift ? '?' : '/';
+	case VK_OEM_3:      return shift ? '~' : '`';
+	case VK_OEM_4:      return shift ? '{' : '[';
+	case VK_OEM_5:      return shift ? '|' : '\\';
+	case VK_OEM_6:      return shift ? '}' : ']';
+	case VK_OEM_7:      return shift ? '"' : '\'';
+	case VK_SUBTRACT:   return '-';
+	case VK_ADD:        return '+';
+	case VK_MULTIPLY:   return '*';
+	case VK_DIVIDE:     return '/';
+	case VK_DECIMAL:    return '.';
+	default:            return 0;
+	}
+}
+
+[[nodiscard]] std::optional<InlineEditKey> InlineEditCommandKey(uint32_t vk) noexcept {
+	switch (vk) {
+	case VK_ESCAPE: return InlineEditKey {InlineEditKeyKind::Cancel};
+	case VK_RETURN: return InlineEditKey {InlineEditKeyKind::Commit};
+	case VK_BACK:   return InlineEditKey {InlineEditKeyKind::Backspace};
+	default:        return std::nullopt;
+	}
+}
+
+[[nodiscard]] bool IsPrintableInlineEditChar(uint32_t ch) noexcept {
+	return ch >= 0x20u && ch <= 0x7Eu;
+}
+
+[[nodiscard]] bool IsInlineEditModifierKey(uint32_t vk) noexcept {
+	switch (vk) {
+	case VK_SHIFT:
+	case VK_LSHIFT:
+	case VK_RSHIFT:
+	case VK_CONTROL:
+	case VK_LCONTROL:
+	case VK_RCONTROL:
+	case VK_MENU:
+	case VK_LMENU:
+	case VK_RMENU:
+	case VK_CAPITAL:
+	case VK_NUMLOCK:
+		return true;
+	default:
+		return false;
+	}
+}
+
+// Text for a key press under the active keyboard layout, or 0 for a key that types nothing.
+[[nodiscard]] char LayoutInlineEditCharFor(uint32_t vk, LPARAM lParam) noexcept {
+	BYTE keyState[256] {};
+	if (!GetKeyboardState(keyState)) {
+		return 0;
+	}
+	UINT scanCode = static_cast<UINT>((lParam >> 16) & 0xFF);
+	if (scanCode == 0) {
+		scanCode = MapVirtualKeyW(vk, MAPVK_VK_TO_VSC);
+	}
+	constexpr UINT kKeepKeyboardState = 0x4;
+	wchar_t        text[4] {};
+	const int      produced = ToUnicode(vk, scanCode, keyState, text, static_cast<int>(std::size(text)),
+	                                    kKeepKeyboardState);
+	if (produced == 1) {
+		return IsPrintableInlineEditChar(text[0]) ? static_cast<char>(text[0]) : 0;
+	}
+	const bool chorded = ((keyState[VK_CONTROL] | keyState[VK_MENU]) & 0x80u) != 0;
+	if (produced != 0 || chorded) {
+		return 0;
+	}
+	return InlineEditCharFor(vk, (keyState[VK_SHIFT] & 0x80u) != 0, (keyState[VK_CAPITAL] & 0x01u) != 0);
+}
+
 class SettingsUiFamily;
 
 std::atomic<SettingsUiFamily*> g_activeSettingsUi {nullptr};
+std::atomic<SettingsUiFamily*> g_settingsKeyboardHookOwner {nullptr};
+std::atomic<uint32_t>          g_settingsKeyboardHookInFlight {0};
+
+struct SettingsKeyboardHookCall {
+	SettingsKeyboardHookCall() noexcept { g_settingsKeyboardHookInFlight.fetch_add(1u, std::memory_order_acq_rel); }
+	~SettingsKeyboardHookCall() { g_settingsKeyboardHookInFlight.fetch_sub(1u, std::memory_order_release); }
+	SettingsKeyboardHookCall(const SettingsKeyboardHookCall&)            = delete;
+	SettingsKeyboardHookCall& operator=(const SettingsKeyboardHookCall&) = delete;
+};
+
+LRESULT CALLBACK SettingsGetMsgProc(int code, WPARAM wParam, LPARAM lParam) noexcept;
 
 class SettingsUiFamily final : public ServiceFamily, public internal::GameEventSink, public internal::LifecycleSink {
 public:
 	SettingsUiFamily(Core& core, CoreEventHub& events, const GameSymbols& symbols, const HostSettings& initialSettings,
-	                 const internal::AttachSnapshot& attach, internal::LifecycleHub& lifecycleHub, LogSink& log)
+	                 const internal::AttachSnapshot& attach, internal::LifecycleHub& lifecycleHub, LogSink& log,
+	                 settings_ui::PluginSettingsStore* pluginSettings)
 		: core_(core),
 		  events_(events),
 		  initialSettings_(initialSettings),
@@ -111,7 +224,8 @@ public:
 		  messageSender_(UiMessageSender::TryBind(symbols)),
 		  refreshModSettings_(symbols.Fn<RefreshModFn>("core.fn.refresh_mod_settings")),
 		  activeSaveDirFn_(symbols.Fn<ActiveSaveDirFn>("core.fn.active_save_directory")),
-		  areSavesIdleFn_(symbols.Fn<AreSavesIdleFn>("compat.fn.are_saves_idle")) {
+		  areSavesIdleFn_(symbols.Fn<AreSavesIdleFn>("compat.fn.are_saves_idle")),
+		  pluginSettingsStore_(pluginSettings) {
 		const LaunchScope launch = ResolveLaunchScope(ProcessEnvironment());
 		gameRoot_                = launch.gameDirectory;
 		if (!attach.configPath.empty()) {
@@ -186,10 +300,17 @@ public:
 			}
 			lifecycleSubscribed_ = true;
 		}
+		if (pluginSettingsStore_ != nullptr) {
+			// Through the global, so a call racing destruction finds no family rather than a freed one.
+			pluginSettingsStore_->SetCanOpenPanel([]() { return settings_ui::IsCharacterSelectVisible(); });
+		}
 		return true;
 	}
 
 	void Stop() noexcept {
+		if (pluginSettingsStore_ != nullptr) {
+			pluginSettingsStore_->SetCanOpenPanel({});
+		}
 		if (lifecycleHub_ != nullptr && lifecycleSubscribed_) {
 			lifecycleHub_->removeSink(*this);
 			lifecycleSubscribed_ = false;
@@ -227,6 +348,7 @@ public:
 		}
 		const bool charSelectVisible     = IsCharacterSelectVisible();
 		const bool panelVisibleAndActive = charSelectVisible && IsPanelVisibleAndActive("OnlineGameSettingsPanel");
+		SyncPluginSettings(charSelectVisible, panelVisibleAndActive);
 
 		if (!multiplayer_ui::IsMultiplayerUiOpen()
 		    && pendingHotkeyToggle_.exchange(false, std::memory_order_acq_rel) && charSelectVisible) {
@@ -240,9 +362,14 @@ public:
 			(void)SendUiMessage("PanelManager", "ClosePanel", "OnlineGameSettingsPanel");
 		}
 
+		const bool                                   panelWasOpen = panelState_.panelWasOpen;
 		const settings_ui::SettingsPanelFrameActions actions =
 			panelState_.Update(charSelectVisible, panelVisibleAndActive);
 		SyncPanelStateAtomics();
+		if (panelWasOpen && !panelState_.panelWasOpen) {
+			pluginDrafts_.DiscardAll();
+			MirrorInlineEditState();
+		}
 
 		if (actions.reloadDrafts) {
 			ReloadDraftsFromDisk();
@@ -325,12 +452,13 @@ public:
 			olPanelWasVisible_, panelState_.activeTab, msg.target, msg.command);
 		if (optionsAction != settings_ui::OptionsPanelAction::None) {
 			if (optionsAction == settings_ui::OptionsPanelAction::ApplyChanges) {
-				if (state_.IsAnyDirty()) {
+				if (HasPendingChanges()) {
 					ApplyChanges();
 				}
 			} else if (optionsAction == settings_ui::OptionsPanelAction::ResetToDefaults) {
 				ResetCurrentTabToDefaults();
 			}
+			MirrorInlineEditState();
 			uiDirty_.store(true, std::memory_order_release);
 			return true;
 		}
@@ -354,6 +482,7 @@ public:
 		}
 		const settings_ui::SettingsTab prevTab = panelState_.activeTab;
 		HandleOpenLoaderSettingsMessage(command, arg);
+		MirrorInlineEditState();
 		const bool isTabCommand = (command == "Tab" || (command.starts_with("Tab") && command.size() > 3));
 		if (panelState_.activeTab != prevTab) {
 			focusDirty_ = true;
@@ -377,6 +506,13 @@ public:
 		if (multiplayer_ui::IsMultiplayerUiOpen()) {
 			return false;
 		}
+		// Ahead of the hotkey, which may be a letter: while typing every key belongs to the edit.
+		if (InlineEditCapturesKeys()) {
+			if (down) {
+				QueueInlineEditKey(virtualKey);
+			}
+			return true;
+		}
 		if (down && virtualKey == hotkeyVk_.load(std::memory_order_relaxed)) {
 			pendingHotkeyToggle_.store(true, std::memory_order_release);
 			return true;
@@ -395,7 +531,91 @@ public:
 		return false;
 	}
 
+	// Game window thread: Character Select keys reach the window's message queue, never onKeyEvent.
+	bool HandleInlineEditWin32Message(MSG& msg) noexcept {
+		if (!InlineEditCapturesKeys()) {
+			return false;
+		}
+		const uint32_t vk       = static_cast<uint32_t>(msg.wParam);
+		const bool     altChord = (msg.lParam & (LPARAM {1} << 29)) != 0;
+		switch (msg.message) {
+		case WM_SYSKEYDOWN:
+			// Alt chords stay system commands, so Alt+F4 still closes the game mid-edit.
+			if (altChord) {
+				return false;
+			}
+			[[fallthrough]];
+		case WM_KEYDOWN:
+			if (IsInlineEditModifierKey(vk)) {
+				return false;
+			}
+			if (std::optional<InlineEditKey> key = InlineEditCommandKey(vk)) {
+				EnqueueInlineEditKey(*key);
+			} else if (const char ch = LayoutInlineEditCharFor(vk, msg.lParam); ch != 0) {
+				EnqueueInlineEditKey({InlineEditKeyKind::Char, ch});
+			}
+			break;
+		case WM_SYSKEYUP:
+			if (altChord) {
+				return false;
+			}
+			[[fallthrough]];
+		case WM_KEYUP:
+			if (IsInlineEditModifierKey(vk)) {
+				return false;
+			}
+			break;
+		case WM_CHAR:
+			if (IsPrintableInlineEditChar(vk)) {
+				EnqueueInlineEditKey({InlineEditKeyKind::Char, static_cast<char>(vk)});
+			}
+			break;
+		default:
+			return false;
+		}
+		// Swallowed keys never reach D2R as hotkeys, and TranslateMessage makes no second WM_CHAR from them.
+		msg.message = WM_NULL;
+		return true;
+	}
+
 private:
+	[[nodiscard]] bool InlineEditCapturesKeys() const noexcept {
+		return panelOpenAtomic_.load(std::memory_order_acquire)
+		       && activeTabAtomic_.load(std::memory_order_acquire) == settings_ui::SettingsTab::Extensions
+		       && inlineEditActive_.load(std::memory_order_acquire);
+	}
+
+	void InstallKeyboardHook() noexcept {
+		UninstallKeyboardHook();
+		HMODULE mod = nullptr;
+		(void)GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+		                         reinterpret_cast<LPCWSTR>(&SettingsGetMsgProc), &mod);
+		g_settingsKeyboardHookOwner.store(this, std::memory_order_release);
+		keyboardHook_ = SetWindowsHookExW(WH_GETMESSAGE, &SettingsGetMsgProc, mod, GetCurrentThreadId());
+		if (keyboardHook_ == nullptr) {
+			SettingsUiFamily* expected = this;
+			g_settingsKeyboardHookOwner.compare_exchange_strong(expected, nullptr, std::memory_order_acq_rel);
+			if (!loggedKeyboardHookFailure_) {
+				loggedKeyboardHookFailure_ = true;
+				log_.Write(LogLevel::Warn,
+				           "Settings UI failed to install Win32 keyboard hook; plugin setting text entry may not work "
+				           "on Character Select.");
+			}
+		}
+	}
+
+	void UninstallKeyboardHook() noexcept {
+		SettingsUiFamily* expected = this;
+		g_settingsKeyboardHookOwner.compare_exchange_strong(expected, nullptr, std::memory_order_acq_rel);
+		if (keyboardHook_ != nullptr) {
+			(void)UnhookWindowsHookEx(keyboardHook_);
+			keyboardHook_ = nullptr;
+		}
+		for (int i = 0; i < 64 && g_settingsKeyboardHookInFlight.load(std::memory_order_acquire) != 0u; ++i) {
+			SwitchToThread();
+		}
+	}
+
 	void LatchNativeWidgetFault() const noexcept {
 		if (!nativeWidgetFaulted_.exchange(true, std::memory_order_acq_rel)) {
 			log_.Write(LogLevel::Warn,
@@ -445,9 +665,121 @@ private:
 	}
 
 	void ResetCurrentTabToDefaults() noexcept {
-		state_.ResetTabToDefaults(panelState_.activeTab);
+		try {
+			state_.ResetTabToDefaults(panelState_.activeTab);
+			if (panelState_.activeTab == settings_ui::SettingsTab::Extensions) {
+				pluginDrafts_.ResetActivePageToDefaults();
+			}
+		} catch (...) {
+		}
 		state_.statusBanner.clear();
 		state_.statusIsError = false;
+	}
+
+	[[nodiscard]] bool HasPendingChanges() const noexcept {
+		return state_.IsAnyDirty() || pluginDrafts_.IsAnyDirty() || pluginDrafts_.editing;
+	}
+
+	// UI thread, which is the game window thread: the hook lives exactly as long as an inline edit.
+	void MirrorInlineEditState() noexcept {
+		inlineEditActive_.store(pluginDrafts_.editing, std::memory_order_release);
+		if (pluginDrafts_.editing) {
+			if (!keyboardHookInstallTried_) {
+				keyboardHookInstallTried_ = true;
+				InstallKeyboardHook();
+			}
+			return;
+		}
+		keyboardHookInstallTried_ = false;
+		if (keyboardHook_ != nullptr) {
+			UninstallKeyboardHook();
+		}
+		std::lock_guard<std::mutex> lock(inlineKeyMutex_);
+		queuedInlineKeys_.clear();
+	}
+
+	// Input thread: the drafts are read and changed on the UI thread only.
+	void QueueInlineEditKey(uint32_t virtualKey) noexcept {
+		if (std::optional<InlineEditKey> key = InlineEditCommandKey(virtualKey)) {
+			EnqueueInlineEditKey(*key);
+			return;
+		}
+		const bool shift    = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+		const bool capsLock = (GetKeyState(VK_CAPITAL) & 0x0001) != 0;
+		if (const char ch = InlineEditCharFor(virtualKey, shift, capsLock); ch != 0) {
+			EnqueueInlineEditKey({InlineEditKeyKind::Char, ch});
+		}
+	}
+
+	void EnqueueInlineEditKey(const InlineEditKey& key) noexcept {
+		try {
+			std::lock_guard<std::mutex> lock(inlineKeyMutex_);
+			if (queuedInlineKeys_.size() < kMaxQueuedInlineEditKeys) {
+				queuedInlineKeys_.push_back(key);
+			}
+		} catch (...) {
+		}
+	}
+
+	void ApplyQueuedInlineEditKeys() {
+		std::vector<InlineEditKey> keys;
+		{
+			std::lock_guard<std::mutex> lock(inlineKeyMutex_);
+			keys.swap(queuedInlineKeys_);
+		}
+		for (const InlineEditKey& key : keys) {
+			if (!pluginDrafts_.editing) {
+				break;
+			}
+			switch (key.kind) {
+			case InlineEditKeyKind::Char:      (void)pluginDrafts_.AppendInlineEditChar(key.ch); break;
+			case InlineEditKeyKind::Backspace: pluginDrafts_.BackspaceInlineEdit(); break;
+			case InlineEditKeyKind::Commit:    (void)pluginDrafts_.CommitInlineEdit(); break;
+			case InlineEditKeyKind::Cancel:    pluginDrafts_.CancelInlineEdit(); break;
+			}
+		}
+		if (!keys.empty()) {
+			uiDirty_.store(true, std::memory_order_release);
+		}
+	}
+
+	// A plugin's openSettingsPage lands on the Extensions tab, opening the settings panel when it is closed.
+	void OpenPluginSettingsTab(bool charSelectVisible, bool panelVisibleAndActive) noexcept {
+		if (panelVisibleAndActive && panelState_.panelWasOpen) {
+			panelState_.SelectTab(settings_ui::SettingsTab::Extensions);
+			SyncPanelStateAtomics();
+		} else if (panelVisibleAndActive
+		           || (charSelectVisible && !multiplayer_ui::IsMultiplayerUiOpen()
+		               && SendUiMessage("PanelManager", "OpenPanel", "OnlineGameSettingsPanel"))) {
+			panelState_.RequestOpenTab(settings_ui::SettingsTab::Extensions);
+		}
+		focusDirty_ = true;
+		uiDirty_.store(true, std::memory_order_release);
+	}
+
+	void SyncPluginSettings(bool charSelectVisible, bool panelVisibleAndActive) noexcept {
+		try {
+			if (pluginSettingsStore_ != nullptr) {
+				const std::optional<uint64_t> openPage = pluginSettingsStore_->ConsumePendingOpenPage();
+				if (pluginSettingsStore_->Generation() != pluginDrafts_.syncedGeneration
+				    && pluginDrafts_.SyncFromStore(*pluginSettingsStore_)) {
+					if (pluginDrafts_.pages.empty() && state_.statusIsError) {
+						state_.statusBanner.clear();
+						state_.statusIsError = false;
+					}
+					if (panelState_.activeTab == settings_ui::SettingsTab::Extensions) {
+						focusDirty_ = true;
+					}
+					uiDirty_.store(true, std::memory_order_release);
+				}
+				if (openPage.has_value() && pluginDrafts_.SelectPageById(*openPage)) {
+					OpenPluginSettingsTab(charSelectVisible, panelVisibleAndActive);
+				}
+			}
+			ApplyQueuedInlineEditKeys();
+		} catch (...) {
+		}
+		MirrorInlineEditState();
 	}
 
 	[[nodiscard]] void* FindVisiblePanel(const char* name) noexcept {
@@ -632,6 +964,7 @@ private:
 	}
 
 	void CleanupUiResources() noexcept {
+		UninstallKeyboardHook();
 		CloseOpenLoaderPanelIfVisible();
 		if (nativeChildrenHidden_ || panelState_.nativeTabsHidden || panelState_.nativeOptionsHidden) {
 			RestoreNativeSettingsChildren();
@@ -733,14 +1066,22 @@ private:
 				backupBrowser_.needsRefresh = true;
 			}
 			SyncLiveSettings();
+			if (pluginSettingsStore_ != nullptr) {
+				pluginDrafts_.ReloadAllValues(*pluginSettingsStore_);
+			}
 		} catch (...) {
 		}
+		MirrorInlineEditState();
 	}
 
 	void ApplyChanges() noexcept {
 		try {
+			if (pluginDrafts_.editing) {
+				(void)pluginDrafts_.CommitInlineEdit();
+			}
 			std::string error;
-			if (!state_.Validate(error)) {
+			// Both sides first: an invalid value anywhere writes nothing and tells no plugin.
+			if (!state_.Validate(error) || !pluginDrafts_.Validate(error)) {
 				state_.statusBanner  = std::move(error);
 				state_.statusIsError = true;
 				return;
@@ -797,6 +1138,24 @@ private:
 					anyRestartRequired           = true;
 				}
 				state_.modCommitted = state_.modDraft;
+			}
+
+			if (pluginSettingsStore_ != nullptr && pluginDrafts_.IsAnyDirty()) {
+				const size_t pagesBefore   = pluginDrafts_.pages.size();
+				bool         pluginRestart = false;
+				const bool   applied       = pluginDrafts_.ApplyDirty(*pluginSettingsStore_, pluginRestart, error);
+				if (pluginDrafts_.pages.size() != pagesBefore) {
+					focusDirty_ = true;
+				}
+				if (pluginRestart) {
+					state_.restartRequiredBanner = true;
+					anyRestartRequired           = true;
+				}
+				if (!applied) {
+					state_.statusBanner  = std::move(error);
+					state_.statusIsError = true;
+					return;
+				}
 			}
 
 			state_.statusBanner  = anyRestartRequired
@@ -866,14 +1225,15 @@ private:
 				}
 			}
 
-			const bool showFooter = activeTab == settings_ui::SettingsTab::General
-			                        || activeTab == settings_ui::SettingsTab::Gameplay
-			                        || activeTab == settings_ui::SettingsTab::Backup;
+			const bool showFooter =
+				activeTab == settings_ui::SettingsTab::General || activeTab == settings_ui::SettingsTab::Gameplay
+				|| activeTab == settings_ui::SettingsTab::Backup
+				|| (activeTab == settings_ui::SettingsTab::Extensions && !pluginDrafts_.pages.empty());
 			if (void* footer = FindChild(nativeWidgets_, panel, "OlFooterBar"); footer != nullptr) {
 				SetWidgetVisibleAndEnabled(nativeWidgets_, footer, showFooter);
 				if (showFooter) {
 					if (void* acceptBtn = FindChild(nativeWidgets_, footer, "OlAcceptButton"); acceptBtn != nullptr) {
-						SetButtonEnabled(nativeWidgets_, acceptBtn, state_.IsAnyDirty());
+						SetButtonEnabled(nativeWidgets_, acceptBtn, HasPendingChanges());
 					}
 				}
 			}
@@ -910,7 +1270,7 @@ private:
 				settings_ui::SyncGameplayTabWidgets(nativeWidgets_, activeContainer, state_);
 				break;
 			case settings_ui::SettingsTab::Extensions:
-				settings_ui::SyncExtensionsTabWidgets(nativeWidgets_, activeContainer, ctx);
+				settings_ui::SyncExtensionsTabWidgets(nativeWidgets_, activeContainer, ctx, pluginDrafts_);
 				break;
 			case settings_ui::SettingsTab::Backup:
 				if (hasBackupSnapshot) {
@@ -956,23 +1316,20 @@ private:
 			if (idx < std::size(kSettingsTabs) && kSettingsTabs[idx].contentContainer != nullptr) {
 				if (void* container = FindChild(nativeWidgets_, olPanel, kSettingsTabs[idx].contentContainer);
 				    container != nullptr) {
+					const char* pluginFirst =
+						activeTab == settings_ui::SettingsTab::Extensions && !pluginDrafts_.pages.empty()
+							? "ExtPlgPageLeft"
+							: nullptr;
 					void* target = nullptr;
-					if (pendingFocusWidget_ != nullptr) {
-						if (void* w = FindChild(nativeWidgets_, container, pendingFocusWidget_);
-						    w != nullptr && IsWidgetVisible(nativeWidgets_, w)) {
-							target = w;
+					for (const char* name : {pendingFocusWidget_, pluginFirst, kSettingsTabs[idx].firstFocusWidget,
+					                         kSettingsTabs[idx].fallbackFocusWidget}) {
+						if (name == nullptr) {
+							continue;
 						}
-					}
-					if (target == nullptr && kSettingsTabs[idx].firstFocusWidget != nullptr) {
-						if (void* w = FindChild(nativeWidgets_, container, kSettingsTabs[idx].firstFocusWidget);
+						if (void* w = FindChild(nativeWidgets_, container, name);
 						    w != nullptr && IsWidgetVisible(nativeWidgets_, w)) {
 							target = w;
-						}
-					}
-					if (target == nullptr && kSettingsTabs[idx].fallbackFocusWidget != nullptr) {
-						if (void* w = FindChild(nativeWidgets_, container, kSettingsTabs[idx].fallbackFocusWidget);
-						    w != nullptr && IsWidgetVisible(nativeWidgets_, w)) {
-							target = w;
+							break;
 						}
 					}
 					if (target != nullptr) {
@@ -1017,6 +1374,9 @@ private:
 			if (settings_ui::HandleGameplayToggle(state_, key)) {
 				return;
 			}
+			if (settings_ui::HandleExtensionsToggle(pluginDrafts_, key)) {
+				return;
+			}
 			(void)settings_ui::HandleBackupToggle(state_, key);
 			return;
 		}
@@ -1053,6 +1413,9 @@ private:
 			if (settings_ui::HandleGameplayStep(state_, key, delta)) {
 				return;
 			}
+			if (settings_ui::HandleExtensionsStep(pluginDrafts_, key, delta)) {
+				return;
+			}
 			std::lock_guard<std::mutex> lock(backupMutex_);
 			(void)settings_ui::HandleBackupStep(state_, backupBrowser_, key, delta);
 			return;
@@ -1063,7 +1426,7 @@ private:
 				return;
 			}
 			if (actionKey == "Apply") {
-				if (state_.IsAnyDirty()) {
+				if (HasPendingChanges()) {
 					ApplyChanges();
 				}
 				return;
@@ -1074,6 +1437,7 @@ private:
 			}
 			if (actionKey == "Discard") {
 				state_.DiscardAll();
+				pluginDrafts_.DiscardAll();
 				return;
 			}
 			if (actionKey == "OpenModsFolder") {
@@ -1084,7 +1448,7 @@ private:
 				return;
 			}
 			const settings_ui::SettingsUiRuntimeContext ctx = MakeRuntimeContext();
-			if (settings_ui::HandleExtensionsAction(ctx, actionKey)) {
+			if (settings_ui::HandleExtensionsAction(ctx, pluginDrafts_, actionKey)) {
 				return;
 			}
 			if (settings_ui::HandleAboutAction(ctx, actionKey)) {
@@ -1097,6 +1461,13 @@ private:
 			std::lock_guard<std::mutex> lock(backupMutex_);
 			(void)settings_ui::HandleBackupAction(state_, backupBrowser_, ResolveActiveSaveDirectory(), InActiveGame(),
 			                                      [this]() { return InActiveGame(); }, actionKey);
+			return;
+		}
+		constexpr std::string_view kSetPluginDraft = "SetPluginDraft";
+		if (command == kSetPluginDraft || command.starts_with("SetPluginDraft:")) {
+			const std::string_view slotAndValue =
+				command == kSetPluginDraft ? arg : command.substr(kSetPluginDraft.size() + 1);
+			(void)settings_ui::HandleExtensionsSetPluginDraft(pluginDrafts_, slotAndValue);
 			return;
 		}
 	}
@@ -1128,6 +1499,7 @@ private:
 	RefreshModFn                refreshModSettings_ = nullptr;
 	ActiveSaveDirFn             activeSaveDirFn_    = nullptr;
 	AreSavesIdleFn              areSavesIdleFn_     = nullptr;
+	settings_ui::PluginSettingsStore* pluginSettingsStore_ = nullptr;
 
 	std::filesystem::path openLoaderTomlPath_;
 	std::filesystem::path gameRoot_;
@@ -1137,6 +1509,13 @@ private:
 	ModInfoMetadata       modInfo_;
 
 	settings_ui::SettingsDraftState        state_;
+	settings_ui::PluginSettingsDraftState  pluginDrafts_;
+	std::atomic<bool>                      inlineEditActive_ {false};
+	std::mutex                             inlineKeyMutex_;
+	std::vector<InlineEditKey>             queuedInlineKeys_;
+	HHOOK                                  keyboardHook_              = nullptr;
+	bool                                   keyboardHookInstallTried_  = false;
+	bool                                   loggedKeyboardHookFailure_ = false;
 	settings_ui::BackupBrowserState        backupBrowser_;
 	settings_ui::SettingsPanelStateMachine panelState_;
 	std::atomic<bool>                      panelOpenAtomic_ {false};
@@ -1152,6 +1531,16 @@ private:
 	std::atomic<bool>                      backupIncludeSharedStashes_ {true};
 	std::mutex                             backupMutex_;
 };
+
+LRESULT CALLBACK SettingsGetMsgProc(int code, WPARAM wParam, LPARAM lParam) noexcept {
+	if (code == HC_ACTION && wParam == PM_REMOVE && lParam != 0) {
+		const SettingsKeyboardHookCall call;
+		if (SettingsUiFamily* owner = g_settingsKeyboardHookOwner.load(std::memory_order_acquire); owner != nullptr) {
+			(void)owner->HandleInlineEditWin32Message(*reinterpret_cast<MSG*>(lParam));
+		}
+	}
+	return CallNextHookEx(nullptr, code, wParam, lParam);
+}
 
 }
 
@@ -1181,7 +1570,8 @@ std::unique_ptr<ServiceFamily> CreateSettingsUiFamily(ServiceFamilyContext& cont
 	const HostSettings  defaults;
 	const HostSettings& settings = context.settings != nullptr ? *context.settings : defaults;
 	auto family = std::make_unique<SettingsUiFamily>(context.core, *context.events, *context.symbols, settings,
-	                                                 context.host.attach(), context.lifecycleHub, context.log);
+	                                                 context.host.attach(), context.lifecycleHub, context.log,
+	                                                 context.pluginSettings);
 	if (!family->Start()) {
 		context.log.Write(LogLevel::Error, "Settings UI could not subscribe to game events.");
 		return nullptr;

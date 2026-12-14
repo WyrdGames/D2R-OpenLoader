@@ -6,6 +6,7 @@
 #include <openloader/api/event_dispatch.h>
 #include <openloader/api/service_lease.h>
 #include <openloader/api/ol_dispatch.h>
+#include <openloader/client/ui_ext.h>
 
 #include <atomic>
 #include <condition_variable>
@@ -168,6 +169,85 @@ void TestEventCallbackGuard() {
 	CHECK(goodCap.callCount == 2);
 	CHECK(events.Unsubscribe(bad, badSub) == OL_ERR_NOT_FOUND);
 	CHECK(events.Unsubscribe(good, goodSub) == OL_OK);
+}
+
+struct FireToProbe {
+	std::vector<int>* order = nullptr;
+	int               tag   = 0;
+};
+
+void OL_CALL FireToCallback(const ol_event* event, void* userData) OL_NOEXCEPT {
+	const auto* probe = static_cast<FireToProbe*>(userData);
+	(void)event;
+	probe->order->push_back(probe->tag);
+}
+
+// FireTo reaches only the target's own subscriptions, in priority order; Fire still reaches everyone.
+void TestEventFireTo() {
+	using namespace openloader::api;
+	EventDispatch events;
+	std::vector<std::pair<uint64_t, uint32_t>> faults;
+	events.SetCallbackGuard(&FaultingGuard, [&](ol_plugin owner, uint32_t eventId, const FaultCapture&) {
+		faults.emplace_back(owner.value, eventId);
+	});
+
+	const ol_plugin owner {30};
+	const ol_plugin sibling {31};
+	std::vector<int> order;
+	FireToProbe      late {&order, 2};
+	FireToProbe      early {&order, 1};
+	FireToProbe      other {&order, 3};
+	FireToProbe      unrelated {&order, 4};
+	ol_subscription  lateSub {};
+	ol_subscription  earlySub {};
+	ol_subscription  otherSub {};
+	ol_subscription  unrelatedSub {};
+	CHECK(events.Subscribe(owner, OL_EVENT_SETTINGS_APPLIED, OL_THREAD_ANY, 5, FireToCallback, &late, &lateSub) == OL_OK);
+	CHECK(events.Subscribe(sibling, OL_EVENT_SETTINGS_APPLIED, OL_THREAD_ANY, 0, FireToCallback, &other, &otherSub) == OL_OK);
+	CHECK(events.Subscribe(owner, OL_EVENT_SETTINGS_APPLIED, OL_THREAD_ANY, 1, FireToCallback, &early, &earlySub) == OL_OK);
+	CHECK(events.Subscribe(owner, OL_EVENT_READY, OL_THREAD_ANY, 0, FireToCallback, &unrelated, &unrelatedSub) == OL_OK);
+
+	ol_event event {};
+	event.structSize = sizeof(event);
+	event.eventId    = OL_EVENT_SETTINGS_APPLIED;
+
+	events.FireTo(owner, event);
+	CHECK((order == std::vector<int> {1, 2}));
+	order.clear();
+	events.FireTo(sibling, event);
+	CHECK((order == std::vector<int> {3}));
+	order.clear();
+
+	// A null target is not a broadcast, and an unknown one has no subscriptions.
+	events.FireTo(ol_plugin {0}, event);
+	events.FireTo(ol_plugin {99}, event);
+	CHECK(order.empty());
+
+	events.Fire(&event);
+	CHECK(order.size() == 3);
+	order.clear();
+
+	CHECK(events.Unsubscribe(owner, earlySub) == OL_OK);
+	events.FireTo(owner, event);
+	CHECK((order == std::vector<int> {2}));
+	order.clear();
+
+	// A fault in a targeted callback is reported against its owner and drops only that subscription.
+	EventCapture faulting {};
+	faulting.sequence = 0xfa;
+	ol_subscription faultingSub {};
+	CHECK(events.Subscribe(sibling, OL_EVENT_SETTINGS_APPLIED, OL_THREAD_ANY, 1, FaultMarkCallback, &faulting, &faultingSub)
+	      == OL_OK);
+	events.FireTo(sibling, event);
+	events.FireTo(sibling, event);
+	CHECK(faulting.callCount == 1);
+	CHECK(faults.size() == 1 && faults[0].first == 31 && faults[0].second == OL_EVENT_SETTINGS_APPLIED);
+	CHECK((order == std::vector<int> {3, 3}));
+	order.clear();
+
+	events.RemovePlugin(owner);
+	events.FireTo(owner, event);
+	CHECK(order.empty());
 }
 
 // --- Service Leases ---
@@ -1617,6 +1697,7 @@ int main(int argc, char** argv) {
 	run("detail_store", TestDetailStore);
 	run("event_dispatch", TestEventDispatch);
 	run("event_callback_guard", TestEventCallbackGuard);
+	run("event_fire_to", TestEventFireTo);
 	run("service_leases", TestServiceLeases);
 	run("ol_session", TestOlSession);
 	run("console_commands", TestConsoleCommands);
