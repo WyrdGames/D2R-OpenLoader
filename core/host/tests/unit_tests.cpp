@@ -246,6 +246,7 @@ void TestStartupSettings() {
 	LaunchScope launch;
 	launch.gameDirectory = game;
 	launch.activeMod     = "examplemod";
+	std::filesystem::create_directories(game / L"mods" / L"examplemod");
 
 	// No file: the host's order stands and global stays on.
 	auto result = ReadStartupSettings(launch, host, 0x1000);
@@ -317,6 +318,7 @@ void TestStartupSettingsGlobalToml() {
 	vanilla.gameDirectory = game;
 	LaunchScope modded    = vanilla;
 	modded.activeMod      = "test-mod";
+	std::filesystem::create_directories(game / L"mods" / L"test-mod");
 
 	for (const LaunchScope& launch : {vanilla, modded}) {
 		const auto result = ReadStartupSettings(launch, parseHost(""), 0);
@@ -439,6 +441,129 @@ void TestStartupSettingsBuildMetadata() {
 
 	std::error_code error;
 	std::filesystem::remove_all(game, error);
+}
+
+std::map<std::wstring, std::string> SnapshotFiles(const std::filesystem::path& root) {
+	std::map<std::wstring, std::string> files;
+	for (const auto& entry : std::filesystem::recursive_directory_iterator(root)) {
+		if (entry.is_regular_file()) {
+			std::ifstream input(entry.path(), std::ios::binary);
+			files[entry.path().wstring()] = std::string(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
+		}
+	}
+	return files;
+}
+
+bool Mentions(const std::vector<std::string>& lines, std::string_view text) {
+	for (const std::string& line : lines) {
+		if (line.find(text) != std::string::npos) {
+			return true;
+		}
+	}
+	return false;
+}
+
+void TestStartupSettingsLeavesExistingLoaderUntouched() {
+	const auto game       = FreshFolder(L"ol-startup-coexist");
+	const auto globalToml = game / L"d2rloader" / L"config" / L"d2rloader.toml";
+	WriteText(game / L"D2RLoader.exe", std::string("MZ\x90\x00\x03\r\n\x1a", 8));
+	WriteText(globalToml, "\xEF\xBB\xBF# keep me\r\n[d2rloader.advanced]\r\nallow_mod_extensions = false\r\nentity_pool_mb = 128\r\n");
+	std::filesystem::create_directories(game / L"mods" / L"test-mod");
+	const auto before = SnapshotFiles(game);
+
+	LaunchScope launch;
+	launch.gameDirectory = game;
+	launch.activeMod     = "test-mod";
+	const auto host      = LoadHostSettings(game / L"OpenLoader.toml", game);
+	const auto result    = ReadStartupSettings(launch, host, 0);
+	for (const auto scope : {LoadScope::Mod, LoadScope::Global}) {
+		CHECK(EnumeratePluginDlls(ResolveScope(result.loader, scope).pluginDirectory).ok);
+	}
+
+	CHECK(!result.loader.allowModExtensions);
+	CHECK_EQ(result.loader.entityPoolMb, 128u);
+	CHECK(result.warnings.empty());
+	CHECK_EQ(result.notes.size(), size_t {1});
+	CHECK(Mentions(result.notes, Narrow(globalToml.wstring())));
+	CHECK(Mentions(result.notes, "read-only and left untouched"));
+	CHECK(Mentions(result.notes, "inherited allow_mod_extensions = false, entity_pool_mb = 128"));
+	CHECK(SnapshotFiles(game) == before);
+
+	// A key OpenLoader.toml sets is not reported as inherited.
+	const auto partial = ReadStartupSettings(launch, ParseHostSettings(ConfigDocument::Parse("[core]\nentity_pool_mb = 256\n"), game), 0);
+	CHECK(Mentions(partial.notes, "inherited allow_mod_extensions = false (keys set in OpenLoader.toml take precedence)"));
+
+	std::error_code error;
+	std::filesystem::remove_all(game, error);
+}
+
+void TestStartupSettingsMalformedGlobalToml() {
+	const auto game       = FreshFolder(L"ol-startup-malformed");
+	const auto globalToml = game / L"d2rloader" / L"config" / L"d2rloader.toml";
+	WriteText(globalToml, "[d2rloader.advanced\nallow_mod_extensions = false\n");
+
+	LaunchScope launch;
+	launch.gameDirectory = game;
+	const auto result    = ReadStartupSettings(launch, HostSettings {}, 0);
+	CHECK(result.loader.allowModExtensions);
+	CHECK_EQ(result.warnings.size(), size_t {1});
+	CHECK(Mentions(result.warnings, Narrow(globalToml.wstring())));
+	CHECK(result.notes.empty());
+
+	std::error_code error;
+	std::filesystem::remove_all(game, error);
+}
+
+void TestStartupSettingsMissingModFolder() {
+	const auto game = FreshFolder(L"ol-startup-missing-mod");
+
+	LaunchScope launch;
+	launch.gameDirectory = game;
+	launch.activeMod     = "absent-mod";
+	auto result          = ReadStartupSettings(launch, HostSettings {}, 0);
+	CHECK_EQ(result.warnings.size(), size_t {1});
+	CHECK(Mentions(result.warnings, "mod folder not found: " + Narrow((game / L"mods" / L"absent-mod").wstring())));
+
+	std::filesystem::create_directories(game / L"mods" / L"absent-mod");
+	result = ReadStartupSettings(launch, HostSettings {}, 0);
+	CHECK(result.warnings.empty());
+
+	std::error_code error;
+	std::filesystem::remove_all(game, error);
+}
+
+void TestStartupSettingsUnicodePaths() {
+	const auto root = FreshFolder(L"ol-startup-unicode");
+	const auto game = root / L"Diablo II Resurrected (テスト) café";
+	const auto mod  = game / L"mods" / L"Módulo テスト";
+	const auto data = root / L"données (データ)";
+	WriteText(game / L"d2rloader" / L"config" / L"d2rloader.toml", "[d2rloader.advanced]\nentity_pool_mb = 128\n");
+	WriteText(mod / L"d2rloader" / L"config" / L"d2rloader.toml", "[d2rloader.plugins]\nload_order = [\"unicode-first\", \"*\"]\n");
+	WriteText(game / L"OpenLoader.toml",
+	          "[plugins]\nallow_mod_extensions = true\n[paths]\ndata_dir = '" + Narrow(data.wstring()) + "'\n");
+
+	SetEnvironmentVariableW(L"OPENLOADER_GAME_DIR", game.c_str());
+	SetEnvironmentVariableW(L"OPENLOADER_ACTIVE_MOD", L"Módulo テスト");
+	const LaunchScope launch = ResolveLaunchScope(ProcessEnvironment());
+	SetEnvironmentVariableW(L"OPENLOADER_GAME_DIR", nullptr);
+	SetEnvironmentVariableW(L"OPENLOADER_ACTIVE_MOD", nullptr);
+	CHECK(launch.gameDirectory == game);
+	CHECK_EQ(launch.activeMod, Narrow(L"Módulo テスト"));
+
+	const auto host = LoadHostSettings(game / L"OpenLoader.toml", game);
+	CHECK(host.warnings.empty() && host.fromFile);
+	CHECK(host.dataDirectory == data);
+
+	const auto result = ReadStartupSettings(launch, host, 0);
+	CHECK(result.warnings.empty());
+	CHECK(result.loader.allowModExtensions);
+	CHECK_EQ(result.loader.entityPoolMb, 128u);
+	CHECK((result.loader.loadOrder == std::vector<std::string> {"unicode-first", "*"}));
+	CHECK(Mentions(result.notes, Narrow(game.wstring())));
+	CHECK(ResolveScope(result.loader, LoadScope::Mod).root == mod);
+
+	std::error_code error;
+	std::filesystem::remove_all(root, error);
 }
 
 void TestGlobalLoaderToml() {
@@ -2773,6 +2898,10 @@ int main() {
 	TestStartupSettings();
 	TestStartupSettingsGlobalToml();
 	TestStartupSettingsBuildMetadata();
+	TestStartupSettingsLeavesExistingLoaderUntouched();
+	TestStartupSettingsMalformedGlobalToml();
+	TestStartupSettingsMissingModFolder();
+	TestStartupSettingsUnicodePaths();
 	TestHostSettings();
 	TestHostSettingsExplicitKeys();
 	TestHostSettingsRender();

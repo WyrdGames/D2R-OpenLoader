@@ -2,6 +2,7 @@
 #ifndef OL_MAPPER_IMAGE_GUARD_H
 #define OL_MAPPER_IMAGE_GUARD_H
 
+#include "ol_mapper/handoff.h"
 #include "ol_mapper/pe_defs.h"
 #include <cstdint>
 #include <string>
@@ -24,7 +25,12 @@ struct ImageGuardResult {
     std::string computedHash;
 };
 
+// path is UTF-8: a schema-v2 section file, or a folder whose *.toml files are merged.
 ManifestData parseManifest(const std::string& path, std::string& errOut);
+
+// The key the host claims for its image: the profile's, or without a profile the manifest's own key, but only when
+// the manifest pins [image] sha256, so the hash check in validateImageGuard still proves which image this is.
+std::string hostImageKey(const ManifestData& manifest, const HandoffProfile* profile);
 
 ImageGuardResult validateImageGuard(const uint8_t* data, size_t size,
                                     const ParsedImage& img,

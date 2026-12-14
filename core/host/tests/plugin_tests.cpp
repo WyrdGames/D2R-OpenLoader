@@ -489,7 +489,8 @@ void ScopeDisabled() {
 			if (event.kind == LoadEventKind::ScopeDisabled) disabled = &event;
 		}
 		CHECK(disabled != nullptr && disabled->scope == LoadScope::Mod);
-		CHECK_EQ(disabled->detail, std::string("mod plugins and patches are disabled in OpenLoader settings"));
+		CHECK_EQ(disabled->detail, std::string(DescribeScopeGate(ScopeGate::DisabledBySettings, LoadScope::Mod)));
+		CHECK(disabled->detail.find("d2rloader/config/d2rloader.toml") != std::string::npos);
 		CHECK((LoadSequence() == std::vector<std::string> {"order.b"}));
 	}
 	openloader::test::ClearRecords();

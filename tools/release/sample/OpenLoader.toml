@@ -1,17 +1,32 @@
-# OpenLoader.toml: sample configuration shipped in OpenLoader.zip.
+# OpenLoader.toml: settings for OpenLoader. The release ships this file as
+# OpenLoader.toml.example, so unpacking a newer release never replaces yours.
 #
-# Put this file next to OpenLoaderCore.dll. Every value below is the safe
-# default; a missing key keeps the same default. OpenLoader is offline-only:
-# it has no telemetry, no update check, no registry writes and never opens a
-# browser. Networking happens only when you join a d2rgs server yourself.
+# It belongs in <D2R>\OpenLoader\OpenLoader.toml, next to ol_mapper_launch.exe.
+# install_openloader.bat creates it there once and keeps it on every upgrade.
+# The launcher uses that file unless you pass --config <file>.
+#
+# Coming from D2RLoader: both can stay installed. OpenLoader reads
+# d2rloader\config\d2rloader.toml in the game folder and never writes it. The
+# keys it takes from there are [d2rloader.advanced] allow_mod_extensions and
+# entity_pool_mb; a key you set in this file wins, so both are commented out
+# below. Uninstalling OpenLoader does not touch D2RLoader.
+#
+# Every value below is the safe default; a missing key keeps the same default.
+# OpenLoader is offline-only: it has no telemetry, no update check, no registry
+# writes and never opens a browser. Networking happens only when you join a
+# d2rgs server yourself.
 
 [core]
 # Log verbosity: trace, debug, info, warn or error.
 log_level = "info"
 # Install the hook sites plugins ask for. false loads plugins without hooks.
 enable_hooks = true
-# Suppress the core's own message boxes (useful for unattended test runs).
+# Suppress message boxes (useful for unattended test runs). For one run, pass
+# --no-dialogs to launch_openloader.bat or set OPENLOADER_NO_DIALOGS=1, which
+# also cover errors raised before this file is read.
 no_dialogs = false
+# Uncomment to override the value inherited from d2rloader.toml (70..2040).
+# entity_pool_mb = 70
 
 [render]
 # "stock", "ultrawide"/"unclamped" (up to 8:1) or "<width>:<height>" such as "21:9", from 1:4 to 8:1.
@@ -29,6 +44,8 @@ probes = false
 # "report" only change the label in the log. Per-plugin overrides go in
 # [plugins.fault_policy].
 default_fault_policy = "disable"
+# Uncomment to override the value inherited from d2rloader.toml.
+# allow_mod_extensions = true
 
 [server_policy]
 # Pushed UI (server-sent Lua modules) stays off unless you turn it on here.

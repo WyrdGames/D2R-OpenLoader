@@ -8,6 +8,8 @@
 #include <openloader/gamedata/mpq_archive.h>
 #include <openloader_internal/plugin_strings.h>
 
+#include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -320,12 +322,22 @@ std::string lower(std::string_view s) {
     return r;
 }
 
-std::string env(const char* a, const char* b) {
+// A path, so Windows keeps the UTF-16 value instead of an ANSI code page copy.
+fs::path env_path(const char* a, const char* b) {
     for (const char* n : {a, b}) {
+#ifdef _WIN32
+        const wchar_t* v = _wgetenv(std::wstring(n, n + std::strlen(n)).c_str());
+#else
         const char* v = std::getenv(n);
+#endif
         if (v && v[0]) return v;
     }
     return {};
+}
+
+std::string utf8(const fs::path& p) {
+    const std::u8string text = p.generic_u8string();
+    return std::string(text.begin(), text.end());
 }
 
 bool read_disk(const fs::path& p, std::string& out) {
@@ -368,15 +380,15 @@ bool list_mod_strings(const fs::path& archive, std::vector<std::string>& out, st
         for (auto it = fs::recursive_directory_iterator(archive, ec);
              !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
             if (!it->is_regular_file(ec)) continue;
-            std::string rel = fs::relative(it->path(), archive, ec).generic_string();
+            std::string rel = utf8(fs::relative(it->path(), archive, ec));
             if (is_strings_resource(rel)) out.push_back(lower(rel));
         }
-        if (ec) { err = "Unable to list resource MPQ: " + archive.generic_string(); return false; }
+        if (ec) { err = "Unable to list resource MPQ: " + utf8(archive); return false; }
     } else if (fs::is_regular_file(archive, ec)) {
         std::string listfile;
         if (openloader::gamedata::ReadMpqFile(archive, "(listfile)", listfile) !=
             openloader::gamedata::MpqReadResult::Ok) {
-            err = "Resource discovery requires an MPQ packed with a listfile: " + archive.generic_string();
+            err = "Resource discovery requires an MPQ packed with a listfile: " + utf8(archive);
             return false;
         }
         size_t a = 0;
@@ -616,14 +628,14 @@ bool merge_string_sources(StringStore& st, const char* lang, const std::vector<S
 }
 
 bool collect_mod_string_sources(std::vector<StringSource>& out, std::string& err) {
-    const std::string mod = env("OPENLOADER_ACTIVE_MOD", "D2RCORE_ACTIVE_MOD");
+    const fs::path mod = env_path("OPENLOADER_ACTIVE_MOD", "D2RCORE_ACTIVE_MOD");
     if (mod.empty()) return true;
-    const std::string game_dir = env("OPENLOADER_GAME_DIR", "D2RCORE_GAME_DIR");
+    const fs::path game_dir = env_path("OPENLOADER_GAME_DIR", "D2RCORE_GAME_DIR");
     if (game_dir.empty()) {
         err = "Mod strings are not imported: the game directory is not set (OPENLOADER_GAME_DIR).";
         return false;
     }
-    const fs::path mod_dir = fs::path(game_dir) / "mods" / mod;
+    const fs::path mod_dir = game_dir / "mods" / mod;
 
     std::string ns;
     std::string meta;
@@ -631,7 +643,7 @@ bool collect_mod_string_sources(std::vector<StringSource>& out, std::string& err
         return false;
 
     std::vector<std::string> paths;
-    if (!list_mod_strings(mod_dir / (mod + ".mpq"), paths, err)) return false;
+    if (!list_mod_strings(mod_dir / (fs::path(mod) += ".mpq"), paths, err)) return false;
     size_t total = 0;
     for (const std::string& p : paths) {
         StringSource src{StringSourceKind::Mod, ns, p, {}};

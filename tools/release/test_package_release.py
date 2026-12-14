@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import io
+import os
+import re
 import shutil
 import struct
 import subprocess
@@ -17,7 +19,10 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import package_release as pr  # noqa: E402
 
-SAMPLE = Path(__file__).resolve().parent / "sample" / "OpenLoader.toml"
+RELEASE_DIR = Path(__file__).resolve().parent
+SAMPLE = RELEASE_DIR / "sample" / "OpenLoader.toml"
+# Release inputs the fixture repository takes from this checkout.
+SOURCES = (pr.SAMPLE_CONFIG, pr.GUIDE) + tuple(f"{pr.SCRIPTS_DIR}/{name}" for name in pr.SCRIPTS)
 
 REPO_FILES = {
     "README.md": "# OpenLoader\n\nOffline plugin framework.\n",
@@ -58,19 +63,17 @@ def git(repo: Path, *args: str) -> None:
 class ReleaseFixture(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = Path(tempfile.mkdtemp(prefix="rel-pkg-test-"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
         self.repo = self.tmp / "repo"
         self.build = self.tmp / "build"
         self.out = self.tmp / "out"
         files = dict(REPO_FILES)
-        files[pr.SAMPLE_CONFIG] = SAMPLE.read_text(encoding="utf-8")
+        files.update({rel: (pr.REPO_ROOT / rel).read_text(encoding="utf-8") for rel in SOURCES})
         self.write_repo(files)
         for binary in pr.BINARIES:
             path = self.build / binary.build_subdir / binary.name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(fake_pe(binary.name))
-
-    def tearDown(self) -> None:
-        shutil.rmtree(self.tmp, ignore_errors=True)
 
     def write_repo(self, files: dict) -> None:
         self.repo.mkdir(parents=True, exist_ok=True)
@@ -93,7 +96,7 @@ class ReleaseFixture(unittest.TestCase):
 
     def rewrite(self, archive: str, members: dict) -> None:
         """Replace an archive with new members and update SHA256SUMS.txt so only the member checks can fail."""
-        data = pr.zip_bytes(members, (b.name for b in pr.BINARIES))
+        data = pr.zip_bytes(members, (b.member for b in pr.BINARIES))
         (self.out / archive).write_bytes(data)
         sums, _ = pr.parse_sums((self.out / pr.SUMS_FILE).read_text())
         sums[archive] = pr.sha256_hex(data)
@@ -120,7 +123,7 @@ class ReproducibleTests(ReleaseFixture):
 
     def test_working_tree_edits_do_not_change_the_package(self) -> None:
         first = self.package(self.tmp / "run1")
-        (self.repo / "README.md").write_text("uncommitted edit\n")
+        (self.repo / pr.GUIDE).write_text("uncommitted edit\n")
         (self.repo / "docs/user/untracked.md").write_text("untracked\n")
         self.assertEqual(first, self.package(self.tmp / "run2"))
 
@@ -135,13 +138,17 @@ class PackageTests(ReleaseFixture):
 
         runtime = self.members(pr.RUNTIME_ZIP)
         self.assertEqual(sorted(runtime), sorted([
-            "LICENSE", "OpenLoader.toml", "OpenLoaderCompatCore.dll", "OpenLoaderCore.dll", "README.md",
+            "LICENSE", "OpenLoader.toml.example", "OpenLoaderCompatCore.dll", "OpenLoaderCore.dll", "README.md",
             "THIRD_PARTY_NOTICES.md", "data/stash/openloader_stash_tab_body.json", "docs/d2rgs/README.md",
             "docs/integration/host-attach.md",
             "docs/user/guide/getting-started.md", "ol_mapper_launch.exe", "ol_tls_host.dll",
-            "openloader-dump.exe", "openloader-lua.dll",
+            "openloader-dump.exe", "plugins/openloader-lua.dll", "install_openloader.bat", "launch_openloader.bat",
+            "uninstall_openloader.bat",
         ]))
-        self.assertEqual(runtime["OpenLoader.toml"], SAMPLE.read_bytes().replace(b"\r\n", b"\n"))
+        self.assertEqual(runtime["OpenLoader.toml.example"], SAMPLE.read_bytes().replace(b"\r\n", b"\n"))
+        self.assertEqual(runtime["README.md"], (RELEASE_DIR / "README.md").read_bytes().replace(b"\r\n", b"\n"))
+        for name in pr.SCRIPTS:
+            self.assertEqual(runtime[name], pr.crlf((RELEASE_DIR / "scripts" / name).read_bytes()), name)
         sdk = self.members(pr.SDK_ZIP)
         self.assertEqual(sorted(sdk), sorted([
             "LICENSE", "THIRD_PARTY_NOTICES.md", "backend/server_ref/README.md", "ol_fakehost.exe",
@@ -253,6 +260,9 @@ class VerifyTests(ReleaseFixture):
                 ("tools/upx/readme.md", b"x\n", "PACKER-PATH"),
                 ("docs/user/extra.dll", fake_pe("extra"), "BIN-EXECUTABLE"),
                 ("notes.md", b"x\n", "not on the OpenLoader.zip allowlist"),
+                ("OpenLoader.toml", b"[core]\n", "not on the OpenLoader.zip allowlist"),
+                ("openloader-lua.dll", fake_pe("lua"), "not on the OpenLoader.zip allowlist"),
+                ("launch_openloader.bat", b"@echo off\n", "does not use CRLF line endings"),
             ),
             pr.SDK_ZIP: (
                 ("tests/fakegame/fakegame.exe", fake_pe("fakegame"), "denied name 'fakegame*'"),
@@ -272,7 +282,7 @@ class VerifyTests(ReleaseFixture):
     def test_packer_section_in_binary_fails(self) -> None:
         members = self.members(pr.RUNTIME_ZIP)
         # Split so the repository scrub does not flag this fixture's source.
-        members["openloader-lua.dll"] = fake_pe("lua") + b"\0UPX" + b"0\0"
+        members["plugins/openloader-lua.dll"] = fake_pe("lua") + b"\0UPX" + b"0\0"
         self.rewrite(pr.RUNTIME_ZIP, members)
         self.assertTrue(any("PACKER-SECTION" in p for p in pr.verify(self.out)))
 
@@ -290,6 +300,302 @@ class VerifyTests(ReleaseFixture):
         sums, _ = pr.parse_sums((self.out / pr.SUMS_FILE).read_text())
         sums[archive] = pr.sha256_hex((self.out / archive).read_bytes())
         (self.out / pr.SUMS_FILE).write_text("".join(f"{sums[n]}  {n}\n" for n in sorted(sums)))
+
+
+class ScriptLintTests(unittest.TestCase):
+    def scripts(self) -> dict:
+        return {name: (RELEASE_DIR / "scripts" / name).read_text(encoding="ascii") for name in pr.SCRIPTS}
+
+    def commands(self, text: str) -> list:
+        lines = [line.strip() for line in text.splitlines()]
+        return [line for line in lines if line and not line.lower().startswith("rem ")]
+
+    def test_scripts_are_ascii_and_set_up_utf8(self) -> None:
+        for name, text in self.scripts().items():  # read as ASCII: cmd mis-parses other bytes around chcp
+            with self.subTest(name=name):
+                self.assertEqual(self.commands(text)[:3],
+                                 ["@echo off", "setlocal EnableExtensions DisableDelayedExpansion",
+                                  "chcp 65001 >nul 2>&1"])
+
+    def test_path_expansions_are_quoted(self) -> None:
+        # %VAR:~n,m% substrings and the argument list %* are not paths.
+        expansion = re.compile(r"%(?:SRC|DEST|GAME_DIR|TARGET|SELF|SELF_DIR|COPY|MISSING)%|%~f\d|%%~fI|%~dp0|%%[FD](?![~\w])")
+        for name, text in self.scripts().items():
+            for line in self.commands(text):
+                line = re.sub(r"%%\w in \([^\"]*\)", "", line)  # a loop variable's declaration is not a path
+                for match in expansion.finditer(line):
+                    with self.subTest(name=name, line=line):
+                        self.assertEqual(line[:match.start()].count('"') % 2, 1, match.group())
+
+    def test_delayed_expansion_is_only_used_for_the_confirmation_answer(self) -> None:
+        for name, text in self.scripts().items():
+            with self.subTest(name=name):
+                for used in re.findall(r"!(\w+)!", text):
+                    self.assertEqual((name, used), ("uninstall_openloader.bat", "ANSWER"))
+
+    def test_scripts_and_guide_pass_the_scrub_rules(self) -> None:
+        scrubber = pr.scrub.Scrubber()
+        for rel in SOURCES:
+            with self.subTest(rel=rel):
+                self.assertEqual(scrubber.check_file(rel, (pr.REPO_ROOT / rel).read_bytes()), [])
+
+    def test_installer_requires_every_required_member(self) -> None:
+        text = self.scripts()["install_openloader.bat"]
+        required = " ".join(re.findall(r'^set "REQUIRED=(.*)"$', text, re.MULTILINE)).replace("%REQUIRED% ", "")
+        expected = {b.member.replace("/", "\\") for b in pr.binaries_for(pr.RUNTIME_ZIP) if b.required}
+        expected |= {"launch_openloader.bat", "uninstall_openloader.bat", pr.CONFIG_MEMBER, "README.md"}
+        self.assertEqual(set(required.split()), expected)
+
+
+def find_cmd() -> list:
+    """The command that runs a batch file here: cmd.exe on Windows, Wine's elsewhere."""
+    if os.name == "nt":
+        return ["cmd.exe", "/d", "/c"]
+    wine = shutil.which("wine")
+    return [wine, "cmd", "/d", "/c"] if wine else []
+
+
+CMD = find_cmd()
+REQUIRE_BAT_TESTS = os.environ.get("OPENLOADER_REQUIRE_BAT_TESTS") == "1"
+
+
+@unittest.skipUnless(CMD or REQUIRE_BAT_TESTS, "no cmd.exe or wine to run the release scripts")
+class InstallScriptTests(ReleaseFixture):
+    """Runs the packaged .bat files against a mock game folder with a space, parentheses and non-ASCII letters."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        if not CMD:
+            raise AssertionError("OPENLOADER_REQUIRE_BAT_TESTS=1 but neither cmd.exe nor wine is available")
+        cls.env = dict(os.environ)
+        cls.env.pop("OPENLOADER_NO_DIALOGS", None)
+        if os.name != "nt":
+            prefix = tempfile.mkdtemp(prefix="rel-pkg-wine-")
+            cls.env.update(WINEPREFIX=prefix, WINEDEBUG="-all", DISPLAY="", LC_ALL="C.UTF-8",
+                           WINEDLLOVERRIDES="mscoree,mshtml=")
+            cls.addClassCleanup(shutil.rmtree, prefix, ignore_errors=True)
+            wineserver = shutil.which("wineserver")
+            if wineserver:
+                cls.addClassCleanup(subprocess.run, [wineserver, "-k"], env=cls.env, capture_output=True)
+
+    def setUp(self) -> None:
+        super().setUp()
+        root = self.tmp / "Diablo II Resurrected (テスト) café"
+        self.game = root / "Diablo II Resurrected"
+        self.loader = self.game / "OpenLoader"
+        for rel, data in {
+            "D2R.exe": fake_pe("retail"),
+            ".build.info": b"Branch!STRING:0\n",
+            "Data/data/data.000": b"casc",
+            "D2RLoader.exe": fake_pe("d2rloader"),
+            "d2rloader/config/d2rloader.toml": b"[d2rloader.advanced]\nentity_pool_mb = 140\n",
+            "d2rloader/plugins/other.dll": fake_pe("other"),
+        }.items():
+            self.write(self.game / rel, data)
+        self.release = root / "Release (new) 1"
+        self.extract(self.release)
+
+    def write(self, path: Path, data: bytes) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+
+    def extract(self, to: Path) -> dict:
+        self.package()
+        with zipfile.ZipFile(self.out / pr.RUNTIME_ZIP) as zf:
+            zf.extractall(to)
+        return self.members(pr.RUNTIME_ZIP)
+
+    def hashes(self, root: Path, skip: Path = None) -> dict:
+        return {
+            path.relative_to(root).as_posix(): pr.sha256_hex(path.read_bytes())
+            for path in root.rglob("*") if path.is_file() and (skip is None or skip not in path.parents)
+        }
+
+    def retail(self) -> dict:
+        return self.hashes(self.game, skip=self.loader)
+
+    def win(self, path: Path) -> str:
+        return str(path) if os.name == "nt" else "Z:" + str(path).replace("/", "\\")
+
+    def run_script(self, script: Path, *args, env: dict = None, stdin: bytes = b"") -> tuple:
+        # By name from its own folder: cmd /c strips the quotes off a quoted script path, and Wine's call loses exit codes.
+        command = CMD + [script.name] + [self.win(a) if isinstance(a, Path) else a for a in args]
+        done = subprocess.run(command, input=stdin, capture_output=True, timeout=180, env={**self.env, **(env or {})},
+                              cwd=script.parent)
+        return done.returncode, (done.stdout + done.stderr).decode("utf-8", errors="replace")
+
+    def install(self, release: Path, *args) -> str:
+        code, out = self.run_script(release / "install_openloader.bat", *(args or (self.game, "--no-pause")))
+        self.assertEqual(code, 0, out)
+        return out
+
+    def assert_removed(self, out: str) -> None:
+        self.assertEqual(self.hashes(self.loader), {}, out)
+        if os.name == "nt":  # Wine keeps the running script open, which can leave its empty folder behind.
+            self.assertFalse(self.loader.exists(), out)
+
+    def test_install_upgrade_uninstall_keeps_user_and_retail_files(self) -> None:
+        retail = self.retail()
+        packaged = self.members(pr.RUNTIME_ZIP)
+        out = self.install(self.release)
+        self.assertIn("Created OpenLoader.toml", out)
+        self.assertIn("reads its settings and never writes it", out)
+        installed = self.hashes(self.loader)
+        self.assertEqual(installed.pop("OpenLoader.toml"), pr.sha256_hex(packaged[pr.CONFIG_MEMBER]))
+        self.assertEqual(installed, {name: pr.sha256_hex(data) for name, data in packaged.items()})
+        self.assertEqual(self.retail(), retail)
+
+        self.write(self.loader / "OpenLoader.toml", b"[core]\r\nlog_level = \"debug\" # mine\r\n")
+        self.write(self.loader / "plugins" / "mine.dll", fake_pe("mine"))
+        mine = {name: self.hashes(self.loader)[name] for name in ("OpenLoader.toml", "plugins/mine.dll")}
+        (self.build / "core/compose/OpenLoaderCore.dll").write_bytes(fake_pe("core-v2"))
+        newer = self.tmp / "newer"
+        self.extract(newer)
+        out = self.install(newer, "--no-pause", "--game-dir", self.game)
+        self.assertIn("[upgrade] Preserving existing OpenLoader.toml", out)
+        upgraded = self.hashes(self.loader)
+        self.assertEqual({name: upgraded[name] for name in mine}, mine)
+        self.assertEqual(upgraded["OpenLoaderCore.dll"], pr.sha256_hex(fake_pe("core-v2")))
+        self.assertEqual(self.retail(), retail)
+
+        # From the installed copy, so the script deletes its own folder.
+        code, out = self.run_script(self.loader / "uninstall_openloader.bat", "--yes", "--no-pause")
+        self.assertEqual(code, 0, out)
+        self.assertIn("were not modified or deleted", out)
+        self.assertIn("Kept: d2rloader", out)
+        self.assert_removed(out)
+        self.assertEqual(self.retail(), retail)
+
+    def test_installer_run_from_the_installed_folder_succeeds(self) -> None:
+        self.install(self.release)
+        (self.loader / "OpenLoader.toml").unlink()
+        self.assertIn("Created OpenLoader.toml", self.install(self.loader))
+
+    def test_uninstall_needs_confirmation(self) -> None:
+        self.install(self.release)
+        script = self.release / "uninstall_openloader.bat"
+        for args, env, stdin in (
+            (("--no-pause",), None, b"y\r\n"),
+            ((), {"OPENLOADER_NO_DIALOGS": "1"}, b"y\r\n"),
+            ((), None, b""),
+            ((), None, b"n\r\n"),
+        ):
+            with self.subTest(args=args, env=env, stdin=stdin):
+                code, out = self.run_script(script, self.game, *args, env=env, stdin=stdin)
+                self.assertEqual(code, 1, out)
+                self.assertTrue((self.loader / "OpenLoaderCore.dll").is_file(), out)
+        code, out = self.run_script(script, self.game, stdin=b"y\r\n")
+        self.assertEqual(code, 0, out)
+        self.assert_removed(out)
+
+    def test_refusals_change_nothing(self) -> None:
+        incomplete = self.tmp / "incomplete"
+        self.extract(incomplete)
+        (incomplete / "ol_tls_host.dll").unlink()
+        empty = self.tmp / "not a game (x)"
+        empty.mkdir()
+        no_data = self.tmp / "no data"
+        self.write(no_data / "D2R.exe", fake_pe("retail"))
+        foreign = self.tmp / "foreign"
+        self.write(foreign / "OpenLoader" / "notes.txt", b"not ours")
+        game_named = self.tmp / "game named"
+        self.write(game_named / "OpenLoader" / "D2R.exe", fake_pe("retail"))
+        self.write(game_named / "OpenLoader" / "OpenLoaderCore.dll", fake_pe("core"))
+        installer = self.release / "install_openloader.bat"
+        uninstaller = self.release / "uninstall_openloader.bat"
+        cases = (
+            (installer, (empty,), 3, empty),
+            (installer, (no_data,), 3, no_data),
+            (installer, (), 2, self.game),
+            (installer, (self.game, "--bogus"), 2, self.game),
+            (incomplete / "install_openloader.bat", (self.game,), 4, self.game),
+            (uninstaller, (self.game, "--yes"), 3, self.game),
+            (uninstaller, (foreign, "--yes"), 3, foreign),
+            (uninstaller, (game_named, "--yes"), 3, game_named),
+            (uninstaller, ("--yes",), 2, self.game),
+        )
+        for script, args, expected, root in cases:
+            with self.subTest(script=script.name, args=args):
+                before = sorted(p.as_posix() for p in root.rglob("*"))
+                code, out = self.run_script(script, *args, "--no-pause")
+                self.assertEqual(code, expected, out)
+                self.assertEqual(sorted(p.as_posix() for p in root.rglob("*")), before, out)
+
+    def test_upgrade_reports_a_file_it_cannot_replace(self) -> None:
+        self.install(self.release)
+        locked = self.loader / "OpenLoaderCore.dll"
+        locked.chmod(0o444)
+        self.addCleanup(lambda: locked.exists() and locked.chmod(0o644))
+        code, out = self.run_script(self.release / "install_openloader.bat", self.game, "--no-pause")
+        self.assertEqual(code, 4, out)
+        self.assertIn("could not copy every file", out)
+
+    def test_package_extracted_into_the_game_folder_is_refused(self) -> None:
+        self.extract(self.game)
+        code, out = self.run_script(self.game / "install_openloader.bat", self.game, "--no-pause")
+        self.assertEqual(code, 3, out)
+        self.assertFalse(self.loader.exists(), out)
+
+    def test_launch_reports_failures_and_keeps_the_exit_code(self) -> None:
+        self.install(self.release)
+        script = self.loader / "launch_openloader.bat"
+        # The run must fail. Windows may raise a modal dialog for the fixture's fake image, so it gets where.exe there.
+        if os.name == "nt":
+            shutil.copyfile(Path(os.environ["SystemRoot"]) / "System32" / "where.exe", self.loader / "ol_mapper_launch.exe")
+        code, out = self.run_script(script, "--no-dialogs")
+        self.assertNotEqual(code, 0, out)
+        self.assertIn("did not start the game", out)
+        (self.game / "D2R.exe").unlink()
+        code, out = self.run_script(script, "--no-dialogs")
+        self.assertEqual(code, 3, out)
+        self.assertIn("D2R.exe", out)
+
+    def test_uninstall_refuses_protected_entries_inside_target(self) -> None:
+        uninstaller = self.release / "uninstall_openloader.bat"
+        nested_cases = (
+            ("Data/dummy.casc", b"casc"),
+            ("Data/data/data.000", b"casc"),
+            ("D2RLoader.exe", fake_pe("d2rloader")),
+            ("d2rloader/config/d2rloader.toml", b"[d2rloader]\n"),
+            ("nested/D2R.exe", fake_pe("retail")),
+            ("nested/.build.info", b"Branch!STRING:0\n"),
+            ("nested/d2rloader/plugins/a.dll", fake_pe("plug")),
+        )
+        for idx, (rel, content) in enumerate(nested_cases):
+            with self.subTest(protected=rel):
+                game = self.tmp / f"protected-case-{idx}"
+                loader = game / "OpenLoader"
+                self.write(loader / "OpenLoaderCore.dll", fake_pe("core"))
+                self.write(loader / rel, content)
+                before = self.hashes(game)
+                code, out = self.run_script(uninstaller, game, "--yes", "--no-pause")
+                self.assertEqual(code, 3, out)
+                self.assertEqual(self.hashes(game), before, out)
+
+    def test_inherited_delayed_expansion_preserves_bang_paths(self) -> None:
+        # Run under cmd /v:on to ensure inherited delayed expansion does not strip !literal! segments.
+        bang_cmd = ["cmd.exe", "/d", "/v:on", "/c"] if os.name == "nt" else [CMD[0], "cmd", "/d", "/v:on", "/c"]
+        bang_game = self.tmp / "Game !literal! (x86)"
+        bang_loader = bang_game / "OpenLoader"
+        for rel, data in {
+            "D2R.exe": fake_pe("retail"),
+            ".build.info": b"Branch!STRING:0\n",
+            "Data/data/data.000": b"casc",
+        }.items():
+            self.write(bang_game / rel, data)
+        retail_before = self.hashes(bang_game)
+
+        def run_v_on(script: Path, *args) -> tuple:
+            command = bang_cmd + [script.name] + [self.win(a) if isinstance(a, Path) else a for a in args]
+            done = subprocess.run(command, capture_output=True, timeout=180, env=self.env, cwd=script.parent)
+            return done.returncode, (done.stdout + done.stderr).decode("utf-8", errors="replace")
+
+        code, out = run_v_on(self.release / "install_openloader.bat", bang_game, "--no-pause")
+        self.assertEqual(code, 0, out)
+        self.assertTrue((bang_loader / "OpenLoader.toml").is_file(), out)
+        code, out = run_v_on(self.release / "uninstall_openloader.bat", bang_game, "--yes", "--no-pause")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.hashes(bang_game), retail_before, out)
 
 
 if __name__ == "__main__":

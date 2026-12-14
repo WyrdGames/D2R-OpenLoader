@@ -85,7 +85,8 @@ MapResult mapImageFile(ImageFile& file,
 
 void freeMappedImage(MappedImage& mapped, const ParsedImage& img);
 
-int launcherMain(int argc, const char* const* argv);
+// args[0] is the program name; every argument is UTF-8.
+int runLauncher(const std::vector<std::string>& args);
 
 #endif // _WIN32
 
