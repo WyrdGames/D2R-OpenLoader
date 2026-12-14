@@ -21,6 +21,8 @@ ol_frontend_tests(input
         input_dispatch_order
         input_dispatch_modifier_exact
         input_callback_invalid_result
+        input_callback_raises
+        input_release_callback_raises
         input_owner_quiesce
         input_owner_finalize
         input_finalize_waits_for_callback

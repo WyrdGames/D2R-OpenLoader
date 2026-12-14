@@ -1,12 +1,36 @@
+#include <openloader/core/fault.h>
 #include <openloader/core/workers.h>
 
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 
+#include <excpt.h>
+
 #include <vector>
 
 namespace openloader::core {
+
+namespace {
+
+void RunBody(const WorkerRegistry::Body& body, const StopToken& token) {
+	try {
+		body(token);
+	} catch (...) {
+	}
+}
+
+// C++ exceptions end inside RunBody, so only structured exceptions reach this filter.
+bool GuardedBody(const WorkerRegistry::Body& body, const StopToken& token, api::FaultCapture* fault) noexcept {
+	__try {
+		RunBody(body, token);
+		return true;
+	} __except (CaptureFault(GetExceptionInformation(), fault)) {
+		return false;
+	}
+}
+
+}
 
 StopToken::StopToken() : event_(CreateEventW(nullptr, TRUE, FALSE, nullptr)) {}
 
@@ -51,10 +75,10 @@ bool WorkerRegistry::Start(uint64_t owner, std::string name, Body body) {
 	worker->owner = owner;
 	worker->name  = std::move(name);
 	try {
-		worker->thread = std::thread([worker, body = std::move(body)] {
-			try {
-				body(worker->token);
-			} catch (...) {
+		worker->thread = std::thread([worker, body = std::move(body), report = onFault] {
+			api::FaultCapture fault;
+			if (!GuardedBody(body, worker->token, &fault) && report && !worker->abandoned.load()) {
+				report(worker->owner, worker->name, fault);
 			}
 		});
 	} catch (...) {
@@ -80,6 +104,11 @@ size_t WorkerRegistry::StopMatching(const std::function<bool(const Worker&)>& ma
 		worker->token.Request();
 	}
 	for (const auto& worker : selected) {
+		// A fault report can stop the faulting worker's own owner, and a thread cannot wait for itself.
+		if (worker->thread.get_id() == std::this_thread::get_id()) {
+			worker->thread.detach();
+			continue;
+		}
 		const HANDLE handle = static_cast<HANDLE>(worker->thread.native_handle());
 		if (WaitForSingleObject(handle, static_cast<DWORD>(timeout.count())) == WAIT_OBJECT_0) {
 			worker->thread.join();
@@ -88,6 +117,7 @@ size_t WorkerRegistry::StopMatching(const std::function<bool(const Worker&)>& ma
 			if (onStuck) {
 				onStuck(worker->name);
 			}
+			worker->abandoned.store(true);
 			worker->thread.detach();
 		}
 	}

@@ -29,6 +29,7 @@
 #include <fstream>
 #include <map>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <utility>
@@ -2367,6 +2368,41 @@ void TestHostVirtualResources() {
 	CHECK_EQ(bytesRead, size_t {0});
 }
 
+void TestWorkerStructuredException() {
+	WorkerRegistry    workers;
+	std::atomic<int>  reports {0};
+	uint64_t          owner = 0;
+	std::string       name;
+	unsigned long     code  = 0;
+	bool              valid = false;
+	size_t            stuck = 99;
+	workers.onFault = [&](uint64_t faultOwner, const std::string& faultName, const openloader::api::FaultCapture& fault) {
+		owner = faultOwner;
+		name  = faultName;
+		code  = fault.code;
+		valid = fault.valid;
+		// The host's fault handling stops the owner's workers from this very thread.
+		stuck = workers.StopOwner(faultOwner);
+		++reports;
+	};
+	CHECK(workers.Start(7, "raises", [](const StopToken&) { RaiseException(0xE000123A, 0, 0, nullptr); }));
+	for (int i = 0; i < 500 && reports.load() == 0; ++i) {
+		std::this_thread::sleep_for(std::chrono::milliseconds(10));
+	}
+	CHECK_EQ(reports.load(), 1);
+	CHECK_EQ(owner, uint64_t {7});
+	CHECK_EQ(name, std::string("raises"));
+	CHECK_EQ(code, 0xE000123Aul);
+	CHECK(valid);
+	CHECK_EQ(stuck, size_t {0});
+	CHECK_EQ(workers.Count(), size_t {0});
+
+	// A C++ exception is not a fault.
+	CHECK(workers.Start(8, "throws", [](const StopToken&) { throw std::runtime_error("boom"); }));
+	CHECK_EQ(workers.StopAll(), size_t {0});
+	CHECK_EQ(reports.load(), 1);
+}
+
 }
 
 int main() {
@@ -2398,6 +2434,7 @@ int main() {
 	TestNativeLayoutJson();
 	TestSettingsOptionsPanelMessageRouting();
 	TestHostVirtualResources();
+	TestWorkerStructuredException();
 	std::puts("ol_core unit tests passed");
 	return 0;
 }

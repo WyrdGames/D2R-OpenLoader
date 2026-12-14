@@ -409,13 +409,13 @@ void WORLD_InitializeGameMonsterRegions(void* game) {
                                 "the superunique spawn flags were not cleared.");
     }
 
-    g_wb.core_reload_on_game_created(game);
+    if (g_wb.core_reload_on_game_created) g_wb.core_reload_on_game_created(game);
 }
 
 /* §3.2 — 1157 */
 void WORLD_FreeMonsterRegions(uint32_t a1, void* regions) {
-    g_wb.core_reload_on_regions_releasing(regions);
-    g_wb.core_herald_forget_game(regions);
+    if (g_wb.core_reload_on_regions_releasing) g_wb.core_reload_on_regions_releasing(regions);
+    if (g_wb.core_herald_forget_game) g_wb.core_herald_forget_game(regions);
     g_wb.free_monster_regions(a1, regions);
     if (regions) ::operator delete(regions);
 }
@@ -423,13 +423,13 @@ void WORLD_FreeMonsterRegions(uint32_t a1, void* regions) {
 /* §4.1 — 1166 */
 void* WORLD_AllocateActiveRoom(void* act, void* room, void* a3, void* a4,
                                 uint32_t a5, uint32_t flags) {
-    uint32_t flags2 = g_wb.core_reload_room_flags(act, room, flags);
+    uint32_t flags2 = g_wb.core_reload_room_flags ? g_wb.core_reload_room_flags(act, room, flags) : flags;
     return g_wb.orig_AllocateActiveRoom(act, room, a3, a4, a5, flags2);
 }
 
 /* §4.2 — 1167 */
 void WORLD_PopulateRoomSpecialMonsters(void* game, void* activeRoom) {
-    if (g_wb.core_reload_suppress_room_population(game, activeRoom))
+    if (g_wb.core_reload_suppress_room_population && g_wb.core_reload_suppress_room_population(game, activeRoom))
         return;
     g_wb.orig_PopulateRoomSpecialMonsters(game, activeRoom);
 }
@@ -801,7 +801,7 @@ void* WORLD_FindGroundDropPosition(void* ctx, void* out, const void* hint,
 
 /* §7.3 — 1122 */
 bool WORLD_ToggleTranslatedUnitPaths() {
-    if (g_wb.core_debug_mod_disabled_debug()) return false;
+    if (g_wb.core_debug_mod_disabled_debug && g_wb.core_debug_mod_disabled_debug()) return false;
     if (!g_wb.v_translated_unit_paths_present) return false;
     uint8_t* dd = static_cast<uint8_t*>(g_wb.v_debug_disabled);
     if (*dd != 0) return false;

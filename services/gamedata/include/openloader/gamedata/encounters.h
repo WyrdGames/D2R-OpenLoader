@@ -1,5 +1,6 @@
 #pragma once
 
+#include <openloader/api/fault_capture.h>
 #include <openloader/core/services.h>
 
 #include <D2RLPlugin/context.h>
@@ -118,7 +119,8 @@ private:
 
 	// The provider while it is active.
 	std::optional<Registration> ActiveSnapshot() const;
-	void                        ReportCallbackFault(const D2RL::PluginContext* context, const char* text) noexcept;
+	void                        ReportCallbackFault(const D2RL::PluginContext* context, const char* text,
+	                                                const api::FaultCapture& fault) noexcept;
 
 	GameDataServices&           services_;
 	mutable std::mutex          mutex_;

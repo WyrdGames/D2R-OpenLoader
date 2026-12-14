@@ -1,5 +1,7 @@
 #pragma once
 
+#include <openloader/api/fault_capture.h>
+
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -57,6 +59,8 @@ public:
 
 	// Called with the worker's name when one is abandoned after the timeout.
 	std::function<void(const std::string&)> onStuck;
+	// Called on the faulting worker's thread after its body raised a structured exception; set before Start.
+	std::function<void(uint64_t owner, const std::string& name, const api::FaultCapture& fault)> onFault;
 
 private:
 	struct Worker {
@@ -64,6 +68,7 @@ private:
 		std::string                name;
 		StopToken                  token;
 		std::thread                thread;
+		std::atomic<bool>          abandoned {false};
 	};
 
 	size_t StopMatching(const std::function<bool(const Worker&)>& match, std::chrono::milliseconds timeout);

@@ -1008,6 +1008,29 @@ void SharedEvents() {
 	omitted.fallback = S::ItemTooltipFallback::Omit;
 	CHECK(!shared_events::ResolvePlacement(omitted, false, resolved));
 
+	// Item text is reset to neutral white; footer text reaches the game without a color code.
+	{
+		Owner             regionOwner(env, "se.region");
+		TooltipText       attribute {"attribute", &calls}, footer {"footer", &calls};
+		S::ListenerHandle regionHandle = 0;
+		auto              listener     = tip;
+		listener.slot                  = 1;
+		listener.region                = S::ItemTooltipRegion::Attributes;
+		listener.userData              = &attribute;
+		CHECK(table->registerItemTooltipListener(&regionOwner.context, &listener, &regionHandle) == S::Result::Success);
+		listener.slot     = 2;
+		listener.region   = S::ItemTooltipRegion::ActionFooter;
+		listener.position = S::ItemTooltipPosition::Bottom;
+		listener.userData = &footer;
+		CHECK(table->registerItemTooltipListener(&regionOwner.context, &listener, &regionHandle) == S::Result::Success);
+		regionOwner.Publish();
+		const auto regions = env.rt->sharedEvent.DispatchItemTooltip(item);
+		CHECK_EQ(regions.size(), size_t {5});
+		CHECK_EQ(regions[3].text, std::string("\xC3\xBF" "c0attribute"));
+		CHECK_EQ(regions[4].text, std::string("footer"));
+		regionOwner.Unload();
+	}
+
 	// Faults: crash, unterminated length, replaced buffer. Each is reported and
 	// quiesces its owner, as the reference ReportPluginRuntimeFault does. The
 	// faulting owner's later listener is skipped; other owners still run.
