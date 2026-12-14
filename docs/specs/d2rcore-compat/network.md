@@ -27,7 +27,9 @@ All of this state belongs to the compat core. It starts zeroed.
 | `S.connecting` | bool | a TCP/IP client session is connecting; set outside this group |
 | `S.active` | bool | a TCP/IP client session record is open and its end has not been recorded yet; set outside this group |
 | `S.leave_requested` | bool | the local client asked the server to end the TCP/IP game and waits for the server's end-game reply |
-| `S.server_ending` | bool | a server end-game is being processed |
+| `S.leave_connection` | pointer | the `game.field.session.connection` value `S.leave_requested` was set for; see `LeavePending()` (§1.3) |
+| `S.server_ending` | bool | a server end-game is being processed; it stays set from 1023 until the deferred shutdown (1022/1024) has run |
+| `Listener` | atomic record | `{state, port, error, generation}` of the last listener notification (§3.19, §3.20); starts `{Idle, 0, 0, 0}` |
 | `T.current_client` | thread-local int | id of the client whose end-game command the current thread is handling; 0 = none |
 | `T.shutdown_depth` | thread-local int | nesting depth of `RunShutdown` (§1.2) on the current thread |
 | `LastSent` | bytes + int | the last gameplay packet sent by 1134 and the frame counter value at that time; the frame starts as "none" |
@@ -43,7 +45,7 @@ All of this state belongs to the compat core. It starts zeroed.
 | `core.plugins.forget_client(clientId)` | drops plugin network bookkeeping for one client | captured ids |
 | `core.plugins.server_game_tick(game)` | runs the plugins' per-frame server-game callbacks for `game` | captured calls |
 | `core.tcpenv.reset()` | clears all TCP/IP environment-handshake state (per-client records, queues) | call counter |
-| `core.tcpenv.forget_client(clientId)` | removes one client's environment-handshake record | captured ids |
+| `core.tcpenv.forget_client(clientId)` | removes one client's environment-handshake record and its plugin-channel peers | captured ids |
 | `core.tcpenv.admit(client, game)` | the environment-admission check for a joining client; true = admitted | scripted bool |
 | `core.tcpenv.is_admitted(client)` | true when the client has a current, admitted environment record | scripted bool |
 | `core.tcpenv.deliver_client_manifest()` | sends the local client's environment manifest; false on transport failure | scripted bool |
@@ -73,7 +75,7 @@ If `S.active`: clear `S.connecting` and `S.active`, then `core.session.record_en
 
 ### 1.2 `ClearTracker()` and `RunShutdown(f)`
 
-`ClearTracker()` clears `S.connecting`, `S.active`, `S.leave_requested` and `S.server_ending`.
+`ClearTracker()` clears `S.connecting`, `S.active`, `S.leave_requested`, `S.leave_connection` and `S.server_ending`.
 
 `RunShutdown(f)`:
 1. `d = T.shutdown_depth`; increment `T.shutdown_depth`. If `d == 0`, call `core.plugins.publish_network_state()`.
@@ -81,9 +83,26 @@ If `S.active`: clear `S.connecting` and `S.active`, then `core.session.record_en
 3. `ClearTracker()`; decrement `T.shutdown_depth`. If it is now 0, call `core.plugins.publish_network_state()`, `core.tcpenv.reset()` and `core.hostui.reset()`, in that order.
 4. Return `r`.
 
-### 1.3 `TcpSessionLive()`
+### 1.3 `TcpSessionLive()` and `LeavePending()`
 
-True when the session object at `game.var.active_session` (inline: the variable's address is the session, nothing is dereferenced; the name is in the group's required list, so the host does not attach without it) has `game.field.session.kind == game.const.session_kind_tcpip` and a non-null `game.field.session.connection`.
+`TcpSessionLive()` is true when all of these hold:
+
+- The session object at `game.var.active_session` has `game.field.session.kind == game.const.session_kind_tcpip`. The
+  variable is inline: its address is the session and nothing is dereferenced. The name is in the group's required
+  list, so the host does not attach without it.
+- Its `game.field.session.connection` is non-null.
+- `game.fn.net_client_session_status()` returns 2 (connected).
+
+A connection pointer alone is not enough. After the host goes away, the pointer stays set until the game tears the
+session down, but the transport is already dead. A leave request sent then never gets a reply, so a live check that
+trusted the pointer would leave the client stuck.
+
+`LeavePending()` is true when `S.leave_requested` is set and `S.leave_connection` equals the session's current
+`game.field.session.connection`. When the flag is set for an older connection, `LeavePending()` first clears
+`S.leave_requested` and `S.leave_connection`, then returns false. A leave request therefore never outlives the
+connection it was sent on.
+
+Wherever 1022 and 1024 set `S.leave_requested`, they also set `S.leave_connection` to the current connection.
 
 ### 1.4 Admission errors and end screens
 
@@ -280,18 +299,27 @@ Log the request. If `clientId == T.current_client` (the thread is inside 1020 fo
 
 ### 3.11 1022 `BeginActiveGameShutdown`
 
-Log "Active game shutdown requested.". If `!S.server_ending` and `TcpSessionLive()`: unless `S.leave_requested`, call `game.fn.client_request_leave()` and set `S.leave_requested`; return 0 (the original is not called; the server's end-game reply finishes the shutdown). Otherwise `EndRecord("game shutdown started")` and return `RunShutdown(forward)`.
+Log "Active game shutdown requested.". If `!S.server_ending` and `TcpSessionLive()`: unless `LeavePending()`, call `game.fn.client_request_leave()` and set `S.leave_requested` and `S.leave_connection`; return 0 (the original is not called; the server's end-game reply finishes the shutdown). Otherwise `EndRecord("game shutdown started")` and return `RunShutdown(forward)`.
 
 ### 3.12 1023 `ReceiveServerEndGame`
 
-1. `EndRecord(S.leave_requested ? "leave request completed" : "server ended the game")`.
+1. `EndRecord(LeavePending() ? "leave request completed" : "server ended the game")`.
 2. `core.plugins.publish_network_state()`.
-3. If `!S.leave_requested`: set `S.server_ending`, `r = forward`, `ClearTracker()`, return `r`.
-4. Else: clear `S.leave_requested`, set `S.server_ending`, return `RunShutdown(game.fn.orig_BeginActiveGameShutdown)`.
+3. If `!S.leave_requested`:
+   - Set `S.server_ending` and run `r = forward`.
+   - Clear `S.connecting`, `S.active`, `S.leave_requested` and `S.leave_connection`. **Keep `S.server_ending` set.**
+   - Return `r`.
+4. Else: clear `S.leave_requested` and `S.leave_connection`, set `S.server_ending`, and return `RunShutdown(game.fn.orig_BeginActiveGameShutdown)`.
+
+Step 3 keeps `S.server_ending` because the original 1023 does not shut the game down inline. It only selects the end
+screen. The real shutdown comes later, through 1022 or 1024. With `S.server_ending` still set, that later call skips
+the leave request, takes the `RunShutdown(forward)` branch, runs the original once, and the `ClearTracker()` and the
+tcpenv and hostui resets inside `RunShutdown` clear the flag. Clearing it in step 3 would let the later call send a
+leave request to a host that has gone and return without shutting down.
 
 ### 3.13 1024 `RequestActiveGameShutdown`
 
-If `!S.server_ending` and `TcpSessionLive()`: unless `S.leave_requested`, call `game.fn.client_request_leave()` and set it; return 1. Otherwise `EndRecord("game shutdown requested")` and return `RunShutdown(forward)` (32-bit result).
+If `!S.server_ending` and `TcpSessionLive()`: unless `LeavePending()`, call `game.fn.client_request_leave()` and set `S.leave_requested` and `S.leave_connection`; return 1. Otherwise `EndRecord("game shutdown requested")` and return `RunShutdown(forward)` (32-bit result).
 
 ### 3.14 1030 `AddPlayerToGame`
 
@@ -303,7 +331,7 @@ Returns 0 on success or an error code. Log the attempt (client id, or "none" for
 4. **Content tier and level** (only with a save summary):
    - `g = game.field.game.content_tier`. If `sum.content_tier` is set and differs from `g`: a third-tier character rejects `ErrContentTooNew`; a third-tier game rejects `ErrContentRequired`; an expansion game with a classic character rejects `game.const.error_classic_in_expansion`; a classic game with an expansion character rejects `game.const.error_expansion_in_classic`.
    - If `game.field.game.level_base` is not negative, `game.field.game.level_spread` is not `game.const.level_spread_none`, `sum.level` is non-zero and `|level_base − sum.level| > level_spread`: reject `ErrLevelRange`.
-5. **Environment.** If `core.tcpenv.admit(client, game)` is false: log "Player admission rejected: environment mismatch."; with a client, `RejectAdmission(client, ErrEnvironment)`; return `ErrEnvironment`.
+5. **Environment.** If `core.tcpenv.admit(client, game)` is false: log "Player admission rejected: environment mismatch."; with a client, `RejectAdmission(client, ErrEnvironment)` and then `core.tcpenv.forget_client(game.fn.client_id(client))`; return `ErrEnvironment`. The forget drops the refused client's record, so a later client that reuses the id starts a fresh handshake.
 6. `e = game.fn.orig_AddPlayerToGame(client, game, passthrough1)` (forwarding all three ABI arguments unchanged).
    - `e == 0`: log success; if the client id is non-zero, `core.hosting.player_event(client, joined)`. Return 0.
    - Otherwise log the failure with `EndScreenFor(e)`. With a client: `id = game.fn.client_id(client)`, `SendServerError(id, e)`, `core.tcpenv.forget_client(id)`. Return `e`.
@@ -312,7 +340,7 @@ Returns 0 on success or an error code. Log the attempt (client id, or "none" for
 
 Null `packet`, null begin, null end, or empty span: return 0. If the first byte is not `game.const.packet_server_error`: forward. Otherwise:
 1. `error = game.field.server_error_packet.error` when the span holds at least `game.const.server_error_packet_size` bytes, else 0.
-2. `EndRecord("server error received")`; `ClearTracker()`; `core.hostui.reset()`; `core.plugins.publish_network_state()`.
+2. `EndRecord("server error received")`; `ClearTracker()`; `core.hostui.reset()`; `core.plugins.publish_network_state()`; `core.tcpenv.reset()`.
 3. `screen = EndScreenFor(error)`; log; `game.fn.client_show_end_screen(screen)`. Return 0. The original is not called for this packet.
 
 ### 3.16 Wide player-stat packets (1032–1037)
@@ -351,11 +379,27 @@ Widths: `game.const.wide_stat_bits_vital` (life, mana, stamina, extra), `game.co
 
 ### 3.19 1112 `NotifyServerListenerReady`
 
-Log the bound port. `r = forward`; `core.portmap.listener_ready(boundPort)`; `core.hosting.listener_ready(boundPort)`; return `r`. `core.hosting.listener_ready` records the port locally; it starts no directory registration (§0.1).
+Log the bound port. `r = forward`; `core.portmap.listener_ready(boundPort)`; `core.hosting.listener_ready(boundPort)`; store `Listener = {Ready, boundPort, 0, generation + 1}`; return `r`. `core.hosting.listener_ready` records the port locally; it starts no directory registration (§0.1).
+
+**Listener state export.** The group exports `extern "C" int32_t ol_compat_tcpip_listener_state(uint16_t* port, int32_t* error, uint32_t* generation)`:
+
+- It returns `Listener.state`: 0 `Idle`, 1 `Ready`, 2 `Failed`.
+- It writes the port, error and generation through every non-null pointer.
+- One call reads one consistent record. 1112 and 1113 publish the whole record at once (one lock, or one atomic
+  64-bit word), so a reader never sees a new state with an old generation.
+- It is callable from any thread.
+
+The host publishes it to the core as `core.fn.tcpip_listener_state`, with the same signature. The core's host UI
+records the generation before launching a host. A `Failed` state with a newer generation is that launch's bind
+failure.
 
 ### 3.20 1113 `NotifyServerListenerFailed`
 
-Log the error text (`"<no error text>"` for a null `error`, "" for a null text). `r = forward`; then `core.hosting.stop()`, `core.hostlaunch.stop_and_clear()`, `core.tcpenv.reset()`, `core.portmap.invalidate()`; return `r`.
+Log the error text (`"<no error text>"` for a null `error`, "" for a null text). `r = forward`; then `core.hosting.stop()`, `core.hostlaunch.stop_and_clear()`, `core.tcpenv.reset()`, `core.portmap.invalidate()`; then store `Listener = {Failed, 0, code, generation + 1}`; return `r`.
+
+`code` is the `int32_t` at `game.field.listener_error.code` of a non-null `error`. It is 0 when `error` is null or the
+field is unbound. 0 means "the game gave no code", and the UI shows the failure without a number. The field's layout
+is still to be confirmed against the game. It is not in the required list.
 
 ### 3.21 1114 `StopServerPacketQueueManager`
 
@@ -418,7 +462,8 @@ If `reader` is non-null, `game.field.packet_reader.state == game.const.reader_st
 | Name | Kind | Meaning |
 |---|---|---|
 | `game.fn.orig_<export>` | functions | the original game function each forwarding export replaces |
-| `game.var.active_session`, `game.field.session.kind`, `.connection`, `game.const.session_kind_tcpip` | global, fields, constant | active game session |
+| `game.var.active_session`, `game.field.session.kind`, `.connection`, `game.const.session_kind_tcpip`, `game.fn.net_client_session_status` (`int32_t ()`, 2 = connected) | global, fields, constant, function | active game session |
+| `game.field.listener_error.code` | field (optional) | the error code a failed listener reports (§3.20) |
 | `game.fn.client_request_leave`, `client_show_end_screen` | functions | client leave and end screen |
 | `game.const.end_screen_duplicate_name`, `_content_too_new`, `_content_required`, `_environment`, `_level_range`, `end_screen_generic`, `error_end_screen_map` | constants | end screens |
 | `game.const.error_classic_in_expansion`, `error_expansion_in_classic` | constants | game admission errors |
@@ -495,15 +540,19 @@ All inputs are synthetic fakegame objects and scripted `core.*` stand-ins. Every
 | V-1022-3 | `BeginActiveGameShutdown` | not TCP/IP, `S.active` | record_end("game shutdown started"); original once; publish called twice; tcpenv reset and hostui reset once; flags clear |
 | V-1023-1 | `ReceiveServerEndGame` | `S.active`, no leave | record_end("server ended the game"); original once; flags clear |
 | V-1023-2 | `ReceiveServerEndGame` | `S.active`, leave requested | record_end("leave request completed"); original of 1022 runs inside `RunShutdown` |
+| V-1023-3 | `ReceiveServerEndGame` then `BeginActiveGameShutdown` | `S.active`, no leave, TCP/IP live | 1023: original once, `S.server_ending` still set; 1022: no leave request, original once, tcpenv and hostui reset once, flags clear |
+| V-1022-4 | `BeginActiveGameShutdown` | TCP/IP, connection set, session status 1 | not live: record_end("game shutdown started"); original once; no leave request |
+| V-1022-5 | `BeginActiveGameShutdown` | leave requested for connection A, current connection B, live | stale flag cleared; one new leave request; returns 0 |
 | V-1024-1 | `RequestActiveGameShutdown` | TCP/IP live | leave requested; returns 1 |
 | V-1030-1 | `AddPlayerToGame` | save name "Eve", other client "eve" | `ErrDuplicateName` returned and sent; original not called |
 | V-1030-2 | `AddPlayerToGame` | third-tier save, expansion game | `ErrContentTooNew` |
 | V-1030-3 | `AddPlayerToGame` | expansion save, third-tier game | `ErrContentRequired` |
 | V-1030-4 | `AddPlayerToGame` | level base 30, spread 5, save level 40 | `ErrLevelRange` |
 | V-1030-5 | `AddPlayerToGame` | admit false | `ErrEnvironment` |
+| V-1030-8 | `AddPlayerToGame` | admit false, client id 3 | `ErrEnvironment` sent to 3; then tcpenv forget 3; original not called |
 | V-1030-6 | `AddPlayerToGame` | all checks pass, original 0, client id 2 | 0; player_event(joined) |
 | V-1030-7 | `AddPlayerToGame` | original returns 17 | 17; server error 17 sent; tcpenv forget |
-| V-1031-1 | `HandleServerControlPacket` | server error packet, error 61956 | end screen `end_screen_environment`; original not called; flags clear |
+| V-1031-1 | `HandleServerControlPacket` | server error packet, error 61956 | end screen `end_screen_environment`; original not called; flags clear; tcpenv reset once |
 | V-1031-2 | `HandleServerControlPacket` | error packet shorter than its size | error 0 → mapped through the map / generic |
 | V-1031-3 | `HandleServerControlPacket` | other opcode | original called |
 | V-1031-4 | `HandleServerControlPacket` | empty span | 0; no calls |
@@ -522,8 +571,9 @@ All inputs are synthetic fakegame objects and scripted `core.*` stand-ins. Every
 | V-1107-4 | `SendActiveGameSessionPacket` | TCP/IP, handshake, delivery fails | end screen environment; 0 |
 | V-1107-5 | `SendActiveGameSessionPacket` | TCP/IP, classify `Overflow` | end screen environment; tcpenv reset |
 | V-1110-1 | `UpdateClientsAndAutosave` | game G | plugin tick(G), original(G), sync_players(G), in order |
-| V-1112-1 | `NotifyServerListenerReady` | port 4000 | original first; portmap and hosting receive 4000; nothing sent |
+| V-1112-1 | `NotifyServerListenerReady` | port 4000 | original first; portmap and hosting receive 4000; nothing sent; listener state `Ready`, port 4000, generation 1 |
 | V-1113-1 | `NotifyServerListenerFailed` | null error | original; hosting stop, hostlaunch clear, tcpenv reset, portmap invalidate, in order |
+| V-1113-2 | `NotifyServerListenerFailed` | after V-1112-1, error with code 10048 | listener state `Failed`, port 0, error 10048, generation 2 |
 | V-1114-1 | `StopServerPacketQueueManager` | manager M | hosting stop, hostlaunch clear, portmap release, then original(M) |
 | V-1121-1 | `ToggleServerOverlay` | debug disabled by mod | false; flag unchanged |
 | V-1121-2 | `ToggleServerOverlay` | flag 0, unlocked | flag 1; true |

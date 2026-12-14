@@ -471,6 +471,30 @@ typedef uint8_t (OL_CALL *ol_panel_set_controller_route_active_cb)(
     void* userData,
     uint8_t active) OL_NOEXCEPT_TYPE;
 
+/* TCP/IP environment handshake; clientId is the game's server-side client id. Without these callbacks a host refuses TCP/IP joins. */
+typedef enum ol_tcpenv_outgoing {
+    OL_TCPENV_OUT_FORWARD = 0,    /* send the packet now */
+    OL_TCPENV_OUT_QUEUED = 1,     /* the core copied it and sends it after admission */
+    OL_TCPENV_OUT_NO_SESSION = 2, /* no environment session: end the TCP/IP session */
+    OL_TCPENV_OUT_OVERFLOW = 3    /* the pre-admission queue is full: end the TCP/IP session */
+} ol_tcpenv_outgoing;
+
+/* Client: sends the local environment manifest to the host; 0 on transport failure. */
+typedef uint8_t (OL_CALL *ol_tcpenv_deliver_client_manifest_cb)(void* userData) OL_NOEXCEPT_TYPE;
+/* Client: classifies an outgoing game packet; returns an ol_tcpenv_outgoing value. */
+typedef int32_t (OL_CALL *ol_tcpenv_classify_outgoing_cb)(
+    void* userData,
+    const uint8_t* packet,
+    uint32_t size) OL_NOEXCEPT_TYPE;
+/* Host: 1 when the client's manifest matched the host environment. */
+typedef uint8_t (OL_CALL *ol_tcpenv_admit_cb)(void* userData, uint32_t clientId) OL_NOEXCEPT_TYPE;
+/* Host: 1 while the client holds a current, admitted environment record. */
+typedef uint8_t (OL_CALL *ol_tcpenv_is_admitted_cb)(void* userData, uint32_t clientId) OL_NOEXCEPT_TYPE;
+/* Host: drops the client's environment record and its plugin-channel peers. */
+typedef void (OL_CALL *ol_tcpenv_forget_client_cb)(void* userData, uint32_t clientId) OL_NOEXCEPT_TYPE;
+/* Clears every environment record, reassembly buffer and queued packet. */
+typedef void (OL_CALL *ol_tcpenv_reset_cb)(void* userData) OL_NOEXCEPT_TYPE;
+
 /* The host sets structSize to the size of its buffer (>= V1 size) before the
  * call. On OL_OK the core zero-fills and fills the fields it knows that fit,
  * and sets structSize to the number of bytes it wrote; on any error every
@@ -523,6 +547,12 @@ typedef struct ol_core_callbacks {
     ol_keybind_panel_event_cb onKeybindPanelEvent;
     ol_panel_visit_controller_routes_cb onPanelVisitControllerRoutes;
     ol_panel_set_controller_route_active_cb onPanelSetControllerRouteActive;
+    ol_tcpenv_deliver_client_manifest_cb tcpenvDeliverClientManifest;
+    ol_tcpenv_classify_outgoing_cb tcpenvClassifyOutgoing;
+    ol_tcpenv_admit_cb tcpenvAdmit;
+    ol_tcpenv_is_admitted_cb tcpenvIsAdmitted;
+    ol_tcpenv_forget_client_cb tcpenvForgetClient;
+    ol_tcpenv_reset_cb tcpenvReset;
 } ol_core_callbacks;
 
 /* ---- v1 sizes and the growth rule ---------------------------------------- */

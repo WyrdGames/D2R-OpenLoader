@@ -283,8 +283,13 @@ struct NonameBindings {
     bool (*slot_load_string_file)(const char*, uint8_t);
 
     /* game.slot — plugin dispatchers */
-    void (*slot_dispatch_outbound)(intptr_t, intptr_t, intptr_t, intptr_t);
+    int32_t (*slot_dispatch_outbound)(intptr_t, intptr_t, intptr_t, intptr_t);
     int32_t (*slot_dispatch_inbound)(intptr_t, intptr_t, intptr_t, intptr_t);
+
+    /* game.field — plugin-channel client ids (191, 193) */
+    FieldBinding f_client_id;
+    FieldBinding f_net_conn_node_client_id;
+    FieldBinding f_net_conn_node_decoder;
 
     /* game.slot — UI state */
 
@@ -343,7 +348,7 @@ struct NonameBindings {
     void (*core_encounter_cheat_helper)(intptr_t, intptr_t, intptr_t, intptr_t);
     bool (*core_draw_mod_icon)(const void*, const void*, const void*, void*, void*);
     bool (*core_is_loader_plugin_message)(void*);
-    int (*core_plugin_channel_server_packet)(void*, void*, const uint8_t*, uint32_t);
+    int32_t (*core_plugin_channel_server_packet)(uint32_t client_id, const uint8_t* data, uint32_t size);
     int (*core_plugin_channel_client_packet)(const uint8_t*, uint32_t);
     int32_t (*core_read_plugin_resource)(const char*, void*, size_t, size_t*);
     uint8_t (*svc_panel_visit_child_layouts)(uint32_t, uint8_t, void (*)(const char*, void*), void*);
@@ -538,6 +543,7 @@ static std::atomic<bool> g_label_unbound_logged{false};
 static std::atomic<bool> g_counter_unbound_logged{false};
 static std::atomic<bool> g_address_unbound_logged{false};
 static std::atomic<uint16_t> g_tcpip_host_port_override{0};
+static std::atomic<uint32_t> g_tcpip_join_attempts{0};
 
 /* ── Helper: get binding typed values ─────────────────────────────────── */
 
@@ -670,6 +676,7 @@ static std::atomic<bool> g_span_unbound_logged{false};
 static std::atomic<bool> g_death_unbound_logged{false};
 static std::atomic<bool> g_dispatch_unbound_logged{false};
 static std::atomic<bool> g_plugin_channel_logged{false};
+static std::atomic<bool> g_server_receive_unbound_logged{false};
 static std::atomic<bool> g_game_name_unbound_logged{false};
 
 static void log_unbound_once(std::atomic<bool>& logged, const char* export_name, const char* binding) {
@@ -3288,14 +3295,16 @@ static void* NONAME_205(void* mgr, uint16_t port) {
 }
 
 static void* NONAME_206(int32_t mode, const char* host, uint16_t port) {
+    void* ret = nullptr;
     try {
         if (!g_nb.fn_net_client_session_start) {
             log_unbound("JoinTCPIPGame", "game.fn.net_client_session_start");
-            return nullptr;
+        } else {
+            ret = g_nb.fn_net_client_session_start(mode, host, port);
         }
-        return g_nb.fn_net_client_session_start(mode, host, port);
     } catch (...) {}
-    return nullptr;
+    g_tcpip_join_attempts.fetch_add(1, std::memory_order_release);
+    return ret;
 }
 
 static void* NONAME_207(void* ctx, const char* param, intptr_t extra) {
@@ -3646,9 +3655,10 @@ static int32_t NONAME_191(void* game, void* client, const uint8_t* packet, int32
         const bool check_channel = g_nb.c_plugin_channel_packet_id.bound ||
                                    g_nb.core_plugin_channel_server_packet != nullptr;
         if (check_channel && packet && size != 0 && packet[0] == plugin_channel_packet_id()) {
-            if (g_nb.core_plugin_channel_server_packet) {
+            if (g_nb.core_plugin_channel_server_packet && client && g_nb.f_client_id.bound) {
                 if (size > 0)
-                    return g_nb.core_plugin_channel_server_packet(game, client, packet, static_cast<uint32_t>(size));
+                    (void)g_nb.core_plugin_channel_server_packet(read_at<uint32_t>(client, g_nb.f_client_id), packet,
+                                                                 static_cast<uint32_t>(size));
                 return 0;
             }
             if (!g_plugin_channel_logged.exchange(true))
@@ -3664,22 +3674,37 @@ static int32_t NONAME_191(void* game, void* client, const uint8_t* packet, int32
     return 0;
 }
 
-static void NONAME_193(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
+static int32_t server_receive_stock(intptr_t decoder, intptr_t span, intptr_t c, intptr_t d) {
+    return g_nb.slot_dispatch_outbound && g_nb.slot_dispatch_outbound(decoder, span, c, d) == 1 ? 1 : 0;
+}
+
+static int32_t server_receive_stock(intptr_t decoder, const PluginPacketSpan& span, intptr_t c, intptr_t d) {
+    return server_receive_stock(decoder, reinterpret_cast<intptr_t>(&span), c, d);
+}
+
+// The caller drops the client when this returns 1, so only a stock decoder error may produce it.
+static int32_t NONAME_193(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
     try {
-        if (!g_nb.core_plugin_channel_server_packet || a == 0 || b == 0) {
-            if (g_nb.slot_dispatch_outbound)
-                g_nb.slot_dispatch_outbound(a, b, c, d);
-            return;
-        }
+        if (!g_nb.core_plugin_channel_server_packet || a == 0 || b == 0)
+            return server_receive_stock(a, b, c, d);
         PluginPacketSpan span{};
         std::memcpy(&span, reinterpret_cast<const void*>(b), sizeof(span));
-        if (!span.begin || !span.end || span.end < span.begin) {
-            if (g_nb.slot_dispatch_outbound)
-                g_nb.slot_dispatch_outbound(a, b, c, d);
-            return;
+        if (!span.begin || !span.end || span.end < span.begin)
+            return server_receive_stock(a, b, c, d);
+        if (const char* missing = missing_field({
+                {&g_nb.f_net_conn_node_client_id, "game.field.net_conn_node.client_id"},
+                {&g_nb.f_net_conn_node_decoder, "game.field.net_conn_node.decoder"},
+            })) {
+            log_unbound_once(g_server_receive_unbound_logged, "ServerReceive", missing);
+            return server_receive_stock(a, b, c, d);
         }
+        uint32_t client_id = 0;
+        std::memcpy(&client_id,
+                    reinterpret_cast<const uint8_t*>(a) - g_nb.f_net_conn_node_decoder.offset +
+                        g_nb.f_net_conn_node_client_id.offset,
+                    sizeof(client_id));
         const uint8_t* cur = span.begin;
-        while (cur < span.end) {
+        do {
             const uint8_t* scan = cur;
             size_t frame_len = 0;
             bool found = false;
@@ -3690,26 +3715,18 @@ static void NONAME_193(intptr_t a, intptr_t b, intptr_t c, intptr_t d) {
                 }
                 ++scan;
             }
-            if (!found) {
-                if (g_nb.slot_dispatch_outbound) {
-                    PluginPacketSpan tail{cur, span.end};
-                    g_nb.slot_dispatch_outbound(a, reinterpret_cast<intptr_t>(&tail), c, d);
-                }
-                return;
-            }
-            if (cur < scan && g_nb.slot_dispatch_outbound) {
-                PluginPacketSpan prefix{cur, scan};
-                g_nb.slot_dispatch_outbound(a, reinterpret_cast<intptr_t>(&prefix), c, d);
-            }
-            const int handled = g_nb.core_plugin_channel_server_packet(
-                nullptr, reinterpret_cast<void*>(a), scan, static_cast<uint32_t>(frame_len));
-            if (handled == 0 && g_nb.slot_dispatch_outbound) {
-                PluginPacketSpan slice{scan, scan + frame_len};
-                g_nb.slot_dispatch_outbound(a, reinterpret_cast<intptr_t>(&slice), c, d);
-            }
+            if (!found)
+                return server_receive_stock(a, PluginPacketSpan{cur, span.end}, c, d);
+            if (cur < scan && server_receive_stock(a, PluginPacketSpan{cur, scan}, c, d) == 1)
+                return 1;
+            const int32_t handled =
+                g_nb.core_plugin_channel_server_packet(client_id, scan, static_cast<uint32_t>(frame_len));
+            if (handled == 0 && server_receive_stock(a, PluginPacketSpan{scan, scan + frame_len}, c, d) == 1)
+                return 1;
             cur = scan + frame_len;
-        }
+        } while (cur < span.end);
     } catch (...) {}
+    return 0;
 }
 
 // The game tests the result against 1.
@@ -4216,6 +4233,10 @@ extern "C" uint16_t ol_compat_get_tcpip_host_port(void) {
     return g_tcpip_host_port_override.load(std::memory_order_acquire);
 }
 
+extern "C" uint32_t ol_compat_tcpip_join_attempts(void) {
+    return g_tcpip_join_attempts.load(std::memory_order_relaxed);
+}
+
 // Shared by 1047, 1051 and 1052: Windows stubs forward InventoryGridWidget* (rsi/rbp/rdi) as widget while p1 is Unit*.
 extern "C" uint32_t ol_cr_noname_inventory_grid_body(intptr_t p1, uint32_t page, bool flag, void* widget) {
     try {
@@ -4376,6 +4397,8 @@ extern "C" const ol_cr_required_binding_t ol_cr_noname_required[] = {
     {"game.fn.mp_panel_refresh_password", OL_CR_BIND_FN},
     {"game.fn.mp_panel_on_message", OL_CR_BIND_FN},
     {"game.fn.mp_panel_build_text", OL_CR_BIND_FN},
+    {"game.field.net_conn_node.client_id", OL_CR_BIND_FIELD},
+    {"game.field.net_conn_node.decoder", OL_CR_BIND_FIELD},
     /* The game's original of every wrapper export: with one unbound, the host does not attach. */
     {"game.slot.archive_lookup", OL_CR_BIND_FN},
     {"game.slot.archive_open", OL_CR_BIND_FN},
@@ -4441,6 +4464,7 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     g_item_record_unbound_logged.store(false);
     g_dispatch_unbound_logged.store(false);
     g_plugin_channel_logged.store(false);
+    g_server_receive_unbound_logged.store(false);
     g_game_name_unbound_logged.store(false);
     g_tcpip_host_port_override.store(0, std::memory_order_release);
     g_audio_only_preserved_text_locale.store(-1, std::memory_order_release);
@@ -4591,6 +4615,9 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
 
     /* game.slot — plugin dispatchers */
     g_nb.slot_dispatch_outbound = get_slot<decltype(g_nb.slot_dispatch_outbound)>(bindings, "game.slot.dispatch_outbound");
+    g_nb.f_client_id = get_field_binding(bindings, "game.field.client.id");
+    g_nb.f_net_conn_node_client_id = get_field_binding(bindings, "game.field.net_conn_node.client_id");
+    g_nb.f_net_conn_node_decoder = get_field_binding(bindings, "game.field.net_conn_node.decoder");
     g_nb.slot_dispatch_inbound = get_slot<decltype(g_nb.slot_dispatch_inbound)>(bindings, "game.slot.dispatch_inbound");
 
     /* game.slot — UI state */
@@ -4924,6 +4951,8 @@ extern "C" void ol_cr_register_noname(ol_cr_export_table_t* exports,
     /* §3 Configuration exports (8 ordinals) */
     REG(101, "ReloadCheatSettings", NONAME_101);
     // The export table erases the type; pin the shapes the game calls these with.
+    static_assert(std::is_same_v<decltype(&NONAME_191), int32_t (*)(void*, void*, const uint8_t*, int32_t)>);
+    static_assert(std::is_same_v<decltype(&NONAME_193), int32_t (*)(intptr_t, intptr_t, intptr_t, intptr_t)>);
     static_assert(std::is_same_v<decltype(&NONAME_194), int32_t (*)(intptr_t, intptr_t, intptr_t, intptr_t)>);
     static_assert(std::is_same_v<decltype(&NONAME_219), uint32_t (*)(void* const*, const void*, uint32_t, uint32_t*)>);
     static_assert(std::is_same_v<decltype(&NONAME_167), intptr_t (*)(intptr_t, intptr_t, intptr_t, intptr_t, void*)>);

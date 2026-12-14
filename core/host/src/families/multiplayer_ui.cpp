@@ -31,6 +31,7 @@
 #include <filesystem>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -353,6 +354,11 @@ void CopyStringToBuf(std::array<char, N>& buf, std::string_view text) noexcept {
 	}
 }
 
+struct PendingHostAttempt {
+	uint16_t port            = 0;
+	uint32_t startGeneration = 0;
+};
+
 class MultiplayerUiFamily;
 
 std::atomic<const MultiplayerUiFamily*> g_activeMultiplayerUi {nullptr};
@@ -479,7 +485,9 @@ public:
 			pendingEnterAction_.store(false, std::memory_order_relaxed);
 			pendingCancelConnect_.store(false, std::memory_order_relaxed);
 			connecting_.store(false, std::memory_order_relaxed);
+			CancelPreflight();
 			ClearPendingKeyEdits();
+			PollHostAttempt(nullptr);
 			return;
 		}
 
@@ -513,6 +521,8 @@ public:
 		    && !settings_ui::IsSettingsUiOpen() && hasChar) {
 			OpenModal(selectedChar);
 		}
+
+		PollHostAttempt(hasChar && !settings_ui::IsSettingsUiOpen() ? &selectedChar : nullptr);
 
 		if (!modalOpen_.load(std::memory_order_acquire)) {
 			return;
@@ -796,8 +806,9 @@ private:
 
 	void CloseModal(bool cancelIfConnecting = true) noexcept {
 		if (cancelIfConnecting && connecting_.load(std::memory_order_acquire)) {
-			CancelJoinAttempt("Connection cancelled.");
+			EndJoinAttempt({});
 		}
+		CancelPreflight();
 		pendingCancelConnect_.store(false, std::memory_order_release);
 		pendingCloseModal_.store(false, std::memory_order_release);
 		pendingEnterAction_.store(false, std::memory_order_release);
@@ -815,13 +826,22 @@ private:
 		modalUiDirty_       = false;
 	}
 
-	void CancelJoinAttempt(const char* bannerText) noexcept {
-		(void)tcpip::DisconnectTcpIpClientSession(symbols_);
+	void CancelPreflight() noexcept {
+		joinPreflight_.Cancel();
+		preflightActive_ = false;
+	}
+
+	void EndJoinAttempt(std::string banner) noexcept {
+		// No game session exists until the preflight succeeds and the join launches.
+		if (!preflightActive_) {
+			(void)tcpip::DisconnectTcpIpClientSession(symbols_);
+		}
+		CancelPreflight();
 		tcpip::ResetLaunchStateToSinglePlayer(symbols_);
 		connecting_.store(false, std::memory_order_release);
 		pendingCancelConnect_.store(false, std::memory_order_release);
 		sawPendingStatus_ = false;
-		statusBanner_     = bannerText != nullptr ? bannerText : "Connection cancelled.";
+		statusBanner_     = std::move(banner);
 		pendingFocusSync_ = true;
 		pendingFocusWidgetName_.clear();
 		modalUiDirty_     = true;
@@ -832,7 +852,11 @@ private:
 			return;
 		}
 		if (pendingCancelConnect_.exchange(false, std::memory_order_acq_rel)) {
-			CancelJoinAttempt("Connection cancelled.");
+			EndJoinAttempt({});
+			return;
+		}
+		if (preflightActive_) {
+			PollPreflight();
 			return;
 		}
 		int32_t status = tcpip::kClientSessionPending;
@@ -848,17 +872,73 @@ private:
 			sawPendingStatus_ = true;
 			return;
 		}
-		if (status == tcpip::kClientSessionFailed) {
-			const auto elapsed = std::chrono::steady_clock::now() - connectStartedAt_;
-			if (sawPendingStatus_ || elapsed >= std::chrono::milliseconds(2000)) {
-				connecting_.store(false, std::memory_order_release);
-				tcpip::ResetLaunchStateToSinglePlayer(symbols_);
-				statusBanner_     = "Failed to connect to " + connectingEndpoint_ + ".";
-				pendingFocusSync_ = true;
-				pendingFocusWidgetName_.clear();
-				modalUiDirty_     = true;
-			}
+		if (status == tcpip::kClientSessionFailed
+		    && multiplayer_ui::IsJoinFailureFinal(sawPendingStatus_, joinAttemptsAtStart_,
+		                                          tcpip::QueryJoinAttempts(symbols_),
+		                                          std::chrono::steady_clock::now() - connectStartedAt_)) {
+			const std::string failure = "Failed to connect to " + connectingEndpoint_ + ".";
+			log_.Write(LogLevel::Warn, failure);
+			EndJoinAttempt(failure);
 		}
+	}
+
+	void PollPreflight() noexcept {
+		if (std::chrono::steady_clock::now() - connectStartedAt_ >= multiplayer_ui::kJoinPreflightTimeout) {
+			log_.Write(LogLevel::Warn, "Connection to " + connectingEndpoint_ + " timed out.");
+			EndJoinAttempt("Failed to connect to " + connectingEndpoint_ + " (timed out).");
+			return;
+		}
+		const tcpip::JoinPreflightResult result = joinPreflight_.Poll();
+		if (result.state == tcpip::JoinPreflightState::Pending) {
+			return;
+		}
+		if (result.state == tcpip::JoinPreflightState::Connected) {
+			CompleteJoinLaunch();
+			return;
+		}
+		const std::string failure = PreflightFailure(connectingEndpoint_, result.error);
+		log_.Write(LogLevel::Warn, failure);
+		EndJoinAttempt(failure);
+	}
+
+	[[nodiscard]] static std::string PreflightFailure(const std::string& endpoint, int32_t error) {
+		return "Failed to connect to " + endpoint + " (error " + std::to_string(error) + ").";
+	}
+
+	// A null character means a late bind failure cannot be shown yet and stays pending.
+	void PollHostAttempt(const tcpip::SelectedOfflineCharacter* character) noexcept {
+		if (!pendingHost_) {
+			return;
+		}
+		const tcpip::ListenerState listener = tcpip::QueryListenerState(symbols_);
+		if (!listener.available || listener.generation == pendingHost_->startGeneration) {
+			return;
+		}
+		if (listener.state == tcpip::kListenerReady) {
+			pendingHost_.reset();
+			return;
+		}
+		if (listener.state != tcpip::kListenerFailed || character == nullptr) {
+			return;
+		}
+		const std::string port  = std::to_string(pendingHost_->port);
+		const std::string error = std::to_string(listener.error);
+		pendingHost_.reset();
+		log_.Write(LogLevel::Warn, "TCP/IP host listener failed on port " + port + " (error " + error + ").");
+		tcpip::ResetLaunchStateToSinglePlayer(symbols_);
+		tcpipLaunchDirty_ = false;
+		activeTab_        = MultiplayerTab::Host;
+		if (!modalOpen_.load(std::memory_order_acquire)) {
+			OpenModal(*character);
+		}
+		CopyStringToBuf(portBuf_, port);
+		focusedField_     = FocusField::Port;
+		statusBanner_ = listener.error != 0
+		                    ? "Port " + port + " unavailable (error " + error + "). Retry."
+		                    : "Port " + port + " unavailable. Retry.";
+		pendingFocusSync_ = true;
+		pendingFocusWidgetName_.clear();
+		modalUiDirty_     = true;
 	}
 
 	void PersistTomlEdit(const char* section, const char* key, TomlPatchValue value) noexcept {
@@ -903,10 +983,27 @@ private:
 			return;
 		}
 
+		int32_t probeError = 0;
+		if (!tcpip::ProbeHostPortAvailable(port, initialSettings_.multiplayerAllowLan, &probeError)) {
+			const std::string unavailable = "Port " + std::to_string(port) + " is unavailable (error "
+			                                + std::to_string(probeError) + ").";
+			log_.Write(LogLevel::Warn, "TCP/IP host not launched. " + unavailable);
+			statusBanner_ = unavailable + " Retry after freeing it or choose another port.";
+			modalUiDirty_ = true;
+			return;
+		}
+
 		PersistTomlEdit("multiplayer", "host_port", static_cast<int64_t>(port));
+
+		const tcpip::ListenerState before = tcpip::QueryListenerState(symbols_);
+		pendingHost_.reset();
+		if (before.available) {
+			pendingHost_ = PendingHostAttempt {port, before.generation};
+		}
 
 		const char* missing = nullptr;
 		if (!tcpip::LaunchTcpIpHost(symbols_, selectedChar_, hostDifficulty_, port, &missing)) {
+			pendingHost_.reset();
 			tcpip::ResetLaunchStateToSinglePlayer(symbols_);
 			statusBanner_ = missing != nullptr
 			                    ? std::string("Cannot host TCP/IP game: missing binding ") + missing + "."
@@ -927,26 +1024,56 @@ private:
 			return;
 		}
 		selectedChar_ = freshChar;
+		statusBanner_.clear();
+		pendingHost_.reset();
 
 		const std::string normalized = multiplayer_ui::FormatEndpoint(ep);
 		(void)multiplayer_ui::AddRecentIp(recentIps_, normalized);
 		PersistTomlEdit("multiplayer", "recent_ips", multiplayer_ui::SerializeRecentIps(recentIps_));
 
+		pendingJoinEp_      = ep;
+		connectingEndpoint_ = normalized;
+
+		const tcpip::JoinPreflightResult result = joinPreflight_.Start(ep.ipv4.c_str(), ep.port);
+		if (result.state == tcpip::JoinPreflightState::Connected) {
+			CompleteJoinLaunch();
+			return;
+		}
+		if (result.state != tcpip::JoinPreflightState::Pending) {
+			statusBanner_ = PreflightFailure(normalized, result.error);
+			log_.Write(LogLevel::Warn, statusBanner_);
+			modalUiDirty_ = true;
+			return;
+		}
+		preflightActive_ = true;
+		ShowConnecting();
+	}
+
+	void CompleteJoinLaunch() noexcept {
+		preflightActive_     = false;
+		joinAttemptsAtStart_ = tcpip::QueryJoinAttempts(symbols_);
+
 		const char* missing = nullptr;
-		if (!tcpip::LaunchTcpIpJoin(symbols_, selectedChar_, ep.ipv4.c_str(), ep.port, &missing)) {
+		if (!tcpip::LaunchTcpIpJoin(symbols_, selectedChar_, pendingJoinEp_.ipv4.c_str(), pendingJoinEp_.port,
+		                            &missing)) {
 			tcpip::ResetLaunchStateToSinglePlayer(symbols_);
+			connecting_.store(false, std::memory_order_release);
 			statusBanner_ = missing != nullptr
 			                    ? std::string("Cannot join TCP/IP game: missing binding ") + missing + "."
 			                    : "Failed to launch TCP/IP join session.";
+			pendingFocusSync_ = true;
+			pendingFocusWidgetName_.clear();
 			modalUiDirty_ = true;
 			return;
 		}
 
-		tcpipLaunchDirty_   = true;
-		connectingEndpoint_ = normalized;
-		connectStartedAt_   = std::chrono::steady_clock::now();
-		sawPendingStatus_   = false;
-		statusBanner_.clear();
+		tcpipLaunchDirty_ = true;
+		ShowConnecting();
+	}
+
+	void ShowConnecting() noexcept {
+		connectStartedAt_ = std::chrono::steady_clock::now();
+		sawPendingStatus_ = false;
 		connecting_.store(true, std::memory_order_release);
 		ClearPendingKeyEdits();
 		pendingFocusSync_ = true;
@@ -961,7 +1088,7 @@ private:
 		}
 		if (command == "CancelConnect") {
 			if (connecting_.load(std::memory_order_acquire)) {
-				CancelJoinAttempt("Connection cancelled.");
+				EndJoinAttempt({});
 			}
 			return;
 		}
@@ -1321,6 +1448,11 @@ private:
 	bool                                  tcpipLaunchDirty_ = false;
 	std::string                           connectingEndpoint_;
 	std::chrono::steady_clock::time_point connectStartedAt_ {};
+	std::optional<uint32_t>               joinAttemptsAtStart_;
+	tcpip::JoinPreflight                  joinPreflight_;
+	multiplayer_ui::ParsedEndpoint        pendingJoinEp_ {};
+	bool                                  preflightActive_ = false;
+	std::optional<PendingHostAttempt>     pendingHost_;
 
 	HHOOK                keyboardHook_              = nullptr;
 	bool                 loggedKeyboardHookFailure_ = false;

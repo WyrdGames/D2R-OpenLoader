@@ -366,6 +366,40 @@ public:
 		}
 	}
 
+	bool onTcpEnvDeliverClientManifest() noexcept override {
+		std::shared_lock lock(mutex_);
+		return std::ranges::any_of(sinks_, [](auto* sink) { return sink->onTcpEnvDeliverClientManifest(); });
+	}
+
+	bool onTcpEnvClassifyOutgoing(const uint8_t* packet, uint32_t size, int32_t* outVerdict) noexcept override {
+		std::shared_lock lock(mutex_);
+		return std::ranges::any_of(sinks_, [&](auto* sink) { return sink->onTcpEnvClassifyOutgoing(packet, size, outVerdict); });
+	}
+
+	bool onTcpEnvAdmit(uint32_t clientId) noexcept override {
+		std::shared_lock lock(mutex_);
+		return std::ranges::any_of(sinks_, [&](auto* sink) { return sink->onTcpEnvAdmit(clientId); });
+	}
+
+	bool onTcpEnvIsAdmitted(uint32_t clientId) noexcept override {
+		std::shared_lock lock(mutex_);
+		return std::ranges::any_of(sinks_, [&](auto* sink) { return sink->onTcpEnvIsAdmitted(clientId); });
+	}
+
+	void onTcpEnvForgetClient(uint32_t clientId) noexcept override {
+		std::shared_lock lock(mutex_);
+		for (internal::GameEventSink* sink : sinks_) {
+			sink->onTcpEnvForgetClient(clientId);
+		}
+	}
+
+	void onTcpEnvReset() noexcept override {
+		std::shared_lock lock(mutex_);
+		for (internal::GameEventSink* sink : sinks_) {
+			sink->onTcpEnvReset();
+		}
+	}
+
 private:
 	mutable std::shared_mutex       mutex_;
 	std::vector<internal::GameEventSink*> sinks_;

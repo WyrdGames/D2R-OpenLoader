@@ -221,6 +221,34 @@ uint8_t OL_CALL onPanelSetControllerRouteActive(void* /*userData*/, uint8_t acti
     internal::GameEventSink* events = gameEvents();
     return events != nullptr && events->onPanelSetControllerRouteActive(active != 0) ? 1u : 0u;
 }
+uint8_t OL_CALL tcpenvDeliverClientManifest(void* /*userData*/) noexcept {
+    internal::GameEventSink* events = gameEvents();
+    return events != nullptr && events->onTcpEnvDeliverClientManifest() ? 1u : 0u;
+}
+int32_t OL_CALL tcpenvClassifyOutgoing(void* /*userData*/, const uint8_t* packet, uint32_t size) noexcept {
+    internal::GameEventSink* events = gameEvents();
+    int32_t verdict = OL_TCPENV_OUT_FORWARD;
+    return events != nullptr && events->onTcpEnvClassifyOutgoing(packet, size, &verdict) ? verdict
+                                                                                         : OL_TCPENV_OUT_NO_SESSION;
+}
+uint8_t OL_CALL tcpenvAdmit(void* /*userData*/, uint32_t clientId) noexcept {
+    internal::GameEventSink* events = gameEvents();
+    return events != nullptr && events->onTcpEnvAdmit(clientId) ? 1u : 0u;
+}
+uint8_t OL_CALL tcpenvIsAdmitted(void* /*userData*/, uint32_t clientId) noexcept {
+    internal::GameEventSink* events = gameEvents();
+    return events != nullptr && events->onTcpEnvIsAdmitted(clientId) ? 1u : 0u;
+}
+void OL_CALL tcpenvForgetClient(void* /*userData*/, uint32_t clientId) noexcept {
+    if (internal::GameEventSink* events = gameEvents()) {
+        events->onTcpEnvForgetClient(clientId);
+    }
+}
+void OL_CALL tcpenvReset(void* /*userData*/) noexcept {
+    if (internal::GameEventSink* events = gameEvents()) {
+        events->onTcpEnvReset();
+    }
+}
 uint32_t OL_CALL onKeybindEnumActions(void* /*userData*/, ol_keybind_action_visitor_fn visitor,
                                       void* visitorUserData) noexcept {
     internal::GameEventSink* events = gameEvents();
@@ -472,6 +500,12 @@ ol_core_callbacks coreCallbacks() noexcept {
     callbacks.onKeybindPanelEvent = &onKeybindPanelEvent;
     callbacks.onPanelVisitControllerRoutes = &onPanelVisitControllerRoutes;
     callbacks.onPanelSetControllerRouteActive = &onPanelSetControllerRouteActive;
+    callbacks.tcpenvDeliverClientManifest = &tcpenvDeliverClientManifest;
+    callbacks.tcpenvClassifyOutgoing = &tcpenvClassifyOutgoing;
+    callbacks.tcpenvAdmit = &tcpenvAdmit;
+    callbacks.tcpenvIsAdmitted = &tcpenvIsAdmitted;
+    callbacks.tcpenvForgetClient = &tcpenvForgetClient;
+    callbacks.tcpenvReset = &tcpenvReset;
     return callbacks;
 }
 

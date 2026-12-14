@@ -43,6 +43,8 @@ public:
 	virtual void ReceiveFromHost(const uint8_t* packet, size_t size) noexcept = 0;
 	// A client packet arrived at this host.
 	virtual void ReceiveFromClient(uint32_t clientId, const uint8_t* packet, size_t size) noexcept = 0;
+	// A remote client left this host: its peers and rate limit state go, with no packet or callback.
+	virtual void ForgetClient(uint32_t clientId) noexcept = 0;
 	// Session changes, connect timeouts and pending events.
 	virtual void Pump() noexcept = 0;
 };
@@ -86,6 +88,7 @@ public:
 
 	void ReceiveFromHost(const uint8_t* packet, size_t size) noexcept override;
 	void ReceiveFromClient(uint32_t clientId, const uint8_t* packet, size_t size) noexcept override;
+	void ForgetClient(uint32_t clientId) noexcept override;
 	void Pump() noexcept override;
 
 	[[nodiscard]] size_t ChannelCount() const;

@@ -1,6 +1,7 @@
 // UI family contract tests: the real host against a fake symbol resolver. One scenario per run.
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
+#include <winsock2.h>
 #include <windows.h>
 
 #include <compose.h>
@@ -13,6 +14,7 @@
 #include <openloader/core/native_ui_helpers.h>
 #include <openloader/core/settings_ui.h>
 #include <openloader/core/settings_ui_layout.h>
+#include <openloader/core/tcpip_launch.h>
 #include <openloader/frontend/input.h>
 #include <openloader/runtime/runtime_services.h>
 
@@ -139,6 +141,7 @@ Widget  g_olFooterBar {}, g_olAcceptBtn {}, g_olStatusBanner {};
 Widget  g_mainMenu {}, g_quickPlayBtn {}, g_mainMenuDivider {}, g_secondaryCtxBtn {};
 Widget  g_mpPanel {}, g_mpFrame {}, g_mpModeTabs {}, g_mpHostTab {}, g_mpJoinTab {};
 Widget  g_mpJoinIdle {}, g_mpJoinConn {}, g_mpHostActionBtn {}, g_mpJoinActionBtn {};
+Widget  g_mpStatusBanner {};
 FrontendCharacter g_selectedChar {};
 bool    g_charSelectPresent = false;
 bool    g_charSelectDirectTabs = false;
@@ -388,6 +391,9 @@ void* FindChild(void* widget, const char* name) {
 		if (std::strcmp(name, "JoinTabContent") == 0) {
 			return &g_mpJoinTab;
 		}
+		if (std::strcmp(name, "MpStatusBanner") == 0) {
+			return &g_mpStatusBanner;
+		}
 		return nullptr;
 	}
 	if (widget == &g_mpHostTab) {
@@ -511,6 +517,7 @@ void Reset() {
 	g_mpJoinConn = {};
 	g_mpHostActionBtn = {};
 	g_mpJoinActionBtn = {};
+	g_mpStatusBanner = {};
 	g_selectedChar = {};
 	std::memcpy(g_selectedChar.name, "Hero", 5);
 	g_selectedChar.classId = 1;
@@ -641,6 +648,8 @@ void Reset() {
 	g_mpHostTab.active                   = 1;
 	g_mpJoinTab.vtable                   = g_vtable;
 	g_mpJoinTab.parent                   = &g_mpFrame;
+	g_mpStatusBanner.vtable              = g_vtable;
+	g_mpStatusBanner.parent              = &g_mpFrame;
 	g_mpJoinIdle.vtable                  = g_vtable;
 	g_mpJoinIdle.parent                  = &g_mpJoinTab;
 	g_mpJoinIdle.visible                 = 1;
@@ -2294,6 +2303,429 @@ void SettingsUiAutoBackupShutdownDrainAndReenterCancel() {
 	}
 }
 
+// The launch and TCP/IP session calls behind the multiplayer modal.
+namespace fake_net {
+
+struct LaunchParams {
+	char     ip[core::tcpip::kLaunchIpBufferSize];
+	uint32_t gameMode;
+	uint32_t gameFlags;
+	uint16_t port;
+};
+
+struct Listener {
+	int32_t  state      = core::tcpip::kListenerIdle;
+	int32_t  error      = 0;
+	uint32_t generation = 0;
+};
+
+LaunchParams g_params {};
+uint32_t     g_launchGameType = 0;
+uint32_t     g_joinAttempts   = 0;
+int32_t      g_sessionStatus  = core::tcpip::kClientSessionFailed;
+Listener     g_listener {};
+int          g_launches    = 0;
+int          g_disconnects = 0;
+
+void* GetLaunchParams() { return &g_params; }
+void  LaunchCharacter(uint32_t, void*) { ++g_launches; }
+int32_t  SessionStatus() { return g_sessionStatus; }
+void     Disconnect() { ++g_disconnects; }
+uint32_t JoinAttempts() { return g_joinAttempts; }
+int32_t  ListenerState(uint16_t* port, int32_t* error, uint32_t* generation) {
+	*port       = 0;
+	*error      = g_listener.error;
+	*generation = g_listener.generation;
+	return g_listener.state;
+}
+bool PortFree(uint16_t, bool, int32_t*) noexcept { return true; }
+
+core::tcpip::JoinPreflightResult g_preflight {};
+core::tcpip::JoinPreflightResult Preflight(const char*, uint16_t) noexcept { return g_preflight; }
+
+void Bind(std::map<std::string, uint64_t>& symbols) {
+	const auto address = [](auto* target) { return static_cast<uint64_t>(reinterpret_cast<uintptr_t>(target)); };
+	symbols["game.fn.get_launch_parameters"]           = address(&GetLaunchParams);
+	symbols["game.fn.frontend_launch_character"]       = address(&LaunchCharacter);
+	symbols["game.fn.net_client_session_status"]       = address(&SessionStatus);
+	symbols["game.fn.net_client_session_disconnect"]   = address(&Disconnect);
+	symbols["core.fn.tcpip_join_attempts"]             = address(&JoinAttempts);
+	symbols["core.fn.tcpip_listener_state"]            = address(&ListenerState);
+	symbols["game.var.launch_game_type"]               = address(&g_launchGameType);
+	symbols["game.field.launch_params.ip_address"]     = offsetof(LaunchParams, ip);
+	symbols["game.field.launch_params.game_mode"]      = offsetof(LaunchParams, gameMode);
+	symbols["game.field.launch_params.game_flags"]     = offsetof(LaunchParams, gameFlags);
+	symbols["game.field.launch_params.port"]           = offsetof(LaunchParams, port);
+}
+
+} // namespace fake_net
+
+// A loopback TCP listener holding a port the system picked.
+struct PortHolder {
+	SOCKET   socket_ = INVALID_SOCKET;
+	uint16_t port    = 0;
+
+	explicit PortHolder(uint32_t address, uint16_t requested = 0) {
+		WSADATA data {};
+		CHECK_EQ(WSAStartup(MAKEWORD(2, 2), &data), 0);
+		socket_ = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+		CHECK(socket_ != INVALID_SOCKET);
+		sockaddr_in bound {};
+		bound.sin_family      = AF_INET;
+		bound.sin_port        = htons(requested);
+		bound.sin_addr.s_addr = htonl(address);
+		CHECK_EQ(bind(socket_, reinterpret_cast<const sockaddr*>(&bound), sizeof(bound)), 0);
+		CHECK_EQ(listen(socket_, 1), 0);
+		int length = sizeof(bound);
+		CHECK_EQ(getsockname(socket_, reinterpret_cast<sockaddr*>(&bound), &length), 0);
+		port = ntohs(bound.sin_port);
+	}
+	PortHolder(const PortHolder&)            = delete;
+	PortHolder& operator=(const PortHolder&) = delete;
+	~PortHolder() { Release(); }
+
+	void Release() {
+		if (socket_ != INVALID_SOCKET) {
+			closesocket(socket_);
+			socket_ = INVALID_SOCKET;
+			WSACleanup();
+		}
+	}
+};
+
+struct MultiplayerModal {
+	Session& s;
+	uint64_t frame = 1;
+
+	explicit MultiplayerModal(Session& session, uint16_t hostPort = 0, const std::string& recentIp = {}) : s(session) {
+		fake_net::g_params         = {};
+		fake_net::g_launchGameType = 0;
+		fake_net::g_joinAttempts   = 0;
+		fake_net::g_sessionStatus  = core::tcpip::kClientSessionFailed;
+		fake_net::g_listener       = {};
+		fake_net::g_launches       = 0;
+		fake_net::g_disconnects    = 0;
+		fake_net::g_preflight      = {core::tcpip::JoinPreflightState::Connected, 0};
+		core::tcpip::SetJoinPreflightOverride(&fake_net::Preflight);
+		fake_net::Bind(s.host.symbols);
+		if (hostPort != 0) {
+			std::ofstream(s.root / L"OpenLoader.toml", std::ios::trunc) << "[multiplayer]\nhost_port = " << hostPort << "\n";
+		}
+		if (!recentIp.empty()) {
+			std::ofstream(s.root / L"OpenLoader.toml", std::ios::trunc)
+				<< "[multiplayer]\nrecent_ips = \"" << recentIp << "\"\n";
+		}
+		s.Attach();
+		fake_game::g_selectedOfflineCharPresent = true;
+		ShowCharacterSelect(true);
+	}
+
+	void ShowCharacterSelect(bool shown) {
+		fake_game::g_charSelectPresent = shown;
+		fake_game::g_mainMenuPresent   = shown;
+		Frame();
+	}
+
+	void Frame() { s.UiFrame(frame++); }
+
+	void Open() {
+		auto toLobby = NativeMessage("FrontEndNavigation", "ToLobby", nullptr);
+		CHECK(s.Host().Events().onUiMessage(&toLobby));
+		Frame();
+		CHECK(IsOpen());
+		ShowPanel();
+		Frame();
+	}
+
+	void ShowPanel() {
+		fake_game::g_mpPanelPresent  = true;
+		fake_game::g_mpPanel.visible = 1;
+		fake_game::g_mpPanel.active  = 1;
+	}
+
+	void Send(const char* command) {
+		auto message = NativeMessage("OpenLoaderMultiplayer", command, nullptr);
+		CHECK(s.Host().Events().onUiMessage(&message));
+		Frame();
+	}
+
+	[[nodiscard]] static bool IsOpen() { return core::multiplayer_ui::IsMultiplayerUiOpen(); }
+	[[nodiscard]] static std::string Banner() {
+		return fake_game::g_textBoxTexts[&fake_game::g_mpStatusBanner];
+	}
+	static void CheckHostTab() {
+		CHECK_EQ(int {fake_game::g_mpHostTab.visible}, 1);
+		CHECK_EQ(int {fake_game::g_mpJoinTab.visible}, 0);
+	}
+	static void CheckJoinTab(bool connecting) {
+		CHECK_EQ(int {fake_game::g_mpJoinTab.visible}, 1);
+		CHECK_EQ(int {fake_game::g_mpJoinConn.visible}, connecting ? 1 : 0);
+		CHECK_EQ(int {fake_game::g_mpJoinIdle.visible}, connecting ? 0 : 1);
+	}
+};
+
+void MultiplayerHostPortOccupied() {
+	auto       holder = std::make_unique<PortHolder>(INADDR_LOOPBACK);
+	const auto port   = holder->port;
+
+	Session          s("multiplayer_host_port_occupied", SessionOptions {.bindUi = true});
+	MultiplayerModal modal(s, port);
+	modal.Open();
+	modal.Send("Host");
+
+	CHECK(modal.IsOpen());
+	modal.CheckHostTab();
+	CHECK_EQ(fake_net::g_launches, 0);
+	CHECK(modal.Banner().starts_with("Port " + std::to_string(port) + " is unavailable (error "));
+	CHECK(modal.Banner().find("(error 0)") == std::string::npos);
+	CHECK_EQ(s.host.Count("TCP/IP host not launched"), size_t {1});
+
+	holder.reset();
+	{
+		PortHolder wildcard(INADDR_ANY, port);
+		modal.Send("Host");
+		CHECK(modal.IsOpen());
+		CHECK_EQ(fake_net::g_launches, 0);
+		CHECK_EQ(s.host.Count("TCP/IP host not launched"), size_t {2});
+	}
+
+	modal.Send("Host");
+	CHECK(!modal.IsOpen());
+	CHECK_EQ(fake_net::g_launches, 1);
+	CHECK_EQ(fake_net::g_params.gameMode, core::tcpip::kLaunchModeTcpIpHost);
+	CHECK_EQ(fake_net::g_params.port, port);
+}
+
+void MultiplayerHostListenerFailed() {
+	core::tcpip::SetHostPortProbeOverride(&fake_net::PortFree);
+	Session          s("multiplayer_host_listener_failed", SessionOptions {.bindUi = true});
+	MultiplayerModal modal(s, 4321);
+	// An earlier launch's failure must not be reported against this one.
+	fake_net::g_listener = {core::tcpip::kListenerFailed, 1, 3};
+	modal.Open();
+	modal.Send("Host");
+	CHECK(!modal.IsOpen());
+	CHECK_EQ(fake_net::g_launches, 1);
+	modal.Frame();
+	CHECK(!modal.IsOpen());
+
+	modal.ShowCharacterSelect(false);
+	fake_net::g_listener = {core::tcpip::kListenerFailed, 10048, 4};
+	modal.Frame();
+	CHECK(!modal.IsOpen());
+
+	modal.ShowCharacterSelect(true);
+	CHECK(modal.IsOpen());
+	modal.CheckHostTab();
+	CHECK_EQ(modal.Banner(), std::string("Port 4321 unavailable (error 10048). Retry."));
+	CHECK_EQ(fake_net::g_launchGameType, core::tcpip::kLaunchGameTypeSinglePlayer);
+	CHECK_EQ(fake_net::g_params.gameMode, core::tcpip::kLaunchModeSinglePlayer);
+
+	// Retry, and a failure arriving while Character Select never hid.
+	modal.Send("Host");
+	CHECK(!modal.IsOpen());
+	CHECK_EQ(fake_net::g_launches, 2);
+	fake_net::g_listener = {core::tcpip::kListenerFailed, 10013, 5};
+	modal.Frame();
+	CHECK(modal.IsOpen());
+	CHECK_EQ(modal.Banner(), std::string("Port 4321 unavailable (error 10013). Retry."));
+
+	// Ready settles the attempt, so a later failure is not this launch's.
+	modal.Send("Host");
+	CHECK_EQ(fake_net::g_launches, 3);
+	fake_net::g_listener = {core::tcpip::kListenerReady, 0, 6};
+	modal.Frame();
+	fake_net::g_listener = {core::tcpip::kListenerFailed, 10048, 7};
+	modal.Frame();
+	CHECK(!modal.IsOpen());
+	core::tcpip::SetHostPortProbeOverride(nullptr);
+}
+
+void MultiplayerJoinRetry() {
+	const std::string failed = "Failed to connect to 127.0.0.1:4000.";
+	Session           s("multiplayer_join_retry", SessionOptions {.bindUi = true});
+	MultiplayerModal  modal(s);
+	fake_net::g_joinAttempts = 5;
+	modal.Open();
+	modal.Send("TabJoin");
+
+	modal.Send("Join");
+	CHECK_EQ(fake_net::g_launches, 1);
+	modal.CheckJoinTab(true);
+	Sleep(2100);
+	modal.Frame();
+	modal.CheckJoinTab(true);
+	CHECK_EQ(fake_net::g_disconnects, 0);
+
+	fake_net::g_joinAttempts = 6;
+	modal.Frame();
+	CHECK(modal.IsOpen());
+	modal.CheckJoinTab(false);
+	CHECK_EQ(fake_net::g_disconnects, 1);
+	CHECK_EQ(modal.Banner(), failed);
+	CHECK_EQ(fake_net::g_launchGameType, core::tcpip::kLaunchGameTypeSinglePlayer);
+
+	// Retry clears the banner; the Cancel button returns to an idle tab without one.
+	modal.Send("Join");
+	CHECK_EQ(fake_net::g_launches, 2);
+	modal.CheckJoinTab(true);
+	CHECK_EQ(modal.Banner(), std::string());
+	modal.Send("CancelConnect");
+	CHECK(modal.IsOpen());
+	modal.CheckJoinTab(false);
+	CHECK_EQ(fake_net::g_disconnects, 2);
+	CHECK_EQ(modal.Banner(), std::string());
+	CHECK_EQ(fake_net::g_launchGameType, core::tcpip::kLaunchGameTypeSinglePlayer);
+
+	modal.Send("Join");
+	CHECK_EQ(fake_net::g_launches, 3);
+	CHECK(s.Host().Events().onKeyEvent(VK_ESCAPE, true));
+	modal.Frame();
+	CHECK(modal.IsOpen());
+	modal.CheckJoinTab(false);
+	CHECK_EQ(fake_net::g_disconnects, 3);
+	CHECK_EQ(modal.Banner(), std::string());
+
+	// A session seen pending fails at once even without a new join attempt.
+	modal.Send("Join");
+	fake_net::g_sessionStatus = core::tcpip::kClientSessionPending;
+	modal.Frame();
+	fake_net::g_sessionStatus = core::tcpip::kClientSessionFailed;
+	modal.Frame();
+	modal.CheckJoinTab(false);
+	CHECK_EQ(fake_net::g_disconnects, 4);
+	CHECK_EQ(modal.Banner(), failed);
+
+	modal.Send("Join");
+	CHECK_EQ(fake_net::g_launches, 5);
+	fake_net::g_sessionStatus = core::tcpip::kClientSessionConnected;
+	modal.Frame();
+	CHECK(!modal.IsOpen());
+	CHECK_EQ(fake_net::g_disconnects, 4);
+
+	// In game, then back on Character Select: idle again.
+	modal.ShowCharacterSelect(false);
+	fake_net::g_sessionStatus = core::tcpip::kClientSessionFailed;
+	modal.ShowCharacterSelect(true);
+	modal.Open();
+	modal.CheckJoinTab(false);
+	CHECK_EQ(modal.Banner(), std::string());
+	CHECK_EQ(fake_net::g_launchGameType, core::tcpip::kLaunchGameTypeSinglePlayer);
+}
+
+void MultiplayerJoinPreflight() {
+	using State = core::tcpip::JoinPreflightState;
+	const std::string endpoint = "127.0.0.1:4000";
+	Session           s("multiplayer_join_preflight", SessionOptions {.bindUi = true});
+	MultiplayerModal  modal(s);
+	modal.Open();
+	modal.Send("TabJoin");
+
+	const auto checkIdle = [&](const std::string& banner) {
+		CHECK(modal.IsOpen());
+		modal.CheckJoinTab(false);
+		CHECK_EQ(modal.Banner(), banner);
+		CHECK_EQ(fake_net::g_launches, 0);
+		CHECK_EQ(fake_net::g_disconnects, 0);
+		CHECK_EQ(fake_net::g_launchGameType, core::tcpip::kLaunchGameTypeSinglePlayer);
+	};
+	const auto joinPending = [&] {
+		fake_net::g_preflight = {State::Pending, 0};
+		modal.Send("Join");
+		modal.Frame();
+		modal.CheckJoinTab(true);
+		CHECK_EQ(modal.Banner(), std::string());
+		CHECK_EQ(fake_net::g_launches, 0);
+	};
+
+	joinPending();
+	modal.Send("CancelConnect");
+	checkIdle({});
+	fake_net::g_preflight = {State::Connected, 0};
+	modal.Frame();
+	checkIdle({});
+
+	joinPending();
+	CHECK(s.Host().Events().onKeyEvent(VK_ESCAPE, true));
+	modal.Frame();
+	checkIdle({});
+
+	const std::string refused = "Failed to connect to " + endpoint + " (error 10061).";
+	joinPending();
+	fake_net::g_preflight = {State::Failed, 10061};
+	modal.Frame();
+	checkIdle(refused);
+
+	fake_net::g_preflight = {State::Failed, 10051};
+	modal.Send("Join");
+	checkIdle("Failed to connect to " + endpoint + " (error 10051).");
+
+	joinPending();
+	Sleep(2100);
+	modal.Frame();
+	modal.CheckJoinTab(true);
+	Sleep(8000);
+	modal.Frame();
+	checkIdle("Failed to connect to " + endpoint + " (timed out).");
+	CHECK_EQ(s.host.Count("Connection to " + endpoint + " timed out."), size_t {1});
+
+	// Leaving Character Select drops the attempt; a late answer must not launch it.
+	joinPending();
+	modal.ShowCharacterSelect(false);
+	fake_net::g_preflight = {State::Connected, 0};
+	modal.ShowCharacterSelect(true);
+	modal.Open();
+	checkIdle({});
+
+	joinPending();
+	fake_net::g_preflight = {State::Connected, 0};
+	modal.Frame();
+	modal.CheckJoinTab(true);
+	CHECK_EQ(fake_net::g_launches, 1);
+	CHECK_EQ(fake_net::g_params.gameMode, core::tcpip::kLaunchModeTcpIpClient);
+	CHECK_EQ(fake_net::g_params.port, uint16_t {4000});
+	CHECK_EQ(std::string(fake_net::g_params.ip), std::string("127.0.0.1"));
+	modal.Send("CancelConnect");
+	CHECK_EQ(fake_net::g_disconnects, 1);
+}
+
+// Real sockets: a port nobody listens on, then one that accepts.
+void MultiplayerJoinSocket() {
+	auto             holder = std::make_unique<PortHolder>(INADDR_LOOPBACK);
+	const uint16_t   port   = holder->port;
+	const std::string endpoint = "127.0.0.1:" + std::to_string(port);
+	holder.reset();
+
+	Session          s("multiplayer_join_socket", SessionOptions {.bindUi = true});
+	MultiplayerModal modal(s, 0, endpoint);
+	core::tcpip::SetJoinPreflightOverride(nullptr);
+	modal.Open();
+	modal.Send("TabJoin");
+
+	const auto pumpUntil = [&](const auto& done) {
+		for (int i = 0; i < 160 && !done(); ++i) {
+			Sleep(50);
+			modal.Frame();
+		}
+		CHECK(done());
+	};
+
+	modal.Send("Join");
+	pumpUntil([&] { return !modal.Banner().empty(); });
+	CHECK(modal.IsOpen());
+	modal.CheckJoinTab(false);
+	CHECK(modal.Banner().starts_with("Failed to connect to " + endpoint + " (error "));
+	CHECK(modal.Banner().find("(error 0)") == std::string::npos);
+	CHECK_EQ(fake_net::g_launches, 0);
+
+	PortHolder listener(INADDR_LOOPBACK, port);
+	modal.Send("Join");
+	pumpUntil([&] { return fake_net::g_launches != 0; });
+	CHECK_EQ(fake_net::g_launches, 1);
+	CHECK_EQ(fake_net::g_params.port, port);
+	CHECK_EQ(modal.Banner(), std::string());
+}
+
 }
 
 extern "C" __declspec(dllexport) int __cdecl D2RLTestUiProbe(const char* command, const char* text) {
@@ -2321,7 +2753,12 @@ int main(int argc, char** argv) {
 		{"settings_ui_auto_backup_shutdown_drain_and_reenter_cancel", SettingsUiAutoBackupShutdownDrainAndReenterCancel},
 		{"ui_message_non_matching_skips_bogus_text", UiMessageNonMatchingSkipsBogusText},
 		{"ui_message_bounded_text_read", UiMessageBoundedTextRead},
-		{"ui_message_reader_seh_fault_latch", UiMessageReaderSehFaultLatch}};
+		{"ui_message_reader_seh_fault_latch", UiMessageReaderSehFaultLatch},
+		{"multiplayer_host_port_occupied", MultiplayerHostPortOccupied},
+		{"multiplayer_host_listener_failed", MultiplayerHostListenerFailed},
+		{"multiplayer_join_retry", MultiplayerJoinRetry},
+		{"multiplayer_join_preflight", MultiplayerJoinPreflight},
+		{"multiplayer_join_socket", MultiplayerJoinSocket}};
 	const auto scenario = argc > 1 ? scenarios.find(argv[1]) : scenarios.end();
 	if (scenario == scenarios.end()) {
 		std::fprintf(stderr, "usage: ol_family_ui_contract_tests <scenario>\n");

@@ -54,6 +54,8 @@ struct NetworkApi {
 	uintptr_t                 clientUnitId            = 0;
 	uintptr_t                 unitId                  = 0;
 	uint8_t                   packetId                = 0;
+	uint8_t                   sessionRoleOffline      = 0;
+	uint8_t                   sessionRoleListenBit    = 0;
 	CurrentServerGameFn       currentServerGame       = nullptr;
 };
 
@@ -150,6 +152,22 @@ void* CallPtrFn(void* (*fn)()) noexcept {
 #endif
 }
 
+// Offline alone is single player, the listen bit alone a TCP client, both together the TCP host.
+frontend::NetworkRole RoleOfSessionKind(uint32_t kind, const NetworkApi& api) noexcept {
+	const uint32_t offline = api.sessionRoleOffline;
+	const uint32_t listen  = api.sessionRoleListenBit;
+	if (kind == offline) {
+		return frontend::NetworkRole::Local;
+	}
+	if (kind == listen) {
+		return frontend::NetworkRole::Client;
+	}
+	if (kind == (offline | listen)) {
+		return frontend::NetworkRole::Host;
+	}
+	return frontend::NetworkRole::None;
+}
+
 bool CallSendToClient(ServerSendPacketSpanFn fn, void* server, uint32_t clientId, const GameSpan* span) noexcept {
 #ifdef _WIN32
 	__try {
@@ -180,7 +198,7 @@ public:
 		    !ReadField(api_.activeSession, api_.sessionConnection, connection)) {
 			return session;
 		}
-		session.role         = kind <= 3u ? static_cast<frontend::NetworkRole>(kind) : frontend::NetworkRole::None;
+		session.role         = RoleOfSessionKind(kind, api_);
 		session.sessionId    = id;
 		session.hasTransport = connection != 0;
 		session.transport    = static_cast<uint64_t>(connection);
@@ -328,8 +346,14 @@ std::unique_ptr<frontend::NetworkGame> CreateNetworkGame(Core& core, const inter
 	bind.Field("game.field.client.unit_id", api.clientUnitId);
 	bind.Field("game.field.unit.id", api.unitId);
 	bind.ConstByte("game.const.plugin_channel_packet_id", api.packetId);
+	bind.ConstByte("game.const.session_role_offline", api.sessionRoleOffline);
+	bind.ConstByte("game.const.session_role_listen_bit", api.sessionRoleListenBit);
 	if (bind.Missing() != nullptr) {
 		missing = bind.Missing();
+		return nullptr;
+	}
+	if (api.sessionRoleOffline == 0 || api.sessionRoleListenBit == 0 || (api.sessionRoleOffline & api.sessionRoleListenBit) != 0) {
+		missing = "invalid session role constants";
 		return nullptr;
 	}
 	api.currentServerGame = symbols.Fn<CurrentServerGameFn>("host.fn.current_server_game");

@@ -2,6 +2,7 @@
 #include <openloader/core/multiplayer_ui_layout.h>
 
 #include <cctype>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <map>
@@ -917,6 +918,21 @@ void TestPortStepperHelpers() {
 	CHECK(std::string(portBuf.data()) == "4001");
 }
 
+void TestJoinFailureFinal() {
+	using namespace openloader::core::multiplayer_ui;
+	using std::chrono::milliseconds;
+	CHECK(!IsJoinFailureFinal(false, 4u, 4u, milliseconds(0)));
+	CHECK(!IsJoinFailureFinal(false, 4u, 4u, milliseconds(2000)));
+	CHECK(!IsJoinFailureFinal(false, 4u, 4u, milliseconds(14999)));
+	CHECK(IsJoinFailureFinal(false, 4u, 4u, milliseconds(15000)));
+	CHECK(IsJoinFailureFinal(false, 4u, 5u, milliseconds(0)));
+	CHECK(IsJoinFailureFinal(false, 0xFFFFFFFFu, 0u, milliseconds(0)));
+	CHECK(IsJoinFailureFinal(true, 4u, 4u, milliseconds(0)));
+	CHECK(!IsJoinFailureFinal(false, std::nullopt, std::nullopt, milliseconds(2000)));
+	CHECK(!IsJoinFailureFinal(false, std::nullopt, 1u, milliseconds(2000)));
+	CHECK(IsJoinFailureFinal(false, std::nullopt, std::nullopt, milliseconds(15000)));
+}
+
 } // namespace
 
 int main() {
@@ -928,6 +944,7 @@ int main() {
 	TestModalClosePreservesInFlightJoinOnCharSelectExit();
 	TestMultiplayerPanelLayouts();
 	TestPortStepperHelpers();
+	TestJoinFailureFinal();
 	if (g_failures != 0) {
 		std::fprintf(stderr, "%d multiplayer_ui test(s) failed (%d checks)\n", g_failures, g_checks);
 		return EXIT_FAILURE;

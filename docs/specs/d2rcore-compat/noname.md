@@ -159,7 +159,7 @@ adapter stub, **RENDER** = render maths, **TASKS** = package-cache async operati
 | 190 | UI | `__cdecl` | ControllerOverlay panel hook | yes |
 | 191 | PLUGIN | `__cdecl` | Plugin channel: filter plugin frames | yes |
 | 192 | NET | `__cdecl` | Plugin channel: passthrough to game when not a D2RL message | yes |
-| 193 | PLUGIN | `__cdecl` | Plugin channel: wrap game dispatcher (outbound) | yes |
+| 193 | PLUGIN | `__cdecl` | Plugin channel: wrap the server's per-connection receive dispatcher; returns the decoder status (§12.1.2) | yes |
 | 194 | PLUGIN | `__cdecl` | Plugin channel: wrap game dispatcher (inbound) | yes |
 | 195 | CONFIG | `__cdecl` | Game call skipped while startup-suppress flag is set | yes |
 | 196 | INPUT | `__cdecl` | Key-up: forwards to the game's key-up handler | yes |
@@ -972,11 +972,22 @@ void* join_tcpip_game(int32_t mode, const char* host, uint16_t port)       // 20
 | Ordinal | Behaviour |
 |-|-|
 | 205 | Calls the server manager's start-listener method with both arguments unchanged and returns its result. The method is found through `mgr`: `game.const.server_manager.start_listener_slot` is a **byte offset** into the method table that `mgr` points at (the table pointer is the first pointer-sized field of `mgr`). The port is always the `port` argument. A null `mgr` or null table returns null without a call. |
-| 206 | Forwards all three arguments unchanged to `game.fn.net_client_session_start` and returns its result. A null `host` is passed through. |
+| 206 | Forwards all three arguments unchanged to `game.fn.net_client_session_start`, then adds 1 to the join-attempt counter and returns the forwarded result. A null `host` is passed through. |
 
 The game's own port is used everywhere; a configurable port is a later feature. `game.const.server_manager.start_listener_slot`
 (a constant) and `game.fn.net_client_session_start` are **required bindings** (§16.1). The 205 target is an inference
 still to be confirmed against an unmodified game. Unbound at call time, both log the ERROR line and return null.
+
+**Join-attempt counter.** `net_client_session_status` cannot tell "the game has not started connecting yet" from "the
+connection failed": both read as not connected. So 206 counts its calls.
+
+- The counter is a process-wide atomic `uint32_t`, starting at 0 and wrapping at 2^32. Every 206 call adds 1 after
+  forwarding (with release semantics), including a call that logged an unbound binding.
+- The group exports it as `extern "C" uint32_t ol_compat_tcpip_join_attempts(void)`. It is callable from any thread,
+  before and after registration, and only reads the counter.
+- The host publishes that export to the core as `core.fn.tcpip_join_attempts`, `uint32_t ()`.
+- Before a join, the core's multiplayer UI takes a snapshot of the count. It treats a failed session status as final
+  only once the count has moved past that snapshot.
 
 ### 9.4 Host parameter override (ordinals 207, 208)
 
@@ -1214,8 +1225,8 @@ the plugin-channel packet id with the loader magic, version 1 and a length check
 
 | Ordinal | Behaviour |
 |-|-|
-| 191 | **Client message hand-off**: forwards a client-to-server packet to the game's client message dispatcher and returns the dispatcher's result unchanged (§12.1.1). |
-| 193 | **Outbound wrapper**: wraps the game's outbound dispatcher `game.slot.dispatch_outbound` with loader plugin framing. |
+| 191 | **Client message hand-off**: forwards a client-to-server packet to the game's client message dispatcher and returns the dispatcher's result unchanged. A plugin-channel packet goes to `core.fn.plugin_channel_server_packet` instead (§12.1.1). |
+| 193 | **Server receive wrapper**: wraps `game.slot.dispatch_outbound`, the server's dispatcher for bytes received on one remote connection, with loader plugin framing. Returns `int32_t` 1 on a decoder error, else 0; the game drops the client when it is 1 (§12.1.2). |
 | 194 | **Inbound wrapper**: wraps the game's inbound dispatcher `game.slot.dispatch_inbound` with loader plugin framing. Returns `int32` 1 when the dispatcher returned 1, else 0; the game tests the result against 1. |
 
 #### 12.1.1 Client message hand-off (ordinal 191)
@@ -1231,11 +1242,59 @@ load acknowledgements, movement, skills, item moves, saves and quit.
 - Forward all four arguments unchanged to `game.fn.server_dispatch_client_message` and return its `int32_t` result
   unchanged. The caller keeps the value and takes a dedicated path for one specific value; the dispatcher returns 0 when
   the client is gated out for its current state.
-- The loader's own plugin channel is not carried by this client. A packet whose first byte equals
-  `game.const.plugin_channel_packet_id` and whose size is not zero is not forwarded, because the dispatcher asserts on
-  ids outside its handler table: return 0 and log one warning per registration.
+- A packet whose first byte equals `game.const.plugin_channel_packet_id` and whose size is not zero is a plugin-channel
+  packet. It is never forwarded, because the dispatcher asserts on ids outside its handler table.
+  - When `core.fn.plugin_channel_server_packet` is bound and `client` is non-null, call it with the client id
+    (`game.field.client.id` of `client`, a `uint32_t`), `packet` and `size`.
+  - Otherwise, log one warning per registration.
+  - In both cases return 0. The core's result is never returned to the game, so it cannot collide with the
+    dispatcher's own codes.
 - With `game.fn.server_dispatch_client_message` unbound, log the missing binding once and return 0. The binding is
   required.
+
+`core.fn.plugin_channel_server_packet` has the signature
+`int32_t (uint32_t clientId, const uint8_t* data, uint32_t size)`.
+
+- `clientId` is the game's server-side client id: 0 for the hosting player. It is the id that
+  `server_send_packet_span` and `SendServerError` use.
+- `data` holds exactly one plugin-channel frame and is valid only during the call.
+- It returns nonzero when the core consumed the frame, and 0 when the frame is not one of the core's.
+- 191 and 193 pass the same id for the same client.
+
+#### 12.1.2 Server receive wrapper (ordinal 193)
+
+```
+int32_t server_receive(void* decoder, const PluginPacketSpan* span, intptr_t c, intptr_t d)
+```
+
+The server's connection pump calls 193 once per span of bytes received from a remote client. It finds the
+connection's node in its connection map and passes the node's packet decoder as `decoder`, which lies at
+`game.field.net_conn_node.decoder` inside the node, and `span` as `{begin, end}`. `c` and `d` are not meaningful: `c`
+is a stale span pointer and `d` is garbage. 193 passes them to `game.slot.dispatch_outbound` unchanged.
+
+The caller compares the `int32_t` result with 1. On 1 it drops the client whose id is in the node
+(`game.field.net_conn_node.client_id`). The stock dispatcher returns its decoder's error state: 1 after a parse
+failure, else 0. A `void` 193 would leave the result of its last inner call in the return register, so the host would
+drop a client right after its first plugin frame.
+
+Let `stock(span)` be `game.slot.dispatch_outbound(decoder, span, c, d) == 1 ? 1 : 0`, with 0 when the slot is unbound.
+
+1. **Pass-through.** In any of these cases, return `stock(span)`:
+   - `core.fn.plugin_channel_server_packet` is unbound;
+   - `decoder` or `span` is null;
+   - the span has a null end, or `end < begin`.
+2. **Node layout.** If `game.field.net_conn_node.client_id` or `game.field.net_conn_node.decoder` is unbound, log
+   `ServerReceive: <binding> is unbound` at ERROR once per registration, naming the first missing binding, and return
+   `stock(span)`. A fixed offset is never assumed.
+3. **Client id.** `clientId` is the `uint32_t` at `decoder - net_conn_node.decoder + net_conn_node.client_id`.
+4. **Frames.** Scan `[begin, end)` for plugin-channel frames with the same frame match as 194.
+   - Each run of non-plugin bytes before a frame, and the tail after the last frame, goes to `stock` as its own span.
+   - Each frame goes to `core.fn.plugin_channel_server_packet(clientId, frame, length)`. When that returns 0, the frame
+     goes to `stock` as its own span.
+   - As soon as any `stock` call returns 1, return 1 without processing the remaining bytes.
+5. Otherwise return 0.
+
+A span with no plugin frame makes exactly one `stock` call, covering the whole span.
 
 ### 12.2 Floor-item label limit (ordinal 217)
 
@@ -1646,10 +1705,10 @@ most 15 entries.
 | `game.fn` | `keybind_panel_build_list`, `keybind_panel_on_message`, `keybind_assign`, `keybind_clear`, `keybind_action_name`, `keybind_key_text`, `keybind_is_bound`, `net_client_session_start`, `mp_panel_refresh_password`, `mp_panel_on_message`, `mp_panel_build_text`, `net_address_to_text`, `string_assign`, `log_message`, `broadcast_to_clients`, `room_level_id`, `room_level_id_drlg`, `spawn_monster_minions`, `monster_treasure_class`, `apply_monster_tier`, `roll_monster_modifiers`, `assign_monster_modifier`, `label_set_text`, `register_input_handler`, `enumerate_language_pack`, `key_show_items`, `network_init`, `fatal_error`, `platform_factory`, `parse_launch_params`, `get_launch_parameters`, `get_render_context`, `begin_thread`, `text_locale`, `audio_locale`, `set_text_locale`, `set_audio_locale`, `default_text_locale`, `launcher_text_locale`, `locale_code_to_index`, `memory_budget`, `table_bin_build`, `native_game_task`, `key_down`, `key_up`, `panel_186`, `panel_187`, `panel_188`, `panel_189`, `panel_190`, `panel_1068`, `set_unit_state`, `server_dispatch_client_message`, `client_main_loop`, `mp_panel_refresh_game_name`, `stage_ui_extensions`, `stage_console_and_plugins`, `stage_mount_archives`, `stage_common_data_overlay`, `stage_frontend_launch_task`, `stage_platform_services`, `stage_task_manager`, `stage_job_system`, `stage_huffman_tables`, `stage_language_settings`, `stage_startup_action`, `stage_input_events`, `stage_ui_system`, `stage_sound_tables`, `stage_ui_panels`, `stage_string_tables`, `stage_graphics_context`, `stage_render_context`, `stage_shutdown`, `request_queue_withdraw`, `span_op_complete`, `payload_release`, `ui_find_panel`, `string_lookup_by_key`, `default_allocator`, `controller_overlay_refresh`, `panel_focus`, `tab_bar_select_tab`, `controller_overlay_clear_tabs`, `controller_overlay_add_tab`, `controller_overlay_add_custom_tab`, `controller_overlay_set_tab_enabled`, `controller_overlay_show_active_tab_bar`, `uiswitcher_set_active_index`, `widget_unfocus`, `widget_is_hovered`, `tab_bar_set_highlight`, `panel_manager_open_panel`, `panel_manager_close_panel`, `ui_consume_message`, `ui_modal_blocked`, `focus_manager_get` |
 | `game.slot` | `suppressed_118`, `suppressed_119`, `suppressed_120`, `suppressed_195`, `excel_read_archive`, `archive_open`, `archive_lookup`, `archive_open_logged`, `write_original`, `casc_file_manager`, `casc_prefetch_summary`, `casc_fetch_keep`, `casc_archive_init`, `casc_residency`, `casc_materialize`, `casc_progress_cb`, `casc_prefetch_cb`, `casc_index_manifest`, `casc_metadata_batch`, `casc_selected_files`, `casc_make_resident_req`, `casc_make_resident_wait`, `casc_resolve_metadata`, `casc_tvfs_parse`, `casc_file_manifest`, `casc_open_tact`, `casc_file_lookup`, `protocol_original`, `frame_passthrough`, `host_param_original`, `host_getter_original`, `inventory_grid`, `draw_name_icon`, `unit_state_1072`, `state_query`, `table_query`, `query_1135`, `release_1135`, `encounter_1070`, `load_panel`, `load_controller_layout`, `build_layout`, `load_string_file`, `dispatch_outbound`, `dispatch_inbound`, `async_cancel_by_id`, `data_request_complete`, `monster_death_original` |
 | `game.var` | `client_session`, `debug_disabled`, `frame_advance_enabled`, `frame_advance_pending_steps`, `root_ui` |
-| `game.field` | `level_table`, `level_entry.activation_count`, `client_session_active_game`, `session.protocol_byte`, `launch_params.reset_offline_maps`, `launch_params.enable_respec`, `launch_params.rotw_legacy_graphics`, `launch_params.game_mode`, `launch_params.locale_code`, `render_context.rotw_legacy_graphics`, `mp_panel.show_area_name`, `mp_panel.show_game_version`, `mp_panel.show_game_difficulty`, `mp_panel.show_game_ip_address`, `mp_panel.show_game_type_expansion`, `mp_panel.info_text`, `string.data`, `string.size`, `string.capacity`, `string.inline_buffer`, `archive_request.build_info_path`, `archive_request.data_path`, `archive_request.app_id_backed`, `archive_request.static_config`, `async_manager.container`, `async_op.cancel_flag`, `death_event.unit`, `death_event.killer`, `game.id`, `game.difficulty`, `unit.kind`, `unit.class_id`, `unit.id`, `unit.data`, `monster_data.level_id`, `span_op.state`, `span_op.pending_request`, `span_op.owner`, `span_op.completion_interface`, `span_owner.request_queue`, `widget.visible`, `ui_message.target`, `ui_message.command`, `ui_message.text`, `controller_overlay.refresh_arg`, `controller_overlay.dual_bg_frame`, `controller_overlay.switcher_tabs`, `uiswitcher.panels`, `uiswitcher.panel_count`, `uiswitcher.active_index`, `tab_bar.hovered_tab_index`, `tab_bar.tab_count`, `tab_bar.tab_enabled`, `focus_manager.text_input_active`, `input_event.action`, `input_event.is_repeat` |
+| `game.field` | `level_table`, `level_entry.activation_count`, `client_session_active_game`, `session.protocol_byte`, `launch_params.reset_offline_maps`, `launch_params.enable_respec`, `launch_params.rotw_legacy_graphics`, `launch_params.game_mode`, `launch_params.locale_code`, `render_context.rotw_legacy_graphics`, `mp_panel.show_area_name`, `mp_panel.show_game_version`, `mp_panel.show_game_difficulty`, `mp_panel.show_game_ip_address`, `mp_panel.show_game_type_expansion`, `mp_panel.info_text`, `string.data`, `string.size`, `string.capacity`, `string.inline_buffer`, `archive_request.build_info_path`, `archive_request.data_path`, `archive_request.app_id_backed`, `archive_request.static_config`, `async_manager.container`, `async_op.cancel_flag`, `death_event.unit`, `death_event.killer`, `game.id`, `game.difficulty`, `unit.kind`, `unit.class_id`, `unit.id`, `unit.data`, `monster_data.level_id`, `span_op.state`, `span_op.pending_request`, `span_op.owner`, `span_op.completion_interface`, `span_owner.request_queue`, `widget.visible`, `ui_message.target`, `ui_message.command`, `ui_message.text`, `controller_overlay.refresh_arg`, `controller_overlay.dual_bg_frame`, `controller_overlay.switcher_tabs`, `uiswitcher.panels`, `uiswitcher.panel_count`, `uiswitcher.active_index`, `tab_bar.hovered_tab_index`, `tab_bar.tab_count`, `tab_bar.tab_enabled`, `focus_manager.text_input_active`, `input_event.action`, `input_event.is_repeat`, `client.id`, `net_conn_node.client_id`, `net_conn_node.decoder` |
 | `game.const` | `server_manager.start_listener_slot` (byte offset into the server manager's method table), `max_level_default`, `extended_limits_threshold`, `loader_plugin_magic` (4-byte ASCII tag), `loader_plugin_protocol_version` (1), `loader_plugin_frame_size` (fixed frame size), `protocol_marker` (the loader's protocol byte), `plugin_channel_packet_id` (the plugin channel's packet id), `stored_table_index`, `unit_state_1072`, `item_quality_set`, `item_quality_unique`, `inventory_page_stash`, `inventory_grid_sentinel`, `span_op_state_finished`, `unit_kind_monster`, `string_inline_capacity`, `allocator_free_slot`, `ui_panel_inventory`, `ctrl_action_accept`, `ctrl_action_cancel`, `ctrl_action_prev_tab`, `ctrl_action_next_tab`, `ctrl_action_toggle_menu` |
 | `svc.panel` | `classify_grid_widget`, `visit_child_layouts`, `visit_controller_routes`, `set_controller_route_active` |
-| `core.fn` | `parse_cheatsettings`, `check_inventory_page`, `encounter_cheat_helper`, `is_loader_plugin_message`, `log`, `dispatch_monster_death`, `task_container_snapshot`, `task_container_remove`, `task_container_close_if_empty`, `task_item_claim_cancel`, `task_item_cancel`, `task_item_finished`, `task_item_release` |
+| `core.fn` | `parse_cheatsettings`, `check_inventory_page`, `encounter_cheat_helper`, `is_loader_plugin_message`, `plugin_channel_client_packet`, `plugin_channel_server_packet`, `log`, `dispatch_monster_death`, `task_container_snapshot`, `task_container_remove`, `task_container_close_if_empty`, `task_item_claim_cancel`, `task_item_cancel`, `task_item_finished`, `task_item_release` |
 | `core.mod` | `name` |
 | `core.session` | `game_id` |
 | `core.mutex` | `hosting` |
@@ -1673,7 +1732,8 @@ then `game.fn.spawn_monster_minions`, `monster_treasure_class`,
 `enumerate_language_pack`, then `game.fn.keybind_panel_build_list`, `keybind_panel_on_message`, `keybind_assign`,
 `keybind_clear`, `keybind_action_name`, `keybind_key_text`, `keybind_is_bound`, the constant
 `game.const.server_manager.start_listener_slot`, then `game.fn.net_client_session_start`,
-`mp_panel_refresh_password`, `mp_panel_on_message` and `mp_panel_build_text`. `game.fn.label_set_text` (§8.2), `game.field.level_entry.activation_count` (§11.10) and `game.fn.net_address_to_text` (§9.6) and `game.fn.log_message` (§15) are deliberately absent. Each entry names the kind it expects: function for
+`mp_panel_refresh_password`, `mp_panel_on_message` and `mp_panel_build_text`, then the fields
+`game.field.net_conn_node.client_id` and `game.field.net_conn_node.decoder` (§12.1.2). `game.fn.label_set_text` (§8.2), `game.field.level_entry.activation_count` (§11.10) and `game.fn.net_address_to_text` (§9.6) and `game.fn.log_message` (§15) are deliberately absent. Each entry names the kind it expects: function for
 the `game.fn.*` names, field for the `game.field.*` names. A binding counts as bound only when it
 is present with exactly that kind, and a function binding must also be non-null. A `game.fn.*`
 name bound as a field or constant, or a `game.field.*` name bound as a function, is unbound.

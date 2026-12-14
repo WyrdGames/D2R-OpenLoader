@@ -291,6 +291,25 @@ static inline int olw_refuse_parse(const uint8_t* body, uint16_t bodyLen, olw_re
     return 0;
 }
 
+/* Returns the body size, or 0 when it does not fit or a non-empty string is NULL. */
+static inline size_t olw_refuse_encode(const olw_refuse* in, uint8_t* out, size_t capacity) {
+    if (in == NULL || out == NULL) return 0;
+    size_t need = 4u + (size_t)in->groupLen + in->expectedLen + in->actualLen;
+    if (capacity < need) return 0;
+    if ((in->groupLen && !in->group) || (in->expectedLen && !in->expected) || (in->actualLen && !in->actual)) return 0;
+    out[0] = in->code;
+    out[1] = in->groupLen;
+    out[2] = in->expectedLen;
+    out[3] = in->actualLen;
+    uint8_t* p = out + 4;
+    if (in->groupLen) memcpy(p, in->group, in->groupLen);
+    p += in->groupLen;
+    if (in->expectedLen) memcpy(p, in->expected, in->expectedLen);
+    p += in->expectedLen;
+    if (in->actualLen) memcpy(p, in->actual, in->actualLen);
+    return need;
+}
+
 /* ---- Facts frame (type 17) ---------------------------------------------- */
 
 #define OLW_FACTS_HDR     8u

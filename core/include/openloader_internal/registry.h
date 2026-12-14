@@ -175,6 +175,13 @@ public:
     virtual void onKeybindPanelEvent(uint32_t /*eventKind*/, uint32_t /*arg*/) noexcept {}
     virtual bool onPanelVisitControllerRoutes(bool /*clearDirty*/, ol_panel_controller_route_visitor_fn /*visitor*/, void* /*visitorUserData*/) noexcept { return false; }
     virtual bool onPanelSetControllerRouteActive(bool /*active*/) noexcept { return false; }
+    // TCP/IP environment handshake (ol_core_callbacks tcpenv*). Unhandled, every check fails closed.
+    virtual bool onTcpEnvDeliverClientManifest() noexcept { return false; }
+    virtual bool onTcpEnvClassifyOutgoing(const uint8_t* /*packet*/, uint32_t /*size*/, int32_t* /*outVerdict*/) noexcept { return false; }
+    virtual bool onTcpEnvAdmit(uint32_t /*clientId*/) noexcept { return false; }
+    virtual bool onTcpEnvIsAdmitted(uint32_t /*clientId*/) noexcept { return false; }
+    virtual void onTcpEnvForgetClient(uint32_t /*clientId*/) noexcept {}
+    virtual void onTcpEnvReset() noexcept {}
 };
 
 template <class T>

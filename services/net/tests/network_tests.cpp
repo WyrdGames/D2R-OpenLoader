@@ -911,6 +911,77 @@ FRONTEND_TEST(host_receive) {
 	CHECK(rig.game.toClient.empty());
 }
 
+FRONTEND_TEST(forget_client_drops_peers) {
+	Rig                 rig;
+	Plugin              plugin(rig.host, "net.a");
+	Plugin              second(rig.host, "net.b");
+	const ChannelHandle handle = RegisterPublished(rig, plugin);
+	const ChannelHandle h2     = RegisterPublished(rig, second, 3);
+	rig.game.session           = {NetworkRole::Host, 1, true};
+
+	const uint16_t first = ConnectRemote(rig, "net.a", 7, 9, 1);
+	Receive(rig, 9, Packet(4, first, 1, 1, {'a'}));
+	const PeerHandle gone    = LastPeer();
+	const uint16_t   another = ConnectRemote(rig, "net.b", 3, 9, 2);
+	Receive(rig, 9, Packet(4, another, 1, 1, {'b'}));
+	const PeerHandle goneToo = LastPeer();
+	const uint16_t   kept    = ConnectRemote(rig, "net.a", 7, 10, 1);
+	Receive(rig, 10, Packet(4, kept, 1, 1, {'c'}));
+	const PeerHandle stays = LastPeer();
+	CHECK_EQ(rig.provider.PeerCount(), size_t {3});
+
+	rig.game.toClient.clear();
+	g_events.clear();
+	rig.provider.ForgetClient(11);
+	CHECK_EQ(rig.provider.PeerCount(), size_t {3});
+	rig.provider.ForgetClient(9);
+	CHECK_EQ(rig.provider.PeerCount(), size_t {1});
+	CHECK(rig.game.toClient.empty());
+	CHECK(g_events.empty());
+
+	CHECK_EQ(rig.net->sendToClient(plugin.ctx(), handle, gone, 2, "x", 1), Result::StaleHandle);
+	CHECK_EQ(rig.net->sendToClient(second.ctx(), h2, goneToo, 2, "x", 1), Result::StaleHandle);
+	CHECK(rig.game.toClient.empty());
+	Receive(rig, 9, Packet(4, first, 1, 2, {'d'}));
+	CHECK(g_events.empty());
+
+	CHECK_EQ(rig.net->sendToClient(plugin.ctx(), handle, stays, 2, "x", 1), Result::Success);
+	CHECK_EQ(rig.game.toClient.size(), size_t {1});
+	CHECK_EQ(rig.game.toClient[0].first, uint32_t {10});
+	CHECK(rig.game.toClient[0].second == Packet(4, kept, 2, 1, {'x'}));
+}
+
+FRONTEND_TEST(forget_then_reconnect) {
+	Rig                 rig;
+	Plugin              plugin(rig.host, "net.a");
+	const ChannelHandle handle = RegisterPublished(rig, plugin);
+	rig.game.session           = {NetworkRole::Host, 1, true};
+
+	const uint16_t first = ConnectRemote(rig, "net.a", 7, 9, 1);
+	Receive(rig, 9, Packet(4, first, 1, 1, {'a'}));
+	const PeerHandle old = LastPeer();
+	// Spend the connect budget, so the next connect needs the forgotten limiter state gone.
+	for (int i = 0; i < 20; ++i) {
+		Receive(rig, 9, Packet(1, 0, 0, 0, ConnectPayload("net.a", 1, 7, Token, 1)));
+	}
+	rig.provider.ForgetClient(9);
+	CHECK_EQ(rig.provider.PeerCount(), size_t {0});
+
+	// The same attempt number must build a new peer, not replay the old accept.
+	const uint16_t fresh = ConnectRemote(rig, "net.a", 7, 9, 1);
+	CHECK(fresh != first);
+	CHECK_EQ(rig.provider.PeerCount(), size_t {1});
+	g_events.clear();
+	Receive(rig, 9, Packet(4, fresh, 1, 1, {'b'}));
+	const PeerHandle peer = LastPeer();
+	CHECK(peer != 0 && peer != old);
+	rig.game.toClient.clear();
+	CHECK_EQ(rig.net->sendToClient(plugin.ctx(), handle, old, 2, "x", 1), Result::StaleHandle);
+	CHECK_EQ(rig.net->sendToClient(plugin.ctx(), handle, peer, 2, "x", 1), Result::Success);
+	CHECK_EQ(rig.game.toClient.size(), size_t {1});
+	CHECK(rig.game.toClient[0].second == Packet(4, fresh, 2, 1, {'x'}));
+}
+
 FRONTEND_TEST(host_reject_reasons) {
 	Rig           rig;
 	Plugin        plugin(rig.host, "net.a");
