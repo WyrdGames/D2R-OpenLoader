@@ -1326,6 +1326,51 @@ void TestMixedCaseDiscoveryBackupAndRestore() {
 #endif
 }
 
+void TestLongBackupPath() {
+	ScopedTempDir root("long_path_backup");
+	// Build a save directory deep enough that staged shared-stash snapshot files exceed 265 chars (Windows MAX_PATH).
+	std::filesystem::path saveDir = root.path;
+	for (int i = 0; i < 6 && saveDir.wstring().size() < 155; ++i) {
+		saveDir /= ("nested_profile_segment_" + std::to_string(i));
+	}
+	std::error_code ec;
+	std::filesystem::create_directories(saveDir, ec);
+	CHECK(!ec);
+
+	const auto stashV1 = BuildValidStash(0x69u, 0x31);
+	const auto stashV2 = BuildValidStash(0x69u, 0x42);
+	WriteBytes(saveDir / "ModernSharedStashSoftCoreV2.d2i", stashV1);
+
+	BackupManager mgr(saveDir);
+	BackupConfig  cfg;
+	cfg.enabled              = true;
+	cfg.maxBackups           = 2;
+	cfg.includeSharedStashes = true;
+
+	AutoBackupReport report;
+	const auto       st = mgr.CreateAutoBackupAll(cfg, &report);
+	CHECK(st.Ok());
+	CHECK_EQ(report.sharedStashesBackedUp, size_t{1});
+	CHECK_EQ(report.targetsFailed, size_t{0});
+
+	const auto snaps = mgr.ListSnapshots(BackupTargetKind::SharedStash, "ModernSharedStashSoftCoreV2");
+	CHECK_EQ(snaps.size(), size_t{1});
+	if (!snaps.empty()) {
+		const std::filesystem::path snapPayload = snaps.front().snapshotDir / "ModernSharedStashSoftCoreV2.d2i";
+		CHECK(snapPayload.wstring().size() > 260);
+		CHECK(mgr.VerifySnapshot(snaps.front().snapshotDir).Ok());
+
+		WriteBytes(saveDir / "ModernSharedStashSoftCoreV2.d2i", stashV2);
+		BackupSnapshotInfo preRestore;
+		CHECK(mgr.RestoreSnapshot(BackupTargetKind::SharedStash, "ModernSharedStashSoftCoreV2", snaps.front().id, cfg,
+		                          &preRestore)
+		          .Ok());
+		CHECK(ReadBytes(saveDir / "ModernSharedStashSoftCoreV2.d2i") == stashV1);
+		CHECK(mgr.DeleteSnapshot(BackupTargetKind::SharedStash, "ModernSharedStashSoftCoreV2", snaps.front().id).Ok());
+		CHECK(mgr.DeleteSnapshot(BackupTargetKind::SharedStash, "ModernSharedStashSoftCoreV2", preRestore.id).Ok());
+	}
+}
+
 }
 
 int main() {
@@ -1351,6 +1396,7 @@ int main() {
 	TestEmptyAndNonMagicStashBackupAndPreRestore();
 	TestAutoBackupReportAndDeduplication();
 	TestMixedCaseDiscoveryBackupAndRestore();
+	TestLongBackupPath();
 	std::printf("ol_backup_tests: all tests passed\n");
 	return 0;
 }

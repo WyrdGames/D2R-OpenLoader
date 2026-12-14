@@ -2149,7 +2149,7 @@ void BindAutoBackupSymbols(Session& s, const fs::path& saveDir, bool initialIdle
 }
 
 void SettingsUiAutoBackupWaitsForFrontendAndSavesIdle() {
-	Session s("settings_ui_auto_backup_waits_for_frontend_and_saves_idle", SessionOptions {.bindUi = true, .bindImGui = false});
+	Session s("settings_ui_auto_backup_idle", SessionOptions {.bindUi = true, .bindImGui = false});
 	const fs::path saveDir = s.root / L"saves";
 	fs::create_directories(saveDir);
 	WriteBackupConfig(s.root / L"OpenLoader.toml", true, 2u, true);
@@ -2195,8 +2195,12 @@ void SettingsUiAutoBackupWaitsForFrontendAndSavesIdle() {
 	const auto stashSnaps = mgr.ListSnapshots(backup::BackupTargetKind::SharedStash, "SharedStashSoftCoreV2");
 	CHECK_EQ(charSnaps.size(), size_t {1});
 	CHECK_EQ(stashSnaps.size(), size_t {1});
-	CHECK(ReadBinaryFile(charSnaps.front().snapshotDir / L"Hero.d2s") == postFlushD2s);
-	CHECK(ReadBinaryFile(stashSnaps.front().snapshotDir / L"SharedStashSoftCoreV2.d2i") == postFlushStash);
+	if (!charSnaps.empty()) {
+		CHECK(ReadBinaryFile(charSnaps.front().snapshotDir / L"Hero.d2s") == postFlushD2s);
+	}
+	if (!stashSnaps.empty()) {
+		CHECK(ReadBinaryFile(stashSnaps.front().snapshotDir / L"SharedStashSoftCoreV2.d2i") == postFlushStash);
+	}
 	const std::string expectedLog =
 		"[backup] Auto-backup complete: characters=1 shared_stashes=1 skipped_unchanged=0 pruned=0 total_bytes="
 		+ std::to_string(postFlushD2s.size() + postFlushStash.size());
