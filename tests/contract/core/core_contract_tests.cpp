@@ -264,6 +264,13 @@ void manifestDirectory() {
 	CHECK(mismatch.load(image, pathString(dir.path)) == ManifestState::Refused);
 	CHECK(mismatch.host.logged("reason=sections-disagree detail=\"[image] key\""));
 	fs::remove(dir.path / "misc.toml");
+	TempDir pinned;
+	const std::string hash(64, 'a');
+	pinned.write("boot.toml", header("fakegame-test", std::string(63, 'a') + 'b') + entryToml(image, "call", kCall, 14, "function", kCallMask));
+	pinned.write("core.toml", header("fakegame-test", hash) + entryToml(image, "add", kAdd, 9));
+	Env tampered;
+	CHECK(tampered.load(image, pathString(pinned.path), "fakegame-test", hash) == ManifestState::Refused);
+	CHECK(tampered.host.logged("reason=sections-disagree detail=\"[image] sha256\""));
 	dir.write("Bad-Name.toml", header());
 	Env badStem;
 	CHECK(badStem.load(image, pathString(dir.path)) == ManifestState::Refused);
