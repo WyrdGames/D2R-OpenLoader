@@ -81,6 +81,9 @@ struct ManifestBufferInput {
     return input;
 }
 
+// Maximum size in bytes of a single manifest section (file or in-memory buffer).
+inline constexpr size_t kMaxManifestSectionBytes = 4u * 1024u * 1024u;
+
 // Null when every entry is usable and no name repeats, else the refusal reason.
 [[nodiscard]] constexpr const char* checkManifestBuffers(const ManifestBufferInput& input) noexcept {
     if ((input.buffers == nullptr) != (input.count == 0)) {
@@ -93,6 +96,9 @@ struct ManifestBufferInput {
         }
         if (entry.bytes == nullptr && entry.byteLength != 0) {
             return "manifest buffer bytes missing";
+        }
+        if (entry.byteLength > kMaxManifestSectionBytes) {
+            return "manifest buffer exceeds 4 MiB limit";
         }
         for (uint32_t j = 0; j < i; ++j) {
             if (cstrView(input.buffers[j].name) == cstrView(entry.name)) {

@@ -114,10 +114,12 @@ void badInputsRefused() {
     static const ol_host_manifest_buffer kBuffer{"boot.toml", "schema_version = 2", 18};
     static const ol_host_manifest_buffer kTwice[] = {kBuffer, kBuffer};
     static const ol_host_manifest_buffer kNoBytes{"boot.toml", nullptr, 18};
+    static const ol_host_manifest_buffer kTooLarge{"boot.toml", "x", openloader::internal::kMaxManifestSectionBytes + 1};
     withInfo([](ol_host_attach_info& i) { i.manifestBuffers = &kBuffer; }, OL_ERR_INVALID_ARG, "buffers without count");
     withInfo([](ol_host_attach_info& i) { i.manifestBufferCount = 1; }, OL_ERR_INVALID_ARG, "count without buffers");
     withInfo([](ol_host_attach_info& i) { i.manifestBuffers = kTwice; i.manifestBufferCount = 2; }, OL_ERR_INVALID_ARG, "duplicate buffer");
     withInfo([](ol_host_attach_info& i) { i.manifestBuffers = &kNoBytes; i.manifestBufferCount = 1; }, OL_ERR_INVALID_ARG, "buffer bytes");
+    withInfo([](ol_host_attach_info& i) { i.manifestBuffers = &kTooLarge; i.manifestBufferCount = 1; }, OL_ERR_INVALID_ARG, "oversized buffer");
     withInfo([](ol_host_attach_info& i) { i.reserved1 = 1; }, OL_ERR_INVALID_ARG, "reserved1");
     withInfo([](ol_host_attach_info& i) { i.imageHash = "NOT-A-SHA256"; }, OL_ERR_INVALID_ARG, "hash shape");
     withInfo([](ol_host_attach_info& i) { i.imageHash = "ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789"; }, OL_ERR_INVALID_ARG, "upper-case hash");

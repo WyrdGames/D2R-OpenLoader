@@ -3,6 +3,7 @@
 #include "sha256.hpp"
 
 #include <openloader_boot/log_lines.hpp>
+#include <openloader_internal/attach_contract.h>
 
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -24,7 +25,7 @@ using internal::ManifestState;
 
 namespace {
 
-constexpr uintmax_t kMaxSectionBytes = 4u * 1024u * 1024u;
+constexpr uintmax_t kMaxSectionBytes = internal::kMaxManifestSectionBytes;
 constexpr const char* kSectionTooLarge = "section file is larger than 4 MiB";
 
 bool isHex64(std::string_view text) {
