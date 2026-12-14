@@ -74,6 +74,15 @@ struct BackupStatus {
 	[[nodiscard]] bool Ok() const noexcept { return error == BackupError::Ok; }
 };
 
+struct AutoBackupReport {
+	uint32_t charactersBackedUp    = 0;
+	uint32_t sharedStashesBackedUp = 0;
+	uint32_t skippedUnchanged      = 0;
+	uint32_t targetsFailed         = 0;
+	uint32_t snapshotsPruned       = 0;
+	uint64_t totalBytes            = 0;
+};
+
 [[nodiscard]] const char* BackupTriggerName(BackupTrigger trigger) noexcept;
 [[nodiscard]] bool        ParseBackupTrigger(std::string_view text, BackupTrigger& out) noexcept;
 [[nodiscard]] const char* BackupTargetKindName(BackupTargetKind kind) noexcept;
@@ -101,8 +110,10 @@ public:
 	[[nodiscard]] BackupStatus VerifySnapshot(const std::filesystem::path& snapshotDir,
 	                                          BackupSnapshotInfo*          outInfo = nullptr) const;
 	[[nodiscard]] BackupStatus CreateBackup(BackupTargetKind kind, std::string_view targetName, BackupTrigger trigger,
-	                                        const BackupConfig& config, BackupSnapshotInfo* outInfo = nullptr) const;
-	[[nodiscard]] BackupStatus CreateAutoBackupAll(const BackupConfig& config) const;
+	                                        const BackupConfig& config, BackupSnapshotInfo* outInfo = nullptr,
+	                                        uint32_t* outPrunedCount = nullptr) const;
+	[[nodiscard]] BackupStatus CreateAutoBackupAll(const BackupConfig& config,
+	                                               AutoBackupReport*   outReport = nullptr) const;
 	[[nodiscard]] BackupStatus RestoreSnapshot(BackupTargetKind kind, std::string_view targetName,
 	                                           std::string_view snapshotId, const BackupConfig& config,
 	                                           BackupSnapshotInfo* outPreRestore = nullptr) const;

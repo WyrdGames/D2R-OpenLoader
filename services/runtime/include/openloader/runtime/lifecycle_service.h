@@ -45,6 +45,10 @@ public:
 	// The host's game callbacks (LifecycleSink): GameJoined and GameLeft go to
 	// the Gameplay listeners with a new session generation. After Shutdown
 	// nothing is dispatched.
+	void BeginGameSession() noexcept;
+	void DispatchGameJoined() noexcept;
+	void DispatchGameLeft() noexcept;
+	void EndGameSession() noexcept;
 	void OnGameCreate(uint32_t hostSessionId) noexcept;
 	void OnGameDestroy(uint32_t hostSessionId) noexcept;
 	void Shutdown() noexcept {
@@ -52,7 +56,7 @@ public:
 		inGame_.store(false);
 	}
 
-	// True from before the GameJoined listeners until after the GameLeft listeners, and cleared by Shutdown: a plugin fault in it ends the process.
+	// True from BeginGameSession until EndGameSession (or Shutdown): a plugin fault in this window ends the process.
 	[[nodiscard]] bool InActiveGame() const noexcept { return inGame_.load(); }
 
 	// Monster-death export, after the game's own death handling.

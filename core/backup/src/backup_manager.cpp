@@ -37,22 +37,27 @@ namespace openloader::backup {
 
 namespace {
 
-constexpr uint32_t kSaveMagic        = 0xAA55AA55u;
-constexpr uint32_t kOldestVersion    = 0x47u;
-constexpr uint32_t kRetailVersion    = 0x69u;
-constexpr uint32_t kExtendedVersion  = 0x44520005u;
-constexpr size_t   kD2sMinSize       = 0x193;
-constexpr size_t   kStashHeaderSize  = 0x40;
-constexpr uint32_t kStashFormatMax   = 2u;
-constexpr uint32_t kStashGoldMax     = 0x7FFFFFFFu;
-constexpr uint8_t  kStashKindMax     = 2u;
-constexpr size_t   kStashKindOffset  = 0x14;
-constexpr size_t   kMaxTargetNameLen = 128;
-constexpr int64_t  kManifestSchema   = 1;
+constexpr uint32_t kSaveMagic         = 0xAA55AA55u;
+constexpr uint32_t kOldestVersion     = 0x47u;
+constexpr uint32_t kRetailVersion     = 0x69u;
+constexpr uint32_t kExtendedVersion   = 0x44520005u;
+constexpr uint32_t kExtendedVersionV6 = 0x44520006u;
+constexpr size_t   kD2sMinSize        = 0x193;
+constexpr size_t   kStashHeaderSize   = 0x40;
+constexpr uint32_t kStashFormatMax    = 2u;
+constexpr uint32_t kStashGoldMax      = 0x7FFFFFFFu;
+constexpr uint8_t  kStashKindMax      = 2u;
+constexpr size_t   kStashKindOffset   = 0x14;
+constexpr size_t   kMaxTargetNameLen  = 128;
+constexpr int64_t  kManifestSchema    = 1;
 
 constexpr std::array<std::string_view, 8> kCharacterCompanionExts = {
 	".key", ".map", ".ma0", ".ma1", ".ma2", ".ma3", ".ctl", ".d2rl",
 };
+
+constexpr bool IsExtendedVersion(uint32_t version) noexcept {
+	return version == kExtendedVersion || version == kExtendedVersionV6;
+}
 
 uint16_t ReadLe16(const uint8_t* p) noexcept {
 	return static_cast<uint16_t>(p[0]) | (static_cast<uint16_t>(p[1]) << 8);
@@ -72,9 +77,34 @@ std::string Utf8FromPath(const std::filesystem::path& path) {
 	return std::string(reinterpret_cast<const char*>(u8.data()), u8.size());
 }
 
+std::filesystem::path Win32LongPath(const std::filesystem::path& path) {
+#ifdef _WIN32
+	std::error_code       ec;
+	std::filesystem::path abs = path.is_absolute() ? path : std::filesystem::absolute(path, ec);
+	if (ec) {
+		return path;
+	}
+	abs = abs.lexically_normal();
+	abs.make_preferred();
+	const std::wstring& w = abs.native();
+	if (w.size() < 240 || w.rfind(L"\\\\?\\", 0) == 0 || w.rfind(L"\\\\.\\", 0) == 0) {
+		return path;
+	}
+	if (w.size() >= 3 && w[1] == L':' && w[2] == L'\\') {
+		return std::filesystem::path(L"\\\\?\\" + w);
+	}
+	if (w.size() >= 2 && w[0] == L'\\' && w[1] == L'\\') {
+		return std::filesystem::path(L"\\\\?\\UNC\\" + w.substr(2));
+	}
+	return path;
+#else
+	return path;
+#endif
+}
+
 bool IsSymlink(const std::filesystem::path& path) noexcept {
 	std::error_code                    ec;
-	const std::filesystem::file_status st = std::filesystem::symlink_status(path, ec);
+	const std::filesystem::file_status st = std::filesystem::symlink_status(Win32LongPath(path), ec);
 	return !ec && std::filesystem::is_symlink(st);
 }
 
@@ -149,7 +179,7 @@ bool EndsWithIgnoreCase(std::string_view text, std::string_view suffixLower) noe
 }
 
 bool ReadFileBytes(const std::filesystem::path& path, std::vector<uint8_t>& out, std::string& error) {
-	std::ifstream in(path, std::ios::binary | std::ios::ate);
+	std::ifstream in(Win32LongPath(path), std::ios::binary | std::ios::ate);
 	if (!in) {
 		error = "Failed to open file for reading: " + Utf8FromPath(path);
 		return false;
@@ -174,8 +204,9 @@ bool ReadFileBytes(const std::filesystem::path& path, std::vector<uint8_t>& out,
 
 bool WriteFileFlushed(const std::filesystem::path& path, const uint8_t* data, size_t size, std::string& error) {
 #ifdef _WIN32
-	const HANDLE handle =
-		CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+	const std::filesystem::path openPath = Win32LongPath(path);
+	const HANDLE                handle =
+		CreateFileW(openPath.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
 	if (handle == INVALID_HANDLE_VALUE) {
 		error = "CreateFileW failed with error " + std::to_string(GetLastError());
 		return false;
@@ -255,14 +286,16 @@ bool WriteFileAtomic(const std::filesystem::path& path, const uint8_t* data, siz
 
 	std::error_code ec;
 	if (!WriteFileFlushed(tmpPath, data, size, error)) {
-		std::filesystem::remove(tmpPath, ec);
+		std::filesystem::remove(Win32LongPath(tmpPath), ec);
 		return false;
 	}
 
 #ifdef _WIN32
-	if (!MoveFileExW(tmpPath.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+	const std::filesystem::path winTmp  = Win32LongPath(tmpPath);
+	const std::filesystem::path winDest = Win32LongPath(path);
+	if (!MoveFileExW(winTmp.c_str(), winDest.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
 		const DWORD moveErr = GetLastError();
-		std::filesystem::remove(tmpPath, ec);
+		std::filesystem::remove(winTmp, ec);
 		error = "MoveFileExW failed with error " + std::to_string(moveErr);
 		return false;
 	}
@@ -357,14 +390,19 @@ void FormatUtcTimestamps(std::string& outDirStamp, std::string& outIsoUtc) {
 	outIsoUtc   = isoBuf;
 }
 
-std::string AllocateSnapshotId(const std::filesystem::path& targetRoot, std::string_view dirStamp, BackupTrigger trigger) {
+std::string AllocateSnapshotId(const std::vector<std::filesystem::path>& targetRoots, std::string_view dirStamp,
+                               BackupTrigger trigger) {
 	const std::string base    = std::string(dirStamp) + "_" + BackupTriggerName(trigger);
 	bool              sawBase = false;
 	uint32_t          maxSeq  = 0;
-	std::error_code   ec;
 
-	if (std::filesystem::is_directory(targetRoot, ec)) {
-		for (const auto& entry : std::filesystem::directory_iterator(targetRoot, ec)) {
+	for (const auto& root : targetRoots) {
+		const std::filesystem::path scanRoot = Win32LongPath(root);
+		std::error_code             ec;
+		if (!std::filesystem::is_directory(scanRoot, ec)) {
+			continue;
+		}
+		for (const auto& entry : std::filesystem::directory_iterator(scanRoot, ec)) {
 			if (ec) {
 				break;
 			}
@@ -410,7 +448,7 @@ BackupStatus ParseManifestFile(const std::filesystem::path& snapshotDir, BackupS
 		return {BackupError::InvalidManifest, "Snapshot manifest.toml must not be a symlink."};
 	}
 	std::error_code ec;
-	if (!std::filesystem::is_regular_file(manifestPath, ec)) {
+	if (!std::filesystem::is_regular_file(Win32LongPath(manifestPath), ec)) {
 		return {BackupError::InvalidManifest, "Snapshot manifest.toml is missing."};
 	}
 
@@ -507,7 +545,7 @@ BackupStatus VerifyAndLoadSnapshot(const std::filesystem::path&                 
 		return {BackupError::IntegrityFailed, "Snapshot directory must not be a symlink."};
 	}
 	std::error_code ec;
-	if (!std::filesystem::is_directory(snapshotDir, ec)) {
+	if (!std::filesystem::is_directory(Win32LongPath(snapshotDir), ec)) {
 		return {BackupError::SnapshotNotFound, "Snapshot directory not found."};
 	}
 
@@ -531,7 +569,7 @@ BackupStatus VerifyAndLoadSnapshot(const std::filesystem::path&                 
 		if (IsSymlink(filePath)) {
 			return {BackupError::IntegrityFailed, "Snapshot payload file must not be a symlink: " + entry.filename};
 		}
-		if (!std::filesystem::is_regular_file(filePath, ec)) {
+		if (!std::filesystem::is_regular_file(Win32LongPath(filePath), ec)) {
 			return {BackupError::IntegrityFailed, "Snapshot file is missing: " + entry.filename};
 		}
 
@@ -582,11 +620,255 @@ BackupStatus VerifyAndLoadSnapshot(const std::filesystem::path&                 
 	return {BackupError::Ok, {}};
 }
 
+std::filesystem::path FindLiveFileIgnoreCase(const std::filesystem::path& saveDir, std::string_view expectedName) {
+	if (saveDir.empty() || expectedName.empty()) {
+		return {};
+	}
+	const std::filesystem::path        exactPath = saveDir / PathFromUtf8(expectedName);
+	std::error_code                    ec;
+	const std::filesystem::file_status exactSt = std::filesystem::symlink_status(exactPath, ec);
+	if (std::filesystem::exists(exactSt) || (ec && exactSt.type() != std::filesystem::file_type::not_found)) {
+		return exactPath;
+	}
+
+	ec.clear();
+	if (!std::filesystem::is_directory(saveDir, ec)) {
+		return {};
+	}
+
+	const std::string     expectedLower = AsciiLower(expectedName);
+	std::filesystem::path bestMatch;
+	std::string           bestName;
+	for (const auto& entry : std::filesystem::directory_iterator(saveDir, ec)) {
+		if (ec) {
+			break;
+		}
+		const std::string entryName = Utf8FromPath(entry.path().filename());
+		if (entryName == BackupManager::kBackupsDirName) {
+			continue;
+		}
+		if (AsciiLower(entryName) == expectedLower) {
+			if (bestMatch.empty() || entryName < bestName) {
+				bestMatch = entry.path();
+				bestName  = entryName;
+			}
+		}
+	}
+	return bestMatch;
+}
+
+std::filesystem::path FindTargetDirIgnoreCase(const std::filesystem::path& kindRoot, std::string_view targetName) {
+	if (kindRoot.empty() || targetName.empty()) {
+		return {};
+	}
+	const std::filesystem::path        exactPath = kindRoot / PathFromUtf8(targetName);
+	std::error_code                    ec;
+	const std::filesystem::file_status exactSt = std::filesystem::symlink_status(exactPath, ec);
+	if (std::filesystem::exists(exactSt) || (ec && exactSt.type() != std::filesystem::file_type::not_found)) {
+		return exactPath;
+	}
+
+	ec.clear();
+	if (!std::filesystem::is_directory(kindRoot, ec)) {
+		return {};
+	}
+
+	const std::string     targetLower = AsciiLower(targetName);
+	std::filesystem::path bestMatch;
+	std::string           bestName;
+	for (const auto& entry : std::filesystem::directory_iterator(kindRoot, ec)) {
+		if (ec) {
+			break;
+		}
+		const std::string entryName = Utf8FromPath(entry.path().filename());
+		if (AsciiLower(entryName) == targetLower) {
+			if (bestMatch.empty() || entryName < bestName) {
+				bestMatch = entry.path();
+				bestName  = entryName;
+			}
+		}
+	}
+	return bestMatch;
+}
+
+std::vector<std::filesystem::path> FindMatchingTargetDirs(const std::filesystem::path& kindRoot,
+                                                          std::string_view             targetName) {
+	std::vector<std::filesystem::path> dirs;
+	const std::filesystem::path        scanKindRoot = Win32LongPath(kindRoot);
+	std::error_code                    ec;
+	if (IsSymlink(kindRoot) || !std::filesystem::is_directory(scanKindRoot, ec)) {
+		return dirs;
+	}
+
+	const std::string targetLower = AsciiLower(targetName);
+	for (const auto& entry : std::filesystem::directory_iterator(scanKindRoot, ec)) {
+		if (ec) {
+			break;
+		}
+		std::error_code entryEc;
+		if (IsSymlink(entry.path()) || !entry.is_directory(entryEc)) {
+			continue;
+		}
+		if (AsciiLower(Utf8FromPath(entry.path().filename())) == targetLower) {
+			dirs.push_back(kindRoot / entry.path().filename());
+		}
+	}
+	std::sort(dirs.begin(), dirs.end());
+	return dirs;
+}
+
+BackupStatus ResolveSnapshotDir(const std::filesystem::path& backupsRoot, BackupTargetKind kind,
+                                std::string_view targetName, std::string_view snapshotId,
+                                std::filesystem::path& outSnapshotDir) {
+	const std::filesystem::path kindRoot        = backupsRoot / KindDirName(kind);
+	const std::filesystem::path exactTargetRoot = kindRoot / PathFromUtf8(targetName);
+	const std::filesystem::path exactSnapDir    = exactTargetRoot / PathFromUtf8(snapshotId);
+	if (IsSymlink(backupsRoot) || IsSymlink(kindRoot) || IsSymlink(exactTargetRoot) || IsSymlink(exactSnapDir)) {
+		return {BackupError::IntegrityFailed, "Snapshot path must not be a symlink."};
+	}
+
+	std::error_code ec;
+	if (std::filesystem::is_directory(Win32LongPath(exactSnapDir), ec)) {
+		outSnapshotDir = exactSnapDir;
+		return {BackupError::Ok, {}};
+	}
+
+	ec.clear();
+	const std::filesystem::path scanKindRoot = Win32LongPath(kindRoot);
+	if (!std::filesystem::is_directory(scanKindRoot, ec)) {
+		return {BackupError::SnapshotNotFound, "Snapshot not found."};
+	}
+
+	const std::string                  targetLower = AsciiLower(targetName);
+	std::vector<std::filesystem::path> candidateTargetDirs;
+	for (const auto& entry : std::filesystem::directory_iterator(scanKindRoot, ec)) {
+		if (ec) {
+			break;
+		}
+		if (AsciiLower(Utf8FromPath(entry.path().filename())) != targetLower) {
+			continue;
+		}
+		if (IsSymlink(entry.path())) {
+			return {BackupError::IntegrityFailed, "Snapshot path must not be a symlink."};
+		}
+		std::error_code entryEc;
+		if (entry.is_directory(entryEc)) {
+			candidateTargetDirs.push_back(kindRoot / entry.path().filename());
+		}
+	}
+	std::sort(candidateTargetDirs.begin(), candidateTargetDirs.end());
+
+	for (const std::filesystem::path& targetRoot : candidateTargetDirs) {
+		const std::filesystem::path candidate = targetRoot / PathFromUtf8(snapshotId);
+		if (IsSymlink(candidate)) {
+			return {BackupError::IntegrityFailed, "Snapshot directory must not be a symlink."};
+		}
+		ec.clear();
+		if (std::filesystem::is_directory(Win32LongPath(candidate), ec)) {
+			outSnapshotDir = candidate;
+			return {BackupError::Ok, {}};
+		}
+	}
+	return {BackupError::SnapshotNotFound, "Snapshot not found."};
+}
+
+struct FileFingerprint {
+	std::string lowerName;
+	uint64_t    sizeBytes = 0;
+	std::string blake2bHex;
+
+	bool operator==(const FileFingerprint&) const = default;
+	bool operator<(const FileFingerprint& other) const {
+		if (lowerName != other.lowerName) {
+			return lowerName < other.lowerName;
+		}
+		if (sizeBytes != other.sizeBytes) {
+			return sizeBytes < other.sizeBytes;
+		}
+		return blake2bHex < other.blake2bHex;
+	}
+};
+
+bool CollectLiveFingerprints(const std::filesystem::path& saveDir, BackupTargetKind kind, std::string_view targetName,
+                             std::vector<FileFingerprint>& out) {
+	out.clear();
+	const std::string           primaryName = std::string(targetName) + std::string(PrimaryExtension(kind));
+	const std::filesystem::path primaryPath = FindLiveFileIgnoreCase(saveDir, primaryName);
+	if (primaryPath.empty() || IsSymlink(primaryPath)) {
+		return false;
+	}
+	std::error_code ec;
+	if (!std::filesystem::is_regular_file(primaryPath, ec)) {
+		return false;
+	}
+
+	std::vector<uint8_t> primaryBytes;
+	std::string          readErr;
+	if (!ReadFileBytes(primaryPath, primaryBytes, readErr)) {
+		return false;
+	}
+	const bool valid = kind == BackupTargetKind::Character
+	                       ? ValidateD2sBuffer(primaryBytes.data(), primaryBytes.size())
+	                       : ValidateStashStreamBuffer(primaryBytes.data(), primaryBytes.size(), true);
+	if (!valid) {
+		return false;
+	}
+	out.push_back(FileFingerprint{
+		AsciiLower(primaryName),
+		static_cast<uint64_t>(primaryBytes.size()),
+		ComputeBlake2bHex(primaryBytes.data(), primaryBytes.size()),
+	});
+
+	if (kind == BackupTargetKind::Character) {
+		for (std::string_view ext : kCharacterCompanionExts) {
+			const std::string           compName = std::string(targetName) + std::string(ext);
+			const std::filesystem::path compPath = FindLiveFileIgnoreCase(saveDir, compName);
+			if (compPath.empty()) {
+				continue;
+			}
+			if (IsSymlink(compPath)) {
+				return false;
+			}
+			ec.clear();
+			if (!std::filesystem::is_regular_file(compPath, ec)) {
+				continue;
+			}
+			std::vector<uint8_t> compBytes;
+			std::string          compErr;
+			if (!ReadFileBytes(compPath, compBytes, compErr)) {
+				return false;
+			}
+			out.push_back(FileFingerprint{
+				AsciiLower(compName),
+				static_cast<uint64_t>(compBytes.size()),
+				ComputeBlake2bHex(compBytes.data(), compBytes.size()),
+			});
+		}
+	}
+
+	std::sort(out.begin(), out.end());
+	return true;
+}
+
+std::vector<FileFingerprint> BuildSnapshotFingerprints(const BackupSnapshotInfo& info) {
+	std::vector<FileFingerprint> out;
+	out.reserve(info.files.size());
+	for (const BackupFileEntry& entry : info.files) {
+		out.push_back(FileFingerprint{
+			AsciiLower(entry.filename),
+			entry.sizeBytes,
+			entry.blake2bHex,
+		});
+	}
+	std::sort(out.begin(), out.end());
+	return out;
+}
+
 std::vector<std::string> ListLiveTargetsByExtension(const std::filesystem::path& saveDir, std::string_view extLower) {
-	std::vector<std::string> results;
+	std::vector<std::string> raw;
 	std::error_code          ec;
 	if (saveDir.empty() || !std::filesystem::is_directory(saveDir, ec)) {
-		return results;
+		return raw;
 	}
 
 	for (const auto& entry : std::filesystem::directory_iterator(saveDir, ec)) {
@@ -609,12 +891,57 @@ std::vector<std::string> ListLiveTargetsByExtension(const std::filesystem::path&
 		}
 		const std::string stem = Utf8FromPath(p.stem());
 		if (IsSafeTargetName(stem)) {
-			results.push_back(stem);
+			raw.push_back(stem);
+		}
+	}
+
+	std::sort(raw.begin(), raw.end());
+	std::vector<std::string>        results;
+	std::unordered_set<std::string> seenLower;
+	results.reserve(raw.size());
+	for (std::string& stem : raw) {
+		if (seenLower.insert(AsciiLower(stem)).second) {
+			results.push_back(std::move(stem));
+		}
+	}
+	return results;
+}
+
+std::vector<std::string> ListTargetsForKind(const BackupManager& mgr, BackupTargetKind kind) {
+	std::vector<std::string>        results = ListLiveTargetsByExtension(mgr.SaveDir(), PrimaryExtension(kind));
+	std::unordered_set<std::string> seenLower;
+	seenLower.reserve(results.size());
+	for (const std::string& name : results) {
+		seenLower.insert(AsciiLower(name));
+	}
+
+	const std::filesystem::path backupsRoot = mgr.BackupsRoot();
+	const std::filesystem::path kindRoot    = backupsRoot / KindDirName(kind);
+	std::error_code             ec;
+	if (!IsSymlink(backupsRoot) && !IsSymlink(kindRoot) && std::filesystem::is_directory(kindRoot, ec)) {
+		std::vector<std::string> backupNames;
+		for (const auto& entry : std::filesystem::directory_iterator(kindRoot, ec)) {
+			if (ec) {
+				break;
+			}
+			std::error_code entryEc;
+			if (IsSymlink(entry.path()) || !entry.is_directory(entryEc)) {
+				continue;
+			}
+			const std::string name = Utf8FromPath(entry.path().filename());
+			if (IsSafeTargetName(name) && !mgr.ListSnapshots(kind, name).empty()) {
+				backupNames.push_back(name);
+			}
+		}
+		std::sort(backupNames.begin(), backupNames.end());
+		for (std::string& name : backupNames) {
+			if (seenLower.insert(AsciiLower(name)).second) {
+				results.push_back(std::move(name));
+			}
 		}
 	}
 
 	std::sort(results.begin(), results.end());
-	results.erase(std::unique(results.begin(), results.end()), results.end());
 	return results;
 }
 
@@ -706,7 +1033,7 @@ bool ValidateD2sBuffer(const uint8_t* data, size_t size) noexcept {
 		return false;
 	}
 	const uint32_t version = ReadLe32(data + 4);
-	if (version != kRetailVersion && version != kExtendedVersion) {
+	if (!((version >= kOldestVersion && version <= kRetailVersion) || IsExtendedVersion(version))) {
 		return false;
 	}
 	if (ReadLe32(data + 8) != static_cast<uint32_t>(size)) {
@@ -716,14 +1043,11 @@ bool ValidateD2sBuffer(const uint8_t* data, size_t size) noexcept {
 }
 
 bool ValidateStashStreamBuffer(const uint8_t* data, size_t size, bool allowExtended) noexcept {
-	if (size == 0) {
-		return true;
-	}
-	if (!data || size < 4) {
+	if (!data || size < kStashHeaderSize) {
 		return false;
 	}
 	if (ReadLe32(data) != kSaveMagic) {
-		return true;
+		return false;
 	}
 	size_t offset = 0;
 	while (offset < size) {
@@ -739,7 +1063,7 @@ bool ValidateStashStreamBuffer(const uint8_t* data, size_t size, bool allowExten
 		}
 		const uint32_t version      = ReadLe32(page + 8);
 		const bool     validVersion = (version >= kOldestVersion && version <= kRetailVersion) ||
-		                              (allowExtended && version == kExtendedVersion);
+		                              (allowExtended && IsExtendedVersion(version));
 		if (!validVersion) {
 			return false;
 		}
@@ -809,51 +1133,11 @@ bool BackupManager::InActiveGame() const {
 }
 
 std::vector<std::string> BackupManager::ListCharacters() const {
-	std::vector<std::string> results = ListLiveTargetsByExtension(saveDir_, ".d2s");
-	const std::filesystem::path kindRoot = BackupsRoot() / KindDirName(BackupTargetKind::Character);
-	std::error_code             ec;
-	if (!IsSymlink(kindRoot) && std::filesystem::is_directory(kindRoot, ec)) {
-		for (const auto& entry : std::filesystem::directory_iterator(kindRoot, ec)) {
-			if (ec) {
-				break;
-			}
-			std::error_code entryEc;
-			if (IsSymlink(entry.path()) || !entry.is_directory(entryEc)) {
-				continue;
-			}
-			const std::string name = Utf8FromPath(entry.path().filename());
-			if (IsSafeTargetName(name) && !ListSnapshots(BackupTargetKind::Character, name).empty()) {
-				results.push_back(name);
-			}
-		}
-	}
-	std::sort(results.begin(), results.end());
-	results.erase(std::unique(results.begin(), results.end()), results.end());
-	return results;
+	return ListTargetsForKind(*this, BackupTargetKind::Character);
 }
 
 std::vector<std::string> BackupManager::ListSharedStashes() const {
-	std::vector<std::string> results = ListLiveTargetsByExtension(saveDir_, ".d2i");
-	const std::filesystem::path kindRoot = BackupsRoot() / KindDirName(BackupTargetKind::SharedStash);
-	std::error_code             ec;
-	if (!IsSymlink(kindRoot) && std::filesystem::is_directory(kindRoot, ec)) {
-		for (const auto& entry : std::filesystem::directory_iterator(kindRoot, ec)) {
-			if (ec) {
-				break;
-			}
-			std::error_code entryEc;
-			if (IsSymlink(entry.path()) || !entry.is_directory(entryEc)) {
-				continue;
-			}
-			const std::string name = Utf8FromPath(entry.path().filename());
-			if (IsSafeTargetName(name) && !ListSnapshots(BackupTargetKind::SharedStash, name).empty()) {
-				results.push_back(name);
-			}
-		}
-	}
-	std::sort(results.begin(), results.end());
-	results.erase(std::unique(results.begin(), results.end()), results.end());
-	return results;
+	return ListTargetsForKind(*this, BackupTargetKind::SharedStash);
 }
 
 std::vector<BackupSnapshotInfo> BackupManager::ListSnapshots(BackupTargetKind kind, std::string_view targetName) const {
@@ -861,27 +1145,34 @@ std::vector<BackupSnapshotInfo> BackupManager::ListSnapshots(BackupTargetKind ki
 	if (!IsSafeTargetName(targetName)) {
 		return snapshots;
 	}
-	const std::filesystem::path targetRoot = BackupsRoot() / KindDirName(kind) / PathFromUtf8(targetName);
-	std::error_code             ec;
-	if (IsSymlink(targetRoot) || !std::filesystem::is_directory(targetRoot, ec)) {
+	const std::filesystem::path backupsRoot = BackupsRoot();
+	if (IsSymlink(backupsRoot)) {
 		return snapshots;
 	}
 
-	for (const auto& entry : std::filesystem::directory_iterator(targetRoot, ec)) {
-		if (ec) {
-			break;
-		}
-		std::error_code entryEc;
-		if (IsSymlink(entry.path()) || !entry.is_directory(entryEc)) {
-			continue;
-		}
-		const std::string dirName = Utf8FromPath(entry.path().filename());
-		if (EndsWithIgnoreCase(dirName, ".ol.tmp")) {
-			continue;
-		}
-		BackupSnapshotInfo info;
-		if (ParseManifestFile(entry.path(), info).Ok() && info.kind == kind && info.targetName == targetName) {
-			snapshots.push_back(std::move(info));
+	const std::string                  targetLower = AsciiLower(targetName);
+	const std::filesystem::path        kindRoot    = backupsRoot / KindDirName(kind);
+	const std::vector<std::filesystem::path> targetDirs = FindMatchingTargetDirs(kindRoot, targetName);
+	for (const std::filesystem::path& targetRoot : targetDirs) {
+		std::error_code ec;
+		for (const auto& entry : std::filesystem::directory_iterator(Win32LongPath(targetRoot), ec)) {
+			if (ec) {
+				break;
+			}
+			std::error_code entryEc;
+			if (IsSymlink(entry.path()) || !entry.is_directory(entryEc)) {
+				continue;
+			}
+			const std::string dirName = Utf8FromPath(entry.path().filename());
+			if (EndsWithIgnoreCase(dirName, ".ol.tmp")) {
+				continue;
+			}
+			const std::filesystem::path snapDir = targetRoot / entry.path().filename();
+			BackupSnapshotInfo          info;
+			if (ParseManifestFile(snapDir, info).Ok() && info.kind == kind &&
+			    AsciiLower(info.targetName) == targetLower) {
+				snapshots.push_back(std::move(info));
+			}
 		}
 	}
 
@@ -895,13 +1186,20 @@ BackupStatus BackupManager::VerifySnapshot(const std::filesystem::path& snapshot
 }
 
 BackupStatus BackupManager::CreateBackup(BackupTargetKind kind, std::string_view targetName, BackupTrigger trigger,
-                                         const BackupConfig& config, BackupSnapshotInfo* outInfo) const {
+                                         const BackupConfig& config, BackupSnapshotInfo* outInfo,
+                                         uint32_t* outPrunedCount) const {
+	if (outPrunedCount) {
+		*outPrunedCount = 0;
+	}
 	if (!IsSafeTargetName(targetName)) {
 		return {BackupError::InvalidTarget, "Invalid backup target name."};
 	}
 
 	const std::string           primaryName = std::string(targetName) + std::string(PrimaryExtension(kind));
-	const std::filesystem::path primaryPath = saveDir_ / PathFromUtf8(primaryName);
+	const std::filesystem::path primaryPath = FindLiveFileIgnoreCase(saveDir_, primaryName);
+	if (primaryPath.empty()) {
+		return {BackupError::SourceNotFound, "Source save file not found: " + primaryName};
+	}
 	if (IsSymlink(primaryPath)) {
 		return {BackupError::IntegrityFailed, "Source save file must not be a symlink: " + primaryName};
 	}
@@ -941,10 +1239,14 @@ BackupStatus BackupManager::CreateBackup(BackupTargetKind kind, std::string_view
 	if (kind == BackupTargetKind::Character) {
 		for (std::string_view ext : kCharacterCompanionExts) {
 			const std::string           compName = std::string(targetName) + std::string(ext);
-			const std::filesystem::path compPath = saveDir_ / PathFromUtf8(compName);
+			const std::filesystem::path compPath = FindLiveFileIgnoreCase(saveDir_, compName);
+			if (compPath.empty()) {
+				continue;
+			}
 			if (IsSymlink(compPath)) {
 				return {BackupError::IntegrityFailed, "Source companion file must not be a symlink: " + compName};
 			}
+			ec.clear();
 			if (!std::filesystem::is_regular_file(compPath, ec)) {
 				continue;
 			}
@@ -958,8 +1260,20 @@ BackupStatus BackupManager::CreateBackup(BackupTargetKind kind, std::string_view
 		}
 	}
 
-	const std::filesystem::path targetRoot = BackupsRoot() / KindDirName(kind) / PathFromUtf8(targetName);
-	std::filesystem::create_directories(targetRoot, ec);
+	const std::filesystem::path backupsRoot = BackupsRoot();
+	const std::filesystem::path kindRoot    = backupsRoot / KindDirName(kind);
+	if (IsSymlink(backupsRoot) || IsSymlink(kindRoot)) {
+		return {BackupError::IntegrityFailed, "Backup root directory must not be a symlink."};
+	}
+	std::filesystem::path targetRoot = FindTargetDirIgnoreCase(kindRoot, targetName);
+	if (targetRoot.empty()) {
+		targetRoot = kindRoot / PathFromUtf8(targetName);
+	} else if (IsSymlink(targetRoot)) {
+		return {BackupError::IntegrityFailed, "Backup target directory must not be a symlink."};
+	}
+
+	ec.clear();
+	std::filesystem::create_directories(Win32LongPath(targetRoot), ec);
 	if (ec) {
 		return {BackupError::IoError, "Failed to create backup directory: " + ec.message()};
 	}
@@ -973,11 +1287,15 @@ BackupStatus BackupManager::CreateBackup(BackupTargetKind kind, std::string_view
 	bool createdStaging = false;
 	for (int attempt = 0; attempt < 8; ++attempt) {
 		FormatUtcTimestamps(dirStamp, isoUtc);
-		snapshotId = AllocateSnapshotId(targetRoot, dirStamp, trigger);
+		std::vector<std::filesystem::path> scanRoots = FindMatchingTargetDirs(kindRoot, targetName);
+		if (scanRoots.empty()) {
+			scanRoots.push_back(targetRoot);
+		}
+		snapshotId = AllocateSnapshotId(scanRoots, dirStamp, trigger);
 		stagingDir = targetRoot / PathFromUtf8(snapshotId + ".ol.tmp");
 		finalDir   = targetRoot / PathFromUtf8(snapshotId);
 		ec.clear();
-		if (std::filesystem::create_directory(stagingDir, ec)) {
+		if (std::filesystem::create_directory(Win32LongPath(stagingDir), ec)) {
 			createdStaging = true;
 			break;
 		}
@@ -991,7 +1309,7 @@ BackupStatus BackupManager::CreateBackup(BackupTargetKind kind, std::string_view
 
 	auto cleanupStaging = [&]() {
 		std::error_code rmEc;
-		std::filesystem::remove_all(stagingDir, rmEc);
+		std::filesystem::remove_all(Win32LongPath(stagingDir), rmEc);
 	};
 
 	BackupSnapshotInfo info;
@@ -1024,12 +1342,13 @@ BackupStatus BackupManager::CreateBackup(BackupTargetKind kind, std::string_view
 		}
 	}
 
-	std::filesystem::rename(stagingDir, finalDir, ec);
+	std::filesystem::rename(Win32LongPath(stagingDir), Win32LongPath(finalDir), ec);
 	if (ec) {
 		cleanupStaging();
 		return {BackupError::IoError, "Failed to commit snapshot directory: " + ec.message()};
 	}
 
+	uint32_t prunedCount = 0;
 	if (trigger == BackupTrigger::Auto) {
 		const uint32_t maxKeep  = std::clamp(config.maxBackups, kMinMaxBackups, kMaxMaxBackups);
 		auto           all      = ListSnapshots(kind, targetName);
@@ -1040,40 +1359,89 @@ BackupStatus BackupManager::CreateBackup(BackupTargetKind kind, std::string_view
 			}
 			++autoSeen;
 			if (autoSeen > maxKeep && !IsSymlink(snap.snapshotDir)) {
-				std::error_code rmEc;
-				std::filesystem::remove_all(snap.snapshotDir, rmEc);
+				std::error_code      rmEc;
+				const std::uintmax_t removed = std::filesystem::remove_all(Win32LongPath(snap.snapshotDir), rmEc);
+				if (!rmEc && removed > 0) {
+					++prunedCount;
+				}
 			}
 		}
 	}
 
+	if (outPrunedCount) {
+		*outPrunedCount = prunedCount;
+	}
 	if (outInfo) {
 		*outInfo = std::move(info);
 	}
 	return {BackupError::Ok, {}};
 }
 
-BackupStatus BackupManager::CreateAutoBackupAll(const BackupConfig& config) const {
+BackupStatus BackupManager::CreateAutoBackupAll(const BackupConfig& config, AutoBackupReport* outReport) const {
+	if (outReport) {
+		*outReport = {};
+	}
 	if (!config.enabled) {
 		return {BackupError::Ok, {}};
 	}
 
-	BackupStatus firstError;
-	for (const std::string& name : ListLiveTargetsByExtension(saveDir_, ".d2s")) {
-		BackupStatus st = CreateBackup(BackupTargetKind::Character, name, BackupTrigger::Auto, config);
-		if (!st.Ok() && firstError.Ok()) {
-			firstError = std::move(st);
+	AutoBackupReport report;
+	BackupStatus     firstError;
+
+	auto processTarget = [&](BackupTargetKind kind, const std::string& name) {
+		const auto                snapshots  = ListSnapshots(kind, name);
+		const BackupSnapshotInfo* newestAuto = nullptr;
+		for (const BackupSnapshotInfo& snap : snapshots) {
+			if (snap.trigger == BackupTrigger::Auto) {
+				newestAuto = &snap;
+				break;
+			}
 		}
+
+		if (newestAuto) {
+			BackupSnapshotInfo verifiedAuto;
+			if (VerifySnapshot(newestAuto->snapshotDir, &verifiedAuto).Ok()) {
+				std::vector<FileFingerprint> liveFingerprints;
+				if (CollectLiveFingerprints(saveDir_, kind, name, liveFingerprints) &&
+				    liveFingerprints == BuildSnapshotFingerprints(verifiedAuto)) {
+					++report.skippedUnchanged;
+					return;
+				}
+			}
+		}
+
+		BackupSnapshotInfo snapInfo;
+		uint32_t           pruned = 0;
+		BackupStatus       st     = CreateBackup(kind, name, BackupTrigger::Auto, config, &snapInfo, &pruned);
+		if (st.Ok()) {
+			if (kind == BackupTargetKind::Character) {
+				++report.charactersBackedUp;
+			} else {
+				++report.sharedStashesBackedUp;
+			}
+			report.snapshotsPruned += pruned;
+			report.totalBytes += snapInfo.totalBytes;
+		} else {
+			++report.targetsFailed;
+			if (firstError.Ok()) {
+				firstError = std::move(st);
+			}
+		}
+	};
+
+	for (const std::string& name : ListLiveTargetsByExtension(saveDir_, ".d2s")) {
+		processTarget(BackupTargetKind::Character, name);
 	}
 
 	if (config.includeSharedStashes) {
 		for (const std::string& name : ListLiveTargetsByExtension(saveDir_, ".d2i")) {
-			BackupStatus st = CreateBackup(BackupTargetKind::SharedStash, name, BackupTrigger::Auto, config);
-			if (!st.Ok() && firstError.Ok()) {
-				firstError = std::move(st);
-			}
+			processTarget(BackupTargetKind::SharedStash, name);
 		}
 	}
 
+	if (outReport) {
+		*outReport = report;
+	}
 	return firstError;
 }
 
@@ -1087,14 +1455,10 @@ BackupStatus BackupManager::RestoreSnapshot(BackupTargetKind kind, std::string_v
 		return {BackupError::InvalidTarget, "Invalid target or snapshot identifier."};
 	}
 
-	const std::filesystem::path snapshotDir =
-		BackupsRoot() / KindDirName(kind) / PathFromUtf8(targetName) / PathFromUtf8(snapshotId);
-	if (IsSymlink(snapshotDir)) {
-		return {BackupError::IntegrityFailed, "Snapshot directory must not be a symlink."};
-	}
-	std::error_code ec;
-	if (!std::filesystem::is_directory(snapshotDir, ec)) {
-		return {BackupError::SnapshotNotFound, "Snapshot not found."};
+	std::filesystem::path snapshotDir;
+	BackupStatus          resolveStatus = ResolveSnapshotDir(BackupsRoot(), kind, targetName, snapshotId, snapshotDir);
+	if (!resolveStatus.Ok()) {
+		return resolveStatus;
 	}
 
 	BackupSnapshotInfo                                        verifiedInfo;
@@ -1103,13 +1467,13 @@ BackupStatus BackupManager::RestoreSnapshot(BackupTargetKind kind, std::string_v
 	if (!verifyStatus.Ok()) {
 		return verifyStatus;
 	}
-	if (verifiedInfo.kind != kind || verifiedInfo.targetName != targetName) {
+	if (verifiedInfo.kind != kind || AsciiLower(verifiedInfo.targetName) != AsciiLower(targetName)) {
 		return {BackupError::InvalidManifest, "Snapshot manifest target does not match requested target."};
 	}
 
 	const std::string           primaryName = std::string(targetName) + std::string(PrimaryExtension(kind));
-	const std::filesystem::path primaryPath = saveDir_ / PathFromUtf8(primaryName);
-	if (IsSymlink(primaryPath)) {
+	const std::filesystem::path primaryPath = FindLiveFileIgnoreCase(saveDir_, primaryName);
+	if (!primaryPath.empty() && IsSymlink(primaryPath)) {
 		return {BackupError::IntegrityFailed, "Live save file must not be a symlink: " + primaryName};
 	}
 
@@ -1120,11 +1484,85 @@ BackupStatus BackupManager::RestoreSnapshot(BackupTargetKind kind, std::string_v
 		std::vector<uint8_t>  bytes;
 	};
 
-	const std::string           staleD2rlName      = std::string(targetName) + ".d2rl";
-	const std::string           staleD2rlNameLower = AsciiLower(staleD2rlName);
-	bool                        snapshotHasD2rl    = false;
 	std::vector<PriorFileState> priorStates;
+	std::vector<PriorFileState> filesToRemove;
 	priorStates.reserve(restorePayloads.size());
+
+	auto captureVariantForRemoval = [&](const std::filesystem::path& entryPath, const std::string& entryName,
+	                                    const std::filesystem::path* existingSamePath) -> BackupStatus {
+		std::error_code                    varEc;
+		const std::filesystem::file_status varSt = std::filesystem::symlink_status(entryPath, varEc);
+		if (varEc && varSt.type() != std::filesystem::file_type::not_found) {
+			return {BackupError::IoError,
+			        "Failed to inspect live save destination " + entryName + ": " + varEc.message()};
+		}
+		if (std::filesystem::is_symlink(varSt)) {
+			return {BackupError::IntegrityFailed, "Live save destination must not be a symlink: " + entryName};
+		}
+		if (!std::filesystem::exists(varSt)) {
+			return {BackupError::Ok, {}};
+		}
+		if (existingSamePath) {
+			std::error_code eqEc;
+			const bool      sameFile = std::filesystem::equivalent(*existingSamePath, entryPath, eqEc);
+			if (eqEc) {
+				return {BackupError::IoError,
+				        "Failed to compare live save destination " + entryName + ": " + eqEc.message()};
+			}
+			if (sameFile) {
+				return {BackupError::Ok, {}};
+			}
+		}
+		if (std::filesystem::is_regular_file(varSt)) {
+			PriorFileState variantPrior;
+			variantPrior.path     = entryPath;
+			variantPrior.filename = entryName;
+			variantPrior.existed  = true;
+			std::string readErr;
+			if (!ReadFileBytes(entryPath, variantPrior.bytes, readErr)) {
+				return {BackupError::IoError, "Failed to capture prior state for " + entryName + ": " + readErr};
+			}
+			filesToRemove.push_back(std::move(variantPrior));
+		} else {
+			return {BackupError::IoError, "Live save destination is not a regular file: " + entryName};
+		}
+		return {BackupError::Ok, {}};
+	};
+
+	auto captureOtherCaseVariants = [&](std::string_view expectedName,
+	                                    const std::filesystem::path* existingSamePath) -> BackupStatus {
+		std::error_code dirEc;
+		if (saveDir_.empty() || !std::filesystem::is_directory(saveDir_, dirEc)) {
+			return {BackupError::Ok, {}};
+		}
+		const std::string                                expectedLower = AsciiLower(expectedName);
+		std::vector<std::pair<std::string, std::filesystem::path>> variants;
+		for (const auto& entry : std::filesystem::directory_iterator(saveDir_, dirEc)) {
+			if (dirEc) {
+				break;
+			}
+			const std::string entryName = Utf8FromPath(entry.path().filename());
+			if (entryName == kBackupsDirName || entryName == expectedName ||
+			    AsciiLower(entryName) != expectedLower) {
+				continue;
+			}
+			variants.emplace_back(entryName, entry.path());
+		}
+		std::sort(variants.begin(), variants.end(),
+		          [](const auto& a, const auto& b) { return a.first < b.first; });
+		for (const auto& [entryName, entryPath] : variants) {
+			BackupStatus varSt = captureVariantForRemoval(entryPath, entryName, existingSamePath);
+			if (!varSt.Ok()) {
+				return varSt;
+			}
+		}
+		return {BackupError::Ok, {}};
+	};
+
+	const std::string staleD2rlName      = std::string(targetName) + ".d2rl";
+	const std::string staleD2rlNameLower = AsciiLower(staleD2rlName);
+	bool              snapshotHasD2rl    = false;
+
 	for (const auto& [filename, bytes] : restorePayloads) {
 		(void)bytes;
 		if (AsciiLower(filename) == staleD2rlNameLower) {
@@ -1152,40 +1590,48 @@ BackupStatus BackupManager::RestoreSnapshot(BackupTargetKind kind, std::string_v
 		} else if (std::filesystem::exists(st)) {
 			return {BackupError::IoError, "Live save destination is not a regular file: " + filename};
 		}
+		const bool destExisted = prior.existed;
 		priorStates.push_back(std::move(prior));
+
+		BackupStatus varSt = captureOtherCaseVariants(filename, destExisted ? &destPath : nullptr);
+		if (!varSt.Ok()) {
+			return varSt;
+		}
 	}
 
-	const std::filesystem::path staleD2rlPath = saveDir_ / PathFromUtf8(staleD2rlName);
-	bool                        hasStaleD2rl  = false;
 	if (kind == BackupTargetKind::Character && !snapshotHasD2rl) {
-		std::error_code                    stEc;
-		const std::filesystem::file_status st = std::filesystem::symlink_status(staleD2rlPath, stEc);
-		if (stEc && st.type() != std::filesystem::file_type::not_found) {
-			return {BackupError::IoError, "Failed to inspect live save destination " + staleD2rlName + ": " + stEc.message()};
-		}
-		if (std::filesystem::is_symlink(st)) {
-			return {BackupError::IntegrityFailed, "Live save destination must not be a symlink: " + staleD2rlName};
-		}
-		if (std::filesystem::is_regular_file(st)) {
-			hasStaleD2rl = true;
-		} else if (std::filesystem::exists(st)) {
-			return {BackupError::IoError, "Live save destination is not a regular file: " + staleD2rlName};
+		const std::filesystem::path staleD2rlPath = FindLiveFileIgnoreCase(saveDir_, staleD2rlName);
+		if (!staleD2rlPath.empty()) {
+			const std::string staleName   = Utf8FromPath(staleD2rlPath.filename());
+			const size_t      beforeStale = filesToRemove.size();
+			BackupStatus      staleSt     = captureVariantForRemoval(staleD2rlPath, staleName, nullptr);
+			if (!staleSt.Ok()) {
+				return staleSt;
+			}
+			const std::filesystem::path* capturedStalePath =
+				filesToRemove.size() > beforeStale ? &staleD2rlPath : nullptr;
+			BackupStatus extraSt = captureOtherCaseVariants(staleName, capturedStalePath);
+			if (!extraSt.Ok()) {
+				return extraSt;
+			}
 		}
 	}
 
-	if (std::filesystem::is_regular_file(primaryPath, ec)) {
+	std::error_code ec;
+	if (!primaryPath.empty() && std::filesystem::is_regular_file(primaryPath, ec)) {
 		BackupStatus preStatus = CreateBackup(kind, targetName, BackupTrigger::PreRestore, config, outPreRestore);
 		if (!preStatus.Ok()) {
 			return preStatus;
 		}
 	}
 
+	ec.clear();
 	std::filesystem::create_directories(saveDir_, ec);
 	if (ec) {
 		return {BackupError::IoError, "Failed to ensure save directory exists: " + ec.message()};
 	}
 
-	auto rollbackApplied = [&](size_t appliedCount, std::string_view failureDetail) -> BackupStatus {
+	auto rollbackApplied = [&](size_t appliedCount, size_t removedCount, std::string_view failureDetail) -> BackupStatus {
 		std::vector<std::string> rollbackErrors;
 		for (size_t r = appliedCount; r > 0; --r) {
 			const PriorFileState& prior = priorStates[r - 1];
@@ -1202,13 +1648,21 @@ BackupStatus BackupManager::RestoreSnapshot(BackupTargetKind kind, std::string_v
 				}
 			}
 		}
+		for (size_t r = removedCount; r > 0; --r) {
+			const PriorFileState& removed = filesToRemove[r - 1];
+			std::string           rbErr;
+			if (!WriteRestoreFile(removed.path, removed.bytes.data(), removed.bytes.size(), true, rbErr)) {
+				rollbackErrors.push_back(removed.filename + ": " + rbErr);
+			}
+		}
 
+		const size_t       totalRolledBack = appliedCount + removedCount;
 		std::ostringstream msg;
 		msg << failureDetail;
 		if (rollbackErrors.empty()) {
-			msg << " (rolled back " << appliedCount << " written file(s))";
+			msg << " (rolled back " << totalRolledBack << " written file(s))";
 		} else {
-			msg << " (rollback failed for " << rollbackErrors.size() << " of " << appliedCount << " file(s): ";
+			msg << " (rollback failed for " << rollbackErrors.size() << " of " << totalRolledBack << " file(s): ";
 			for (size_t e = 0; e < rollbackErrors.size(); ++e) {
 				if (e > 0) {
 					msg << "; ";
@@ -1228,15 +1682,18 @@ BackupStatus BackupManager::RestoreSnapshot(BackupTargetKind kind, std::string_v
 			++appliedCount;
 			continue;
 		}
-		return rollbackApplied(appliedCount, "Failed to restore " + filename + ": " + writeErr);
+		return rollbackApplied(appliedCount, 0, "Failed to restore " + filename + ": " + writeErr);
 	}
 
-	if (hasStaleD2rl) {
+	size_t removedCount = 0;
+	for (const PriorFileState& stale : filesToRemove) {
 		std::error_code rmEc;
-		std::filesystem::remove(staleD2rlPath, rmEc);
+		std::filesystem::remove(stale.path, rmEc);
 		if (rmEc) {
-			return rollbackApplied(appliedCount, "Failed to remove stale " + staleD2rlName + ": " + rmEc.message());
+			return rollbackApplied(appliedCount, removedCount,
+			                       "Failed to remove " + stale.filename + ": " + rmEc.message());
 		}
+		++removedCount;
 	}
 
 	return {BackupError::Ok, {}};
@@ -1248,20 +1705,14 @@ BackupStatus BackupManager::DeleteSnapshot(BackupTargetKind kind, std::string_vi
 		return {BackupError::InvalidTarget, "Invalid target or snapshot identifier."};
 	}
 
-	const std::filesystem::path backupsRoot = BackupsRoot();
-	const std::filesystem::path kindRoot    = backupsRoot / KindDirName(kind);
-	const std::filesystem::path targetRoot  = kindRoot / PathFromUtf8(targetName);
-	const std::filesystem::path snapshotDir = targetRoot / PathFromUtf8(snapshotId);
-	if (IsSymlink(backupsRoot) || IsSymlink(kindRoot) || IsSymlink(targetRoot) || IsSymlink(snapshotDir)) {
-		return {BackupError::IntegrityFailed, "Refusing to delete symlinked backup path."};
+	std::filesystem::path snapshotDir;
+	BackupStatus          resolveStatus = ResolveSnapshotDir(BackupsRoot(), kind, targetName, snapshotId, snapshotDir);
+	if (!resolveStatus.Ok()) {
+		return resolveStatus;
 	}
 
 	std::error_code ec;
-	if (!std::filesystem::is_directory(snapshotDir, ec)) {
-		return {BackupError::SnapshotNotFound, "Snapshot not found."};
-	}
-
-	std::filesystem::remove_all(snapshotDir, ec);
+	std::filesystem::remove_all(Win32LongPath(snapshotDir), ec);
 	if (ec) {
 		return {BackupError::IoError, "Failed to delete snapshot: " + ec.message()};
 	}

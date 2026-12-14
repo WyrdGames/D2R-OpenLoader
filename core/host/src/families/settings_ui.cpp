@@ -38,6 +38,7 @@ namespace {
 
 using RefreshModFn    = void (*)() noexcept;
 using ActiveSaveDirFn = const char* (*)();
+using AreSavesIdleFn  = bool (*)() noexcept;
 
 struct SettingsTabDescriptor {
 	settings_ui::SettingsTab tab;
@@ -109,7 +110,8 @@ public:
 		  messageFields_(BindNativeUiMessageFields(symbols)),
 		  messageSender_(UiMessageSender::TryBind(symbols)),
 		  refreshModSettings_(symbols.Fn<RefreshModFn>("core.fn.refresh_mod_settings")),
-		  activeSaveDirFn_(symbols.Fn<ActiveSaveDirFn>("core.fn.active_save_directory")) {
+		  activeSaveDirFn_(symbols.Fn<ActiveSaveDirFn>("core.fn.active_save_directory")),
+		  areSavesIdleFn_(symbols.Fn<AreSavesIdleFn>("compat.fn.are_saves_idle")) {
 		const LaunchScope launch = ResolveLaunchScope(ProcessEnvironment());
 		gameRoot_                = launch.gameDirectory;
 		if (!attach.configPath.empty()) {
@@ -151,15 +153,11 @@ public:
 
 	[[nodiscard]] bool IsOpen() const noexcept { return panelOpenAtomic_.load(std::memory_order_acquire); }
 
-	[[nodiscard]] bool IsCharacterSelectVisible() noexcept {
-		if (InActiveGame() || nativeWidgetFaulted_.load(std::memory_order_acquire)) {
+	[[nodiscard]] bool IsCharacterSelectVisible() const noexcept {
+		if (!IsReturnedToFrontend()) {
 			return false;
 		}
-		if (IsPanelVisibleAndActive("CharacterDifficultyModal") || IsPanelVisibleAndActive("ConfirmationModal")) {
-			return false;
-		}
-		return IsPanelVisibleAndActive("CharacterSelectPanel") || IsPanelVisibleAndActive("MainMenuPanel")
-		       || IsPanelVisibleAndActive("MainMenuButtonRibbon") || IsPanelVisibleAndActive("OnlineGameSettingsPanel");
+		return !IsPanelVisibleAndActive("CharacterDifficultyModal") && !IsPanelVisibleAndActive("ConfirmationModal");
 	}
 
 	bool Start() {
@@ -203,41 +201,27 @@ public:
 		CleanupUiResources();
 	}
 
-	void onGameCreate(uint32_t) noexcept override {}
+	void onGameCreate(uint32_t) noexcept override {
+		pendingAutoBackup_.store(false, std::memory_order_release);
+	}
 
 	void onGameDestroy(uint32_t) noexcept override {
-		if (!backupEnabled_.load(std::memory_order_acquire)) {
-			return;
-		}
-		try {
-			const std::filesystem::path saveDir = ResolveActiveSaveDirectory();
-			if (saveDir.empty()) {
-				return;
-			}
-			backup::BackupConfig cfg;
-			cfg.enabled              = true;
-			cfg.maxBackups           = backupMaxBackups_.load(std::memory_order_relaxed);
-			cfg.includeSharedStashes = backupIncludeSharedStashes_.load(std::memory_order_relaxed);
-			backup::BackupStatus status;
-			{
-				std::lock_guard<std::mutex> lock(backupMutex_);
-				const backup::BackupManager manager(saveDir, [this]() { return InActiveGame(); });
-				status = manager.CreateAutoBackupAll(cfg);
-			}
-			pendingBackupRefresh_.store(true, std::memory_order_release);
-			if (!status.Ok()) {
-				log_.Write(LogLevel::Warn, "Auto-backup on game exit failed: " + status.message);
-			}
-		} catch (const std::exception& ex) {
-			log_.Write(LogLevel::Warn, std::string("Auto-backup on game exit threw: ") + ex.what());
-		} catch (...) {
-			log_.Write(LogLevel::Warn, "Auto-backup on game exit threw an unknown exception.");
+		// Defer until frontend return + idle saves so D2R finishes flushing .d2s/.d2i first.
+		if (backupEnabled_.load(std::memory_order_acquire)) {
+			pendingAutoBackup_.store(true, std::memory_order_release);
 		}
 	}
 
-	void onShutdown() noexcept override { CleanupUiResources(); }
+	void onShutdown() noexcept override {
+		if (pendingAutoBackup_.exchange(false, std::memory_order_acq_rel)
+		    && backupEnabled_.load(std::memory_order_acquire)) {
+			ExecuteAutoBackup();
+		}
+		CleanupUiResources();
+	}
 
 	void onUiFrame(uint64_t) noexcept override {
+		MaybeRunPendingAutoBackup();
 		if (nativeWidgetFaulted_.load(std::memory_order_acquire)) {
 			return;
 		}
@@ -306,15 +290,6 @@ public:
 
 		const bool showNativeGameCreation = panelState_.activeTab == settings_ui::SettingsTab::GameCreation;
 		SyncNativeSettingsChildren(showNativeGameCreation);
-
-		if (panelState_.activeTab == settings_ui::SettingsTab::Backup
-		    && pendingBackupRefresh_.exchange(false, std::memory_order_acq_rel)) {
-			{
-				std::lock_guard<std::mutex> lock(backupMutex_);
-				backupBrowser_.needsRefresh = true;
-			}
-			uiDirty_.store(true, std::memory_order_release);
-		}
 
 		if (uiDirty_.exchange(false, std::memory_order_acq_rel)) {
 			SyncOpenLoaderSettingsPanel();
@@ -421,7 +396,7 @@ public:
 	}
 
 private:
-	void LatchNativeWidgetFault() noexcept {
+	void LatchNativeWidgetFault() const noexcept {
 		if (!nativeWidgetFaulted_.exchange(true, std::memory_order_acq_rel)) {
 			log_.Write(LogLevel::Warn,
 			           "Settings UI native widget access faulted; disabling native widget integration for the rest of this session.");
@@ -429,7 +404,7 @@ private:
 	}
 
 	template <class Fn>
-	bool RunSeh(Fn&& fn) noexcept {
+	bool RunSeh(Fn&& fn) const noexcept {
 		if (nativeWidgetFaulted_.load(std::memory_order_acquire)) {
 			return false;
 		}
@@ -498,7 +473,20 @@ private:
 		return FindVisiblePanel(name) != nullptr;
 	}
 
-	[[nodiscard]] bool IsPanelVisibleAndActive(const char* name) noexcept {
+	[[nodiscard]] bool CanDetectFrontend() const noexcept {
+		return !nativeWidgetFaulted_.load(std::memory_order_acquire) && nativeWidgets_.rootUi != nullptr
+		       && nativeWidgets_.findPanel != nullptr && nativeWidgets_.hasVisible && nativeWidgets_.hasActive;
+	}
+
+	[[nodiscard]] bool IsReturnedToFrontend() const noexcept {
+		if (InActiveGame() || !CanDetectFrontend()) {
+			return false;
+		}
+		return IsPanelVisibleAndActive("CharacterSelectPanel") || IsPanelVisibleAndActive("MainMenuPanel")
+		       || IsPanelVisibleAndActive("MainMenuButtonRibbon") || IsPanelVisibleAndActive("OnlineGameSettingsPanel");
+	}
+
+	[[nodiscard]] bool IsPanelVisibleAndActive(const char* name) const noexcept {
 		bool visibleActive = false;
 		if (!RunSeh([&]() {
 			    if (!nativeWidgets_.hasVisible || !nativeWidgets_.hasActive) {
@@ -515,6 +503,85 @@ private:
 			return false;
 		}
 		return visibleActive;
+	}
+
+	void MaybeRunPendingAutoBackup() noexcept {
+		if (!pendingAutoBackup_.load(std::memory_order_acquire)) {
+			busySaveFrames_ = 0;
+			return;
+		}
+		if (InActiveGame()) {
+			busySaveFrames_ = 0;
+			return;
+		}
+		if (CanDetectFrontend() && !IsReturnedToFrontend()) {
+			busySaveFrames_ = 0;
+			return;
+		}
+		if (areSavesIdleFn_ != nullptr && !areSavesIdleFn_()) {
+			++busySaveFrames_;
+			if (busySaveFrames_ == 300u) {
+				log_.Write(LogLevel::Warn, "[backup] Auto-backup waiting for pending save writes to finish.");
+			}
+			return;
+		}
+		busySaveFrames_ = 0;
+		if (pendingAutoBackup_.exchange(false, std::memory_order_acq_rel)) {
+			ExecuteAutoBackup();
+		}
+	}
+
+	void ExecuteAutoBackup() noexcept {
+		if (!backupEnabled_.load(std::memory_order_acquire)) {
+			return;
+		}
+		try {
+			const std::filesystem::path saveDir = ResolveActiveSaveDirectory();
+			if (saveDir.empty()) {
+				log_.Write(LogLevel::Warn,
+				           "[backup] Auto-backup skipped: active save directory could not be resolved.");
+				return;
+			}
+			backup::BackupConfig cfg;
+			cfg.enabled              = true;
+			cfg.maxBackups           = backupMaxBackups_.load(std::memory_order_relaxed);
+			cfg.includeSharedStashes = backupIncludeSharedStashes_.load(std::memory_order_relaxed);
+			backup::AutoBackupReport report {};
+			backup::BackupStatus     status;
+			{
+				std::lock_guard<std::mutex> lock(backupMutex_);
+				const backup::BackupManager manager(saveDir, [this]() { return InActiveGame(); });
+				status                      = manager.CreateAutoBackupAll(cfg, &report);
+				backupBrowser_.needsRefresh = true;
+			}
+			uiDirty_.store(true, std::memory_order_release);
+			const std::string dirUtf8 = Narrow(saveDir.wstring());
+			if (status.Ok()) {
+				log_.Write(LogLevel::Info,
+				           "[backup] Auto-backup complete: characters=" + std::to_string(report.charactersBackedUp)
+				               + " shared_stashes=" + std::to_string(report.sharedStashesBackedUp)
+				               + " skipped_unchanged=" + std::to_string(report.skippedUnchanged)
+				               + " pruned=" + std::to_string(report.snapshotsPruned)
+				               + " total_bytes=" + std::to_string(report.totalBytes) + " dir=\"" + dirUtf8 + "\"");
+			} else {
+				log_.Write(LogLevel::Warn,
+				           "[backup] Auto-backup finished with errors: characters="
+				               + std::to_string(report.charactersBackedUp)
+				               + " shared_stashes=" + std::to_string(report.sharedStashesBackedUp)
+				               + " skipped_unchanged=" + std::to_string(report.skippedUnchanged)
+				               + " failed=" + std::to_string(report.targetsFailed)
+				               + " pruned=" + std::to_string(report.snapshotsPruned) + " first_error=\""
+				               + status.message + "\" dir=\"" + dirUtf8 + "\"");
+			}
+		} catch (const std::exception& ex) {
+			try {
+				log_.Write(LogLevel::Warn, std::string("[backup] Auto-backup threw: ") + ex.what());
+			} catch (...) {
+				log_.Write(LogLevel::Warn, "[backup] Auto-backup threw an exception.");
+			}
+		} catch (...) {
+			log_.Write(LogLevel::Warn, "[backup] Auto-backup threw an unknown exception.");
+		}
 	}
 
 	void CloseOpenLoaderPanelIfVisible() noexcept {
@@ -743,19 +810,35 @@ private:
 	}
 
 	void SyncOpenLoaderSettingsPanel() noexcept {
-		const settings_ui::SettingsTab activeTab = panelState_.activeTab;
+		const settings_ui::SettingsTab  activeTab = panelState_.activeTab;
 		settings_ui::BackupBrowserState backupSnapshot;
+		std::filesystem::path           activeSaveDir;
+		bool                            inGame            = false;
 		bool                            hasBackupSnapshot = false;
 		if (activeTab == settings_ui::SettingsTab::Backup) {
 			try {
+				inGame        = InActiveGame();
+				activeSaveDir = ResolveActiveSaveDirectory();
 				std::lock_guard<std::mutex> lock(backupMutex_);
+				if (backupBrowser_.needsRefresh) {
+					try {
+						settings_ui::RefreshBackupBrowserState(backupBrowser_, activeSaveDir,
+						                                       [inGame]() { return inGame; });
+					} catch (...) {
+						backupBrowser_.needsRefresh = false;
+					}
+				}
+				if (inGame && backupBrowser_.pendingConfirmAction == "restore") {
+					backupBrowser_.pendingConfirmAction.clear();
+					backupBrowser_.pendingConfirmSnapshotId.clear();
+				}
 				backupSnapshot    = backupBrowser_;
 				hasBackupSnapshot = true;
 			} catch (...) {
-				return;
+				hasBackupSnapshot = false;
 			}
 		}
-		const bool ok = RunSeh([&]() {
+		(void)RunSeh([&]() {
 			void* panel = FindPanel(nativeWidgets_, kSettingsPanelName);
 			if (panel == nullptr) {
 				return;
@@ -832,8 +915,7 @@ private:
 			case settings_ui::SettingsTab::Backup:
 				if (hasBackupSnapshot) {
 					settings_ui::SyncBackupTabWidgets(nativeWidgets_, activeContainer, state_, backupSnapshot,
-					                                  ResolveActiveSaveDirectory(), InActiveGame(),
-					                                  [this]() { return InActiveGame(); });
+					                                  activeSaveDir, inGame);
 				}
 				break;
 			case settings_ui::SettingsTab::About:
@@ -841,13 +923,6 @@ private:
 				break;
 			}
 		});
-		if (ok && hasBackupSnapshot) {
-			try {
-				std::lock_guard<std::mutex> lock(backupMutex_);
-				backupBrowser_ = std::move(backupSnapshot);
-			} catch (...) {
-			}
-		}
 	}
 
 	void SyncOpenLoaderFocus() noexcept {
@@ -1038,7 +1113,7 @@ private:
 	NativeUiWidgetBindings      nativeWidgets_;
 	NativeUiMessageFieldOffsets messageFields_;
 	UiMessageSender             messageSender_;
-	std::atomic<bool>           nativeWidgetFaulted_ {false};
+	mutable std::atomic<bool>   nativeWidgetFaulted_ {false};
 	bool                        loggedUnboundMessageSender_ = false;
 	bool                                    openPanelSent_              = false;
 	bool                                    olPanelWasVisible_          = false;
@@ -1052,6 +1127,7 @@ private:
 	std::atomic<bool>                       uiDirty_ {true};
 	RefreshModFn                refreshModSettings_ = nullptr;
 	ActiveSaveDirFn             activeSaveDirFn_    = nullptr;
+	AreSavesIdleFn              areSavesIdleFn_     = nullptr;
 
 	std::filesystem::path openLoaderTomlPath_;
 	std::filesystem::path gameRoot_;
@@ -1067,7 +1143,8 @@ private:
 	std::atomic<settings_ui::SettingsTab>  activeTabAtomic_ {settings_ui::SettingsTab::GameCreation};
 	std::atomic<bool>                      pendingHotkeyToggle_ {false};
 	std::atomic<bool>                      pendingCloseRequest_ {false};
-	std::atomic<bool>                      pendingBackupRefresh_ {false};
+	std::atomic<bool>                      pendingAutoBackup_ {false};
+	uint32_t                               busySaveFrames_ = 0;
 	std::atomic<uint32_t>                  hotkeyVk_ {VK_F10};
 	std::atomic<bool>                      showMultiplayerButton_ {true};
 	std::atomic<bool>                      backupEnabled_ {false};

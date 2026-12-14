@@ -13,6 +13,7 @@
 #include "other.hpp"
 #include "saves_internal.hpp"
 #include "openloader/compat/d2rcore_bindings.hpp"
+#include "openloader/compat/d2rcore_compose.h"
 #include "openloader/compat/d2rcore_seam.h"
 
 #include <cstddef>
@@ -384,6 +385,8 @@ std::string g_orig_name;
 const void* g_orig_ptr = nullptr;
 int32_t g_orig_cap = 0;
 uint32_t g_written = 0;
+bool g_write_d2s_saw_inflight = false;
+bool g_close_d2s_saw_inflight = false;
 void* g_cache_hit = nullptr;
 std::vector<uint8_t> g_save_image;
 
@@ -407,6 +410,8 @@ void reset_file_fakes() {
     g_orig_name.clear();
     g_orig_ptr = nullptr;
     g_orig_cap = 0;
+    g_write_d2s_saw_inflight = false;
+    g_close_d2s_saw_inflight = false;
     g_cache_hit = nullptr;
     g_save_image.clear();
 }
@@ -525,10 +530,14 @@ const uint8_t* g_write_d2s_data = nullptr;
 int32_t orig_write_d2s(void*, const uint8_t* data, uint32_t, uint32_t* written) {
     ++g_orig_calls;
     g_write_d2s_data = data;
+    g_write_d2s_saw_inflight = ol_cr_saves_has_inflight_writes();
     if (written) *written = g_written;
     return g_orig_ret;
 }
-void orig_close_d2s(void*) { ++g_orig_calls; }
+void orig_close_d2s(void*) {
+    ++g_orig_calls;
+    g_close_d2s_saw_inflight = ol_cr_saves_has_inflight_writes();
+}
 uint8_t* g_section_page = nullptr;
 uint32_t g_section_gold = 0;
 uint8_t g_section_kind = 0;
@@ -4660,6 +4669,167 @@ void test_V293_sidecar_cleanup() {
     }
 }
 
+std::map<const void*, std::string> g_fake_handle_paths;
+bool fake_handle_paths(void* holder, char* buf, size_t cap) {
+    if (!holder || !buf || cap == 0) return false;
+    auto it = g_fake_handle_paths.find(holder);
+    if (it == g_fake_handle_paths.end() || it->second.empty() || it->second.size() + 1 > cap)
+        return false;
+    std::memcpy(buf, it->second.c_str(), it->second.size() + 1);
+    return true;
+}
+
+bool g_rebind_close_ran = false;
+bool g_rebind_close_saw_inflight = false;
+void orig_close_d2s_rebind(void*) {
+    ++g_orig_calls;
+    g_rebind_close_ran = true;
+    resolve_bindings(g_bindings->get(), g_exports);
+    g_rebind_close_saw_inflight = ol_cr_saves_has_inflight_writes();
+}
+
+// V295: ol_cr_saves_has_inflight_writes tracks active 1061/1062 calls and pending handles.
+void test_V295_inflight_writes() {
+    REQUIRE_EXPORT(wr, WriteD2sFn, 1061);
+    REQUIRE_EXPORT(cl, int32_t(void*), 1062);
+
+    struct ResetGuard {
+        ~ResetGuard() {
+            std::map<const void*, std::string>().swap(g_fake_handle_paths);
+            resolve_bindings(g_bindings->get(), g_exports);
+        }
+    } guard;
+
+    CR_CHECK(!ol_cr_saves_has_inflight_writes());
+
+    namespace fs = std::filesystem;
+    auto path_utf8 = [](const fs::path& p) -> std::string {
+        const auto u = p.u8string();
+        return std::string(reinterpret_cast<const char*>(u.data()), u.size());
+    };
+    const fs::path dir = fs::temp_directory_path() / "ol_saves_inflight_test";
+
+    ol::cr::Bindings b;
+    setup_bindings(b);
+    Binder binder{b};
+    bind_fn(binder, "core.fs.handle_path", &fake_handle_paths);
+    resolve_bindings(b.get(), g_exports);
+    reset_file_fakes();
+
+    CR_CHECK(!ol_cr_saves_has_inflight_writes());
+
+    int d2sHolder = 0;
+    int d2iHolder = 0;
+    g_fake_handle_paths[&d2sHolder] = path_utf8(dir / "Hero.d2s");
+    g_fake_handle_paths[&d2iHolder] = path_utf8(dir / "SharedStashSoftCoreV2.d2i");
+
+    auto d2sImg = d2s_header(0x69, "Hero", 1);
+    auto d2iImg = stash_page(0x69, 0x80, 0);
+    uint32_t written = 0;
+
+    g_orig_ret = 0;
+    g_written = 0;
+    g_orig_calls = 0;
+    g_write_d2s_saw_inflight = false;
+    CR_CHECK_EQ(wr(nullptr, nullptr, 0, &written), 0);
+    CR_CHECK_EQ(g_orig_calls, 1);
+    CR_CHECK(g_write_d2s_saw_inflight);
+    CR_CHECK(!ol_cr_saves_has_inflight_writes());
+
+    g_orig_calls = 0;
+    g_close_d2s_saw_inflight = false;
+    CR_CHECK_EQ(cl(nullptr), 0);
+    CR_CHECK_EQ(g_orig_calls, 1);
+    CR_CHECK(g_close_d2s_saw_inflight);
+    CR_CHECK(!ol_cr_saves_has_inflight_writes());
+
+    g_orig_calls = 0;
+    g_write_d2s_saw_inflight = false;
+    g_written = static_cast<uint32_t>(d2sImg.size());
+    CR_CHECK_EQ(wr(&d2sHolder, d2sImg.data(), static_cast<uint32_t>(d2sImg.size()), &written), 0);
+    CR_CHECK_EQ(g_orig_calls, 1);
+    CR_CHECK(g_write_d2s_saw_inflight);
+    CR_CHECK(ol_cr_saves_has_inflight_writes());
+
+    g_orig_calls = 0;
+    g_write_d2s_saw_inflight = false;
+    g_written = static_cast<uint32_t>(d2iImg.size());
+    CR_CHECK_EQ(wr(&d2iHolder, d2iImg.data(), static_cast<uint32_t>(d2iImg.size()), &written), 0);
+    CR_CHECK_EQ(g_orig_calls, 1);
+    CR_CHECK(g_write_d2s_saw_inflight);
+    CR_CHECK(ol_cr_saves_has_inflight_writes());
+
+    g_orig_calls = 0;
+    g_close_d2s_saw_inflight = false;
+    CR_CHECK_EQ(cl(&d2sHolder), 0);
+    CR_CHECK_EQ(g_orig_calls, 1);
+    CR_CHECK(g_close_d2s_saw_inflight);
+    CR_CHECK(ol_cr_saves_has_inflight_writes());
+
+    g_orig_calls = 0;
+    g_close_d2s_saw_inflight = false;
+    CR_CHECK_EQ(cl(&d2iHolder), 0);
+    CR_CHECK_EQ(g_orig_calls, 1);
+    CR_CHECK(g_close_d2s_saw_inflight);
+    CR_CHECK(!ol_cr_saves_has_inflight_writes());
+
+    g_orig_ret = 112;
+    g_written = 0;
+    g_orig_calls = 0;
+    g_write_d2s_saw_inflight = false;
+    g_close_d2s_saw_inflight = false;
+    CR_CHECK_EQ(wr(&d2sHolder, d2sImg.data(), static_cast<uint32_t>(d2sImg.size()), &written), 112);
+    CR_CHECK_EQ(g_orig_calls, 1);
+    CR_CHECK(g_write_d2s_saw_inflight);
+    CR_CHECK(ol_cr_saves_has_inflight_writes());
+    CR_CHECK_EQ(cl(&d2sHolder), 0);
+    CR_CHECK_EQ(g_orig_calls, 2);
+    CR_CHECK(g_close_d2s_saw_inflight);
+    CR_CHECK(!ol_cr_saves_has_inflight_writes());
+
+    ol::cr::Bindings unboundClose;
+    setup_bindings(unboundClose, "game.fn.CloseD2sFileWithEnvironment.original");
+    Binder ub{unboundClose};
+    bind_fn(ub, "core.fs.handle_path", &fake_handle_paths);
+    resolve_bindings(unboundClose.get(), g_exports);
+    reset_file_fakes();
+
+    CR_CHECK(!ol_cr_saves_has_inflight_writes());
+    g_orig_ret = 0;
+    g_written = static_cast<uint32_t>(d2sImg.size());
+    CR_CHECK_EQ(wr(&d2sHolder, d2sImg.data(), static_cast<uint32_t>(d2sImg.size()), &written), 0);
+    CR_CHECK(g_write_d2s_saw_inflight);
+    CR_CHECK(ol_cr_saves_has_inflight_writes());
+    CR_CHECK_EQ(cl(&d2sHolder), 1);
+    CR_CHECK(!ol_cr_saves_has_inflight_writes());
+
+    g_written = static_cast<uint32_t>(d2iImg.size());
+    CR_CHECK_EQ(wr(&d2iHolder, d2iImg.data(), static_cast<uint32_t>(d2iImg.size()), &written), 0);
+    CR_CHECK(ol_cr_saves_has_inflight_writes());
+    resolve_bindings(g_bindings->get(), g_exports);
+    CR_CHECK(!ol_cr_saves_has_inflight_writes());
+
+    ol::cr::Bindings rebindClose;
+    setup_bindings(rebindClose);
+    Binder rb{rebindClose};
+    bind_fn(rb, "core.fs.handle_path", &fake_handle_paths);
+    bind_fn(rb, "game.fn.CloseD2sFileWithEnvironment.original", &orig_close_d2s_rebind);
+    resolve_bindings(rebindClose.get(), g_exports);
+    reset_file_fakes();
+    g_rebind_close_ran = false;
+    g_rebind_close_saw_inflight = false;
+
+    g_orig_ret = 0;
+    g_written = static_cast<uint32_t>(d2sImg.size());
+    CR_CHECK_EQ(wr(&d2sHolder, d2sImg.data(), static_cast<uint32_t>(d2sImg.size()), &written), 0);
+    CR_CHECK(g_write_d2s_saw_inflight);
+    CR_CHECK(ol_cr_saves_has_inflight_writes());
+    CR_CHECK_EQ(cl(&d2sHolder), 0);
+    CR_CHECK(g_rebind_close_ran);
+    CR_CHECK(g_rebind_close_saw_inflight);
+    CR_CHECK(!ol_cr_saves_has_inflight_writes());
+}
+
 struct StandaloneRoundTripState {
     uint32_t flags = 0;
     uint32_t affix = 0;
@@ -5112,6 +5282,7 @@ int main() {
         test_V292_set_unique_r14_contract();
         test_V293_sidecar_cleanup();
         test_V294_standalone_item_decode_symmetry();
+        test_V295_inflight_writes();
 
         test_V199_unbound_bindings();
         reset_fakes();

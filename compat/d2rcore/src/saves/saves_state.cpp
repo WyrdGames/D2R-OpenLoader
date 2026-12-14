@@ -6,7 +6,9 @@
  */
 
 #include "saves_internal.hpp"
+#include "openloader/compat/d2rcore_compose.h"
 
+#include <cassert>
 #include <cstdarg>
 #include <cstdio>
 #include <map>
@@ -31,6 +33,7 @@ TabPages& tab_pages() {
 struct PendingD2sWrites {
     std::mutex lock;
     std::map<const void*, PendingD2sWrite> byHolder;
+    size_t activeCalls = 0;
 };
 
 PendingD2sWrites& pending_d2s_writes() {
@@ -78,6 +81,19 @@ bool take_d2s_write(const void* holder, PendingD2sWrite* out) {
     if (out) *out = std::move(it->second);
     w.byHolder.erase(it);
     return true;
+}
+
+ScopedInflightSaveWrite::ScopedInflightSaveWrite() {
+    PendingD2sWrites& w = pending_d2s_writes();
+    std::lock_guard<std::mutex> guard(w.lock);
+    ++w.activeCalls;
+}
+
+ScopedInflightSaveWrite::~ScopedInflightSaveWrite() {
+    PendingD2sWrites& w = pending_d2s_writes();
+    std::lock_guard<std::mutex> guard(w.lock);
+    assert(w.activeCalls > 0);
+    if (w.activeCalls > 0) --w.activeCalls;
 }
 
 bool write_wide() {
@@ -456,3 +472,9 @@ bool client_streams(void* client, std::vector<SaveStream>* out) {
 }
 
 } // namespace ol::cr::saves
+
+extern "C" bool ol_cr_saves_has_inflight_writes(void) {
+    auto& w = ol::cr::saves::pending_d2s_writes();
+    std::lock_guard<std::mutex> guard(w.lock);
+    return w.activeCalls > 0 || !w.byHolder.empty();
+}

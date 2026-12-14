@@ -151,12 +151,54 @@ bool WriteBufferForHook(const std::filesystem::path& path, const uint8_t* data, 
 	return true;
 }
 
+std::string AsciiLower(std::string_view text) {
+	std::string out(text);
+	for (char& ch : out) {
+		if (ch >= 'A' && ch <= 'Z') {
+			ch = static_cast<char>(ch - 'A' + 'a');
+		}
+	}
+	return out;
+}
+
+size_t CountLiveEntriesIgnoreCase(const std::filesystem::path& dir, std::string_view expectedName) {
+	const std::string expectedLower = AsciiLower(expectedName);
+	size_t            count         = 0;
+	std::error_code   ec;
+	for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
+		if (ec) {
+			break;
+		}
+		const std::u8string u8 = entry.path().filename().u8string();
+		const std::string   name(reinterpret_cast<const char*>(u8.data()), u8.size());
+		if (AsciiLower(name) == expectedLower) {
+			++count;
+		}
+	}
+	return count;
+}
+
 void TestFormatValidators() {
+	const auto legacy = BuildValidD2s(0x60u, 0x10);
+	CHECK(ValidateD2sBuffer(legacy.data(), legacy.size()));
+
 	const auto retail = BuildValidD2s(0x69u, 0x11);
 	CHECK(ValidateD2sBuffer(retail.data(), retail.size()));
 
 	const auto extended = BuildValidD2s(0x44520005u, 0x22);
 	CHECK(ValidateD2sBuffer(extended.data(), extended.size()));
+
+	const auto extendedV6 = BuildValidD2s(0x44520006u, 0x23);
+	CHECK(ValidateD2sBuffer(extendedV6.data(), extendedV6.size()));
+
+	const auto tooOld = BuildValidD2s(0x46u, 0x24);
+	CHECK(!ValidateD2sBuffer(tooOld.data(), tooOld.size()));
+
+	const auto aboveRetail = BuildValidD2s(0x6Au, 0x25);
+	CHECK(!ValidateD2sBuffer(aboveRetail.data(), aboveRetail.size()));
+
+	const auto badExtended = BuildValidD2s(0x44520007u, 0x26);
+	CHECK(!ValidateD2sBuffer(badExtended.data(), badExtended.size()));
 
 	auto badMagic = retail;
 	badMagic[0]   = 0x00;
@@ -182,11 +224,19 @@ void TestFormatValidators() {
 	CHECK(ValidateStashStreamBuffer(extStash.data(), extStash.size(), true));
 	CHECK(!ValidateStashStreamBuffer(extStash.data(), extStash.size(), false));
 
-	CHECK(ValidateStashStreamBuffer(nullptr, 0, true));
+	const auto extStashV6 = BuildValidStash(0x44520006u, 0x45);
+	CHECK(ValidateStashStreamBuffer(extStashV6.data(), extStashV6.size(), true));
+	CHECK(!ValidateStashStreamBuffer(extStashV6.data(), extStashV6.size(), false));
+
+	CHECK(!ValidateStashStreamBuffer(nullptr, 0, true));
+	CHECK(!ValidateStashStreamBuffer(retailStash.data(), 0, true));
 	CHECK(!ValidateStashStreamBuffer(retailStash.data(), 3, true));
 
 	const std::vector<uint8_t> nonMagic = {0x01, 0x02, 0x03, 0x04};
-	CHECK(ValidateStashStreamBuffer(nonMagic.data(), nonMagic.size(), true));
+	CHECK(!ValidateStashStreamBuffer(nonMagic.data(), nonMagic.size(), true));
+
+	const std::vector<uint8_t> nonMagicFull(0x40, 0x55);
+	CHECK(!ValidateStashStreamBuffer(nonMagicFull.data(), nonMagicFull.size(), true));
 
 	auto truncatedStash = retailStash;
 	truncatedStash.resize(0x20);
@@ -959,6 +1009,368 @@ void TestRestoreRollbackErrorReporting() {
 	CHECK(ReadBytes(dir.path / "Hero.d2rl") == v2D2rl);
 }
 
+void TestEmptyAndNonMagicStashBackupAndPreRestore() {
+	ScopedTempDir dir("stash_invalid_prerestore");
+	const auto    validStash = BuildValidStash(0x44520006u, 0x71);
+	WriteBytes(dir.path / "SharedStashSoftCoreV2.d2i", validStash);
+
+	BackupManager      mgr(dir.path);
+	BackupConfig       cfg;
+	BackupSnapshotInfo validSnap;
+	CHECK(mgr.CreateBackup(BackupTargetKind::SharedStash, "SharedStashSoftCoreV2", BackupTrigger::Manual, cfg, &validSnap)
+	          .Ok());
+	CHECK(mgr.VerifySnapshot(validSnap.snapshotDir).Ok());
+
+	const std::vector<uint8_t> emptyStash;
+	WriteBytes(dir.path / "SharedStashSoftCoreV2.d2i", emptyStash);
+	CHECK_EQ(mgr.CreateBackup(BackupTargetKind::SharedStash, "SharedStashSoftCoreV2", BackupTrigger::Manual, cfg).error,
+	         BackupError::IntegrityFailed);
+	CHECK_EQ(mgr.CreateBackup(BackupTargetKind::SharedStash, "SharedStashSoftCoreV2", BackupTrigger::Auto, cfg).error,
+	         BackupError::IntegrityFailed);
+
+	BackupSnapshotInfo preEmpty;
+	CHECK(mgr.RestoreSnapshot(BackupTargetKind::SharedStash, "SharedStashSoftCoreV2", validSnap.id, cfg, &preEmpty).Ok());
+	CHECK_EQ(preEmpty.trigger, BackupTrigger::PreRestore);
+	CHECK(ReadBytes(preEmpty.snapshotDir / "SharedStashSoftCoreV2.d2i").empty());
+	CHECK(ReadBytes(dir.path / "SharedStashSoftCoreV2.d2i") == validStash);
+
+	const std::vector<uint8_t> nonMagicStash(0x40, 0x5Au);
+	WriteBytes(dir.path / "SharedStashSoftCoreV2.d2i", nonMagicStash);
+	CHECK_EQ(mgr.CreateBackup(BackupTargetKind::SharedStash, "SharedStashSoftCoreV2", BackupTrigger::Manual, cfg).error,
+	         BackupError::IntegrityFailed);
+	CHECK_EQ(mgr.CreateBackup(BackupTargetKind::SharedStash, "SharedStashSoftCoreV2", BackupTrigger::Auto, cfg).error,
+	         BackupError::IntegrityFailed);
+
+	BackupSnapshotInfo preNonMagic;
+	CHECK(mgr.RestoreSnapshot(BackupTargetKind::SharedStash, "SharedStashSoftCoreV2", validSnap.id, cfg, &preNonMagic)
+	          .Ok());
+	CHECK_EQ(preNonMagic.trigger, BackupTrigger::PreRestore);
+	CHECK(ReadBytes(preNonMagic.snapshotDir / "SharedStashSoftCoreV2.d2i") == nonMagicStash);
+	CHECK(ReadBytes(dir.path / "SharedStashSoftCoreV2.d2i") == validStash);
+}
+
+void TestAutoBackupReportAndDeduplication() {
+	ScopedTempDir   dir("auto_report_dedup");
+	std::error_code ec;
+
+	const auto heroAv1  = BuildValidD2s(0x69u, 0x11);
+	const auto heroAv2  = BuildValidD2s(0x69u, 0x12);
+	const auto heroAv3  = BuildValidD2s(0x69u, 0x13);
+	const auto heroAKey = std::vector<uint8_t>{0x01, 0x02, 0x03, 0x04};
+	const auto heroB    = BuildValidD2s(0x44520006u, 0x21);
+	const auto heroBD2rl = std::vector<uint8_t>{0x44, 0x32, 0x52, 0x4C, 0xAA, 0xBB};
+	const auto stash    = BuildValidStash(0x44520006u, 0x31);
+	auto       badHero  = BuildValidD2s(0x69u, 0x41);
+	badHero[0x40] ^= 0xFFu;
+
+	WriteBytes(dir.path / "HeroA.d2s", heroAv1);
+	WriteBytes(dir.path / "HeroA.key", heroAKey);
+	WriteBytes(dir.path / "HeroB.d2s", heroB);
+	WriteBytes(dir.path / "BadHero.d2s", badHero);
+	WriteBytes(dir.path / "SharedStashSoftCoreV2.d2i", stash);
+
+	BackupManager mgr(dir.path);
+	BackupConfig  cfg;
+	cfg.enabled              = false;
+	cfg.maxBackups           = 2;
+	cfg.includeSharedStashes = true;
+
+	AutoBackupReport disabledReport{9u, 9u, 9u, 9u, 9u, 999u};
+	CHECK(mgr.CreateAutoBackupAll(cfg, &disabledReport).Ok());
+	CHECK_EQ(disabledReport.charactersBackedUp, 0u);
+	CHECK_EQ(disabledReport.sharedStashesBackedUp, 0u);
+	CHECK_EQ(disabledReport.skippedUnchanged, 0u);
+	CHECK_EQ(disabledReport.targetsFailed, 0u);
+	CHECK_EQ(disabledReport.snapshotsPruned, 0u);
+	CHECK_EQ(disabledReport.totalBytes, uint64_t{0});
+
+	cfg.enabled = true;
+	AutoBackupReport rep1;
+	const auto       st1 = mgr.CreateAutoBackupAll(cfg, &rep1);
+	CHECK_EQ(st1.error, BackupError::IntegrityFailed);
+	CHECK_EQ(rep1.charactersBackedUp, 2u);
+	CHECK_EQ(rep1.sharedStashesBackedUp, 1u);
+	CHECK_EQ(rep1.skippedUnchanged, 0u);
+	CHECK_EQ(rep1.targetsFailed, 1u);
+	CHECK_EQ(rep1.snapshotsPruned, 0u);
+	CHECK_EQ(rep1.totalBytes,
+	         static_cast<uint64_t>(heroAv1.size() + heroAKey.size() + heroB.size() + stash.size()));
+
+	AutoBackupReport rep2;
+	const auto       st2 = mgr.CreateAutoBackupAll(cfg, &rep2);
+	CHECK_EQ(st2.error, BackupError::IntegrityFailed);
+	CHECK_EQ(rep2.charactersBackedUp, 0u);
+	CHECK_EQ(rep2.sharedStashesBackedUp, 0u);
+	CHECK_EQ(rep2.skippedUnchanged, 3u);
+	CHECK_EQ(rep2.targetsFailed, 1u);
+	CHECK_EQ(rep2.snapshotsPruned, 0u);
+	CHECK_EQ(rep2.totalBytes, uint64_t{0});
+	CHECK_EQ(mgr.ListSnapshots(BackupTargetKind::Character, "HeroA").size(), size_t{1});
+	CHECK_EQ(mgr.ListSnapshots(BackupTargetKind::Character, "HeroB").size(), size_t{1});
+	CHECK_EQ(mgr.ListSnapshots(BackupTargetKind::SharedStash, "SharedStashSoftCoreV2").size(), size_t{1});
+
+	CHECK(std::filesystem::remove(dir.path / "BadHero.d2s", ec));
+
+	WriteBytes(dir.path / "HeroA.d2s", heroAv2);
+	AutoBackupReport rep3;
+	CHECK(mgr.CreateAutoBackupAll(cfg, &rep3).Ok());
+	CHECK_EQ(rep3.charactersBackedUp, 1u);
+	CHECK_EQ(rep3.sharedStashesBackedUp, 0u);
+	CHECK_EQ(rep3.skippedUnchanged, 2u);
+	CHECK_EQ(rep3.targetsFailed, 0u);
+	CHECK_EQ(rep3.snapshotsPruned, 0u);
+	CHECK_EQ(rep3.totalBytes, static_cast<uint64_t>(heroAv2.size() + heroAKey.size()));
+	CHECK_EQ(mgr.ListSnapshots(BackupTargetKind::Character, "HeroA").size(), size_t{2});
+
+	WriteBytes(dir.path / "HeroA.d2s", heroAv3);
+	AutoBackupReport rep4;
+	CHECK(mgr.CreateAutoBackupAll(cfg, &rep4).Ok());
+	CHECK_EQ(rep4.charactersBackedUp, 1u);
+	CHECK_EQ(rep4.sharedStashesBackedUp, 0u);
+	CHECK_EQ(rep4.skippedUnchanged, 2u);
+	CHECK_EQ(rep4.targetsFailed, 0u);
+	CHECK_EQ(rep4.snapshotsPruned, 1u);
+	CHECK_EQ(rep4.totalBytes, static_cast<uint64_t>(heroAv3.size() + heroAKey.size()));
+	CHECK_EQ(mgr.ListSnapshots(BackupTargetKind::Character, "HeroA").size(), size_t{2});
+
+	WriteBytes(dir.path / "HeroB.d2rl", heroBD2rl);
+	AutoBackupReport rep5;
+	CHECK(mgr.CreateAutoBackupAll(cfg, &rep5).Ok());
+	CHECK_EQ(rep5.charactersBackedUp, 1u);
+	CHECK_EQ(rep5.sharedStashesBackedUp, 0u);
+	CHECK_EQ(rep5.skippedUnchanged, 2u);
+	CHECK_EQ(rep5.targetsFailed, 0u);
+	CHECK_EQ(rep5.snapshotsPruned, 0u);
+	CHECK_EQ(rep5.totalBytes, static_cast<uint64_t>(heroB.size() + heroBD2rl.size()));
+	CHECK_EQ(mgr.ListSnapshots(BackupTargetKind::Character, "HeroB").size(), size_t{2});
+
+	AutoBackupReport rep6;
+	CHECK(mgr.CreateAutoBackupAll(cfg, &rep6).Ok());
+	CHECK_EQ(rep6.charactersBackedUp, 0u);
+	CHECK_EQ(rep6.skippedUnchanged, 3u);
+	CHECK_EQ(rep6.totalBytes, uint64_t{0});
+
+	CHECK(std::filesystem::remove(dir.path / "HeroB.d2rl", ec));
+	AutoBackupReport rep7;
+	CHECK(mgr.CreateAutoBackupAll(cfg, &rep7).Ok());
+	CHECK_EQ(rep7.charactersBackedUp, 1u);
+	CHECK_EQ(rep7.sharedStashesBackedUp, 0u);
+	CHECK_EQ(rep7.skippedUnchanged, 2u);
+	CHECK_EQ(rep7.targetsFailed, 0u);
+	CHECK_EQ(rep7.snapshotsPruned, 1u);
+	CHECK_EQ(rep7.totalBytes, static_cast<uint64_t>(heroB.size()));
+	const auto heroBSnaps = mgr.ListSnapshots(BackupTargetKind::Character, "HeroB");
+	CHECK_EQ(heroBSnaps.size(), size_t{2});
+
+	BackupSnapshotInfo directSnap;
+	uint32_t           directPruned = 0;
+	CHECK(mgr.CreateBackup(BackupTargetKind::Character, "HeroB", BackupTrigger::Auto, cfg, &directSnap, &directPruned)
+	          .Ok());
+	CHECK_EQ(directPruned, 1u);
+	CHECK(directSnap.id != heroBSnaps.front().id);
+
+	auto tamperedSnapD2s = ReadBytes(directSnap.snapshotDir / "HeroB.d2s");
+	tamperedSnapD2s[0x30] ^= 0xFFu;
+	WriteBytes(directSnap.snapshotDir / "HeroB.d2s", tamperedSnapD2s);
+	AutoBackupReport rep8;
+	CHECK(mgr.CreateAutoBackupAll(cfg, &rep8).Ok());
+	CHECK_EQ(rep8.charactersBackedUp, 1u);
+	CHECK_EQ(rep8.skippedUnchanged, 2u);
+	CHECK_EQ(rep8.snapshotsPruned, 1u);
+}
+
+void TestMixedCaseDiscoveryBackupAndRestore() {
+	ScopedTempDir   dir("mixed_case");
+	std::error_code ec;
+
+	const auto v1D2s   = BuildValidD2s(0x69u, 0x11);
+	const auto v1Key   = std::vector<uint8_t>{0x01, 0x02, 0x03};
+	const auto v1D2rl  = std::vector<uint8_t>{0x44, 0x32, 0x52, 0x4C, 0x11, 0x22};
+	const auto v2D2s   = BuildValidD2s(0x69u, 0x22);
+	const auto v2Key   = std::vector<uint8_t>{0x04, 0x05};
+	const auto v2D2rl  = std::vector<uint8_t>{0x44, 0x32, 0x52, 0x4C, 0x33, 0x44, 0x55};
+	const auto stashV1 = BuildValidStash(0x44520006u, 0x61);
+	const auto stashV2 = BuildValidStash(0x44520006u, 0x62);
+
+	WriteBytes(dir.path / "Hero.D2S", v1D2s);
+	WriteBytes(dir.path / "Hero.KEY", v1Key);
+	WriteBytes(dir.path / "Hero.D2RL", v1D2rl);
+	WriteBytes(dir.path / "SharedStash.D2I", stashV1);
+
+	BackupManager mgr(dir.path);
+	BackupConfig  cfg;
+	cfg.enabled              = true;
+	cfg.includeSharedStashes = true;
+
+	const auto chars = mgr.ListCharacters();
+	CHECK_EQ(chars.size(), size_t{1});
+	CHECK_EQ(chars[0], "Hero");
+	const auto stashes = mgr.ListSharedStashes();
+	CHECK_EQ(stashes.size(), size_t{1});
+	CHECK_EQ(stashes[0], "SharedStash");
+
+	BackupSnapshotInfo snapWithD2rl;
+	CHECK(mgr.CreateBackup(BackupTargetKind::Character, "Hero", BackupTrigger::Manual, cfg, &snapWithD2rl).Ok());
+	CHECK_EQ(snapWithD2rl.files.size(), size_t{3});
+	CHECK(std::filesystem::is_regular_file(snapWithD2rl.snapshotDir / "Hero.d2s", ec));
+	CHECK(std::filesystem::is_regular_file(snapWithD2rl.snapshotDir / "Hero.key", ec));
+	CHECK(std::filesystem::is_regular_file(snapWithD2rl.snapshotDir / "Hero.d2rl", ec));
+	CHECK(mgr.VerifySnapshot(snapWithD2rl.snapshotDir).Ok());
+
+	BackupSnapshotInfo stashSnap;
+	CHECK(mgr.CreateBackup(BackupTargetKind::SharedStash, "SharedStash", BackupTrigger::Manual, cfg, &stashSnap).Ok());
+	CHECK_EQ(stashSnap.files.size(), size_t{1});
+	CHECK(std::filesystem::is_regular_file(stashSnap.snapshotDir / "SharedStash.d2i", ec));
+	CHECK(mgr.VerifySnapshot(stashSnap.snapshotDir).Ok());
+
+	CHECK(std::filesystem::remove(dir.path / "Hero.D2RL", ec));
+	BackupSnapshotInfo snapWithoutSidecar;
+	CHECK(mgr.CreateBackup(BackupTargetKind::Character, "Hero", BackupTrigger::Manual, cfg, &snapWithoutSidecar).Ok());
+	CHECK_EQ(snapWithoutSidecar.files.size(), size_t{2});
+	CHECK(mgr.VerifySnapshot(snapWithoutSidecar.snapshotDir).Ok());
+
+	CHECK_EQ(mgr.ListSnapshots(BackupTargetKind::Character, "hero").size(), size_t{2});
+	CHECK_EQ(mgr.ListSnapshots(BackupTargetKind::SharedStash, "sharedstash").size(), size_t{1});
+
+	AutoBackupReport autoRep1;
+	CHECK(mgr.CreateAutoBackupAll(cfg, &autoRep1).Ok());
+	CHECK_EQ(autoRep1.charactersBackedUp, 1u);
+	CHECK_EQ(autoRep1.sharedStashesBackedUp, 1u);
+	AutoBackupReport autoRep2;
+	CHECK(mgr.CreateAutoBackupAll(cfg, &autoRep2).Ok());
+	CHECK_EQ(autoRep2.charactersBackedUp, 0u);
+	CHECK_EQ(autoRep2.sharedStashesBackedUp, 0u);
+	CHECK_EQ(autoRep2.skippedUnchanged, 2u);
+
+	WriteBytes(dir.path / "Hero.D2S", v2D2s);
+	WriteBytes(dir.path / "Hero.KEY", v2Key);
+	WriteBytes(dir.path / "Hero.D2RL", v2D2rl);
+	WriteBytes(dir.path / "SharedStash.D2I", stashV2);
+
+	{
+		ScopedRestoreWriteHook hook(
+			[](const std::filesystem::path& path, const uint8_t* data, size_t size, bool isRollback, std::string& err) {
+				if (!isRollback && path.filename() == "Hero.key") {
+					err = "injected mixed-case key failure";
+					return false;
+				}
+				return WriteBufferForHook(path, data, size, err);
+			});
+		const BackupStatus failSt = mgr.RestoreSnapshot(BackupTargetKind::Character, "Hero", snapWithoutSidecar.id, cfg);
+		CHECK_EQ(failSt.error, BackupError::IoError);
+	}
+	CHECK(ReadBytes(dir.path / "Hero.D2S") == v2D2s);
+	CHECK(ReadBytes(dir.path / "Hero.KEY") == v2Key);
+	CHECK(ReadBytes(dir.path / "Hero.D2RL") == v2D2rl);
+	CHECK_EQ(CountLiveEntriesIgnoreCase(dir.path, "Hero.d2s"), size_t{1});
+	CHECK_EQ(CountLiveEntriesIgnoreCase(dir.path, "Hero.key"), size_t{1});
+
+	BackupSnapshotInfo preRestore;
+	CHECK(mgr.RestoreSnapshot(BackupTargetKind::Character, "Hero", snapWithoutSidecar.id, cfg, &preRestore).Ok());
+	CHECK_EQ(preRestore.trigger, BackupTrigger::PreRestore);
+	CHECK(ReadBytes(preRestore.snapshotDir / "Hero.d2s") == v2D2s);
+	CHECK(ReadBytes(preRestore.snapshotDir / "Hero.key") == v2Key);
+	CHECK(ReadBytes(preRestore.snapshotDir / "Hero.d2rl") == v2D2rl);
+	CHECK(ReadBytes(dir.path / "Hero.d2s") == v1D2s);
+	CHECK(ReadBytes(dir.path / "Hero.key") == v1Key);
+	CHECK_EQ(CountLiveEntriesIgnoreCase(dir.path, "Hero.d2s"), size_t{1});
+	CHECK_EQ(CountLiveEntriesIgnoreCase(dir.path, "Hero.key"), size_t{1});
+	CHECK_EQ(CountLiveEntriesIgnoreCase(dir.path, "Hero.d2rl"), size_t{0});
+
+	BackupSnapshotInfo stashPreRestore;
+	CHECK(mgr.RestoreSnapshot(BackupTargetKind::SharedStash, "SharedStash", stashSnap.id, cfg, &stashPreRestore).Ok());
+	CHECK_EQ(stashPreRestore.trigger, BackupTrigger::PreRestore);
+	CHECK(ReadBytes(stashPreRestore.snapshotDir / "SharedStash.d2i") == stashV2);
+	CHECK(ReadBytes(dir.path / "SharedStash.d2i") == stashV1);
+	CHECK_EQ(CountLiveEntriesIgnoreCase(dir.path, "SharedStash.d2i"), size_t{1});
+
+	CHECK(std::filesystem::create_directory(dir.path / "Hero.D2RL", ec));
+	const size_t       snapsBeforeDirErr = mgr.ListSnapshots(BackupTargetKind::Character, "Hero").size();
+	const BackupStatus dirSt             = mgr.RestoreSnapshot(BackupTargetKind::Character, "Hero", snapWithoutSidecar.id, cfg);
+	CHECK_EQ(dirSt.error, BackupError::IoError);
+	CHECK_EQ(mgr.ListSnapshots(BackupTargetKind::Character, "Hero").size(), snapsBeforeDirErr);
+
+#ifndef _WIN32
+	{
+		ScopedTempDir   caseDir("mixed_case_posix");
+		const auto      pV1 = BuildValidD2s(0x69u, 0x71);
+		const auto      pV2 = BuildValidD2s(0x69u, 0x72);
+		WriteBytes(caseDir.path / "Hero.d2s", pV1);
+		BackupManager      caseMgr(caseDir.path);
+		BackupSnapshotInfo pSnap;
+		CHECK(caseMgr.CreateBackup(BackupTargetKind::Character, "Hero", BackupTrigger::Manual, cfg, &pSnap).Ok());
+
+		CHECK(std::filesystem::remove(caseDir.path / "Hero.d2s", ec));
+		WriteBytes(caseDir.path / "hero.D2S", pV2);
+		const auto dedupChars = caseMgr.ListCharacters();
+		CHECK_EQ(dedupChars.size(), size_t{1});
+		CHECK_EQ(dedupChars[0], "hero");
+		CHECK_EQ(caseMgr.ListSnapshots(BackupTargetKind::Character, "hero").size(), size_t{1});
+
+		BackupSnapshotInfo casePre;
+		CHECK(caseMgr.RestoreSnapshot(BackupTargetKind::Character, "hero", pSnap.id, cfg, &casePre).Ok());
+		CHECK_EQ(casePre.trigger, BackupTrigger::PreRestore);
+		CHECK(ReadBytes(casePre.snapshotDir / "hero.d2s") == pV2);
+		CHECK(ReadBytes(caseDir.path / "Hero.d2s") == pV1);
+		CHECK_EQ(CountLiveEntriesIgnoreCase(caseDir.path, "Hero.d2s"), size_t{1});
+
+		const auto outside = caseDir.path / "outside.bin";
+		WriteBytes(outside, v1D2rl);
+		std::filesystem::create_symlink(outside, caseDir.path / "Hero.D2RL", ec);
+		CHECK(!ec);
+		CHECK_EQ(caseMgr.CreateBackup(BackupTargetKind::Character, "Hero", BackupTrigger::Manual, cfg).error,
+		         BackupError::IntegrityFailed);
+		CHECK_EQ(caseMgr.RestoreSnapshot(BackupTargetKind::Character, "Hero", pSnap.id, cfg).error,
+		         BackupError::IntegrityFailed);
+	}
+#endif
+}
+
+void TestLongBackupPath() {
+	ScopedTempDir root("long_path_backup");
+	// Build a save directory deep enough that staged shared-stash snapshot files exceed 265 chars (Windows MAX_PATH).
+	std::filesystem::path saveDir = root.path;
+	for (int i = 0; i < 6 && saveDir.wstring().size() < 155; ++i) {
+		saveDir /= ("nested_profile_segment_" + std::to_string(i));
+	}
+	std::error_code ec;
+	std::filesystem::create_directories(saveDir, ec);
+	CHECK(!ec);
+
+	const auto stashV1 = BuildValidStash(0x69u, 0x31);
+	const auto stashV2 = BuildValidStash(0x69u, 0x42);
+	WriteBytes(saveDir / "ModernSharedStashSoftCoreV2.d2i", stashV1);
+
+	BackupManager mgr(saveDir);
+	BackupConfig  cfg;
+	cfg.enabled              = true;
+	cfg.maxBackups           = 2;
+	cfg.includeSharedStashes = true;
+
+	AutoBackupReport report;
+	const auto       st = mgr.CreateAutoBackupAll(cfg, &report);
+	CHECK(st.Ok());
+	CHECK_EQ(report.sharedStashesBackedUp, size_t{1});
+	CHECK_EQ(report.targetsFailed, size_t{0});
+
+	const auto snaps = mgr.ListSnapshots(BackupTargetKind::SharedStash, "ModernSharedStashSoftCoreV2");
+	CHECK_EQ(snaps.size(), size_t{1});
+	if (!snaps.empty()) {
+		const std::filesystem::path snapPayload = snaps.front().snapshotDir / "ModernSharedStashSoftCoreV2.d2i";
+		CHECK(snapPayload.wstring().size() > 260);
+		CHECK(mgr.VerifySnapshot(snaps.front().snapshotDir).Ok());
+
+		WriteBytes(saveDir / "ModernSharedStashSoftCoreV2.d2i", stashV2);
+		BackupSnapshotInfo preRestore;
+		CHECK(mgr.RestoreSnapshot(BackupTargetKind::SharedStash, "ModernSharedStashSoftCoreV2", snaps.front().id, cfg,
+		                          &preRestore)
+		          .Ok());
+		CHECK(ReadBytes(saveDir / "ModernSharedStashSoftCoreV2.d2i") == stashV1);
+		CHECK(mgr.DeleteSnapshot(BackupTargetKind::SharedStash, "ModernSharedStashSoftCoreV2", snaps.front().id).Ok());
+		CHECK(mgr.DeleteSnapshot(BackupTargetKind::SharedStash, "ModernSharedStashSoftCoreV2", preRestore.id).Ok());
+	}
+}
+
 }
 
 int main() {
@@ -981,6 +1393,10 @@ int main() {
 	TestRestoreD2rlFreeSnapshotOverLiveD2rl();
 	TestRestoreRollbackDeletedCharacterFailure();
 	TestRestoreRollbackErrorReporting();
+	TestEmptyAndNonMagicStashBackupAndPreRestore();
+	TestAutoBackupReportAndDeduplication();
+	TestMixedCaseDiscoveryBackupAndRestore();
+	TestLongBackupPath();
 	std::printf("ol_backup_tests: all tests passed\n");
 	return 0;
 }

@@ -921,8 +921,8 @@ void SyncExtensionsTabWidgets(const NativeUiWidgetBindings& b, void* tabContaine
 void RefreshBackupBrowserState(BackupBrowserState& browser, const std::filesystem::path& activeSaveDir,
                                const std::function<bool()>& inActiveGameFn);
 void SyncBackupTabWidgets(const NativeUiWidgetBindings& b, void* tabContainer, const SettingsDraftState& state,
-                          BackupBrowserState& browser, const std::filesystem::path& activeSaveDir, bool inActiveGame,
-                          const std::function<bool()>& inActiveGameFn) noexcept;
+                          const BackupBrowserState& browser, const std::filesystem::path& activeSaveDir,
+                          bool inActiveGame) noexcept;
 [[nodiscard]] bool HandleBackupToggle(SettingsDraftState& state, std::string_view key) noexcept;
 [[nodiscard]] bool HandleBackupStep(SettingsDraftState& state, BackupBrowserState& browser, std::string_view key,
                                     int delta) noexcept;

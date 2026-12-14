@@ -6,7 +6,6 @@
 #include <openloader/api/ol_dispatch.h>
 #include <openloader/gamedata/gamedata.h>
 #include <openloader/runtime/runtime_services.h>
-#include <openloader/runtime/seam_sinks.h>
 
 #include <openloader_internal/hook_service.h>
 #include <openloader_internal/patch_api.h>
@@ -150,6 +149,11 @@ std::string NormalizeVirtualResourcePath(std::string_view raw) {
 		out.erase(0, first);
 	}
 	return out;
+}
+
+runtime::RuntimeServices* SessionRuntimeServices(const Core* core) noexcept {
+	runtime::RuntimeServices* services = runtime::ActiveRuntimeServices();
+	return services != nullptr && &services->Core() == core ? services : nullptr;
 }
 
 }
@@ -319,9 +323,8 @@ bool HostSession::Link() {
 		Unlink();
 		return false;
 	}
+	// Single coordinated sink brackets SDK and Open API callbacks inside runtime session and shutdown windows.
 	ownedSinks_.push_back(std::make_unique<OpenLifecycleSink>(*this));
-	ownedSinks_.push_back(std::make_unique<runtime::LifecycleServiceSink>(services->lifecycle));
-	ownedSinks_.push_back(std::make_unique<runtime::ThreadServiceSink>(services->thread));
 	for (const auto& sink : ownedSinks_) {
 		if (!hub_->addSink(*sink)) {
 			Unlink();
@@ -382,6 +385,11 @@ void HostSession::OpenLifecycleSink::onUiFrame(uint64_t frameIndex) noexcept {
 }
 
 void HostSession::OpenLifecycleSink::onGameCreate(uint32_t sessionId) noexcept {
+	if (runtime::RuntimeServices* services = SessionRuntimeServices(session_.core_.get())) {
+		services->lifecycle.BeginGameSession();
+		services->thread.BeginSession(sessionId);
+		services->lifecycle.DispatchGameJoined();
+	}
 	try {
 		if (session_.core_ != nullptr) {
 			session_.core_->OpenApi().Events().FireSessionCreate(sessionId);
@@ -391,11 +399,18 @@ void HostSession::OpenLifecycleSink::onGameCreate(uint32_t sessionId) noexcept {
 }
 
 void HostSession::OpenLifecycleSink::onGameDestroy(uint32_t sessionId) noexcept {
+	if (runtime::RuntimeServices* services = SessionRuntimeServices(session_.core_.get())) {
+		services->lifecycle.DispatchGameLeft();
+	}
 	try {
 		if (session_.core_ != nullptr) {
 			session_.core_->OpenApi().Events().FireSessionDestroy(sessionId);
 		}
 	} catch (...) {
+	}
+	if (runtime::RuntimeServices* services = SessionRuntimeServices(session_.core_.get())) {
+		services->lifecycle.EndGameSession();
+		services->thread.EndSession(sessionId);
 	}
 }
 
@@ -408,6 +423,10 @@ void HostSession::OpenLifecycleSink::onShutdown() noexcept {
 	} catch (...) {
 	}
 	session_.workers_.StopAll();
+	if (runtime::RuntimeServices* services = SessionRuntimeServices(session_.core_.get())) {
+		services->lifecycle.Shutdown();
+		services->thread.Shutdown();
+	}
 }
 
 int32_t HostSession::loadAll() noexcept {

@@ -248,6 +248,14 @@ struct PendingD2sWrite {
 void note_d2s_write(const void* holder, const std::string& path, bool ok);
 bool take_d2s_write(const void* holder, PendingD2sWrite* out);
 
+class ScopedInflightSaveWrite {
+public:
+    ScopedInflightSaveWrite();
+    ~ScopedInflightSaveWrite();
+    ScopedInflightSaveWrite(const ScopedInflightSaveWrite&) = delete;
+    ScopedInflightSaveWrite& operator=(const ScopedInflightSaveWrite&) = delete;
+};
+
 /* ---- Game and host bindings (resolved at registration) --------------- */
 
 struct Bindings {

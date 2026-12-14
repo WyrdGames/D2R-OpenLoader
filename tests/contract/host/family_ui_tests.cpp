@@ -5,6 +5,7 @@
 
 #include <compose.h>
 
+#include <openloader/backup/backup_manager.h>
 #include <openloader/core/core_event_hub.h>
 #include <openloader/core/host_session.h>
 #include <openloader/core/multiplayer_ui.h>
@@ -20,6 +21,7 @@
 #include <D2RLPlugin/widgets.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
@@ -28,6 +30,7 @@
 #include <map>
 #include <mutex>
 #include <set>
+#include <vector>
 
 #include "panel_widget_game.h"
 #include "seam_fakes.h"
@@ -2057,6 +2060,240 @@ void UiMessageReaderSehFaultLatch() {
 #endif
 }
 
+std::string       g_fakeActiveSaveDir;
+std::atomic<bool> g_fakeSavesIdle {true};
+
+const char* FakeActiveSaveDirectory() {
+	return g_fakeActiveSaveDir.c_str();
+}
+
+bool FakeAreSavesIdle() noexcept {
+	return g_fakeSavesIdle.load(std::memory_order_acquire);
+}
+
+void WriteLe16(std::vector<uint8_t>& buf, size_t offset, uint16_t value) {
+	buf[offset]     = static_cast<uint8_t>(value & 0xFFu);
+	buf[offset + 1] = static_cast<uint8_t>((value >> 8) & 0xFFu);
+}
+
+void WriteLe32(std::vector<uint8_t>& buf, size_t offset, uint32_t value) {
+	buf[offset]     = static_cast<uint8_t>(value & 0xFFu);
+	buf[offset + 1] = static_cast<uint8_t>((value >> 8) & 0xFFu);
+	buf[offset + 2] = static_cast<uint8_t>((value >> 16) & 0xFFu);
+	buf[offset + 3] = static_cast<uint8_t>((value >> 24) & 0xFFu);
+}
+
+std::vector<uint8_t> BuildValidD2s(uint32_t version, uint8_t payloadTag, size_t size = 0x200) {
+	std::vector<uint8_t> buf(size, payloadTag);
+	WriteLe32(buf, 0x00, 0xAA55AA55u);
+	WriteLe32(buf, 0x04, version);
+	WriteLe32(buf, 0x08, static_cast<uint32_t>(size));
+	WriteLe32(buf, 0x0C, 0u);
+	const uint32_t checksum = backup::ComputeD2sChecksum(buf.data(), buf.size());
+	WriteLe32(buf, 0x0C, checksum);
+	return buf;
+}
+
+std::vector<uint8_t> BuildValidStash(uint32_t version, uint8_t payloadTag, size_t size = 0x80) {
+	std::vector<uint8_t> buf(size, payloadTag);
+	WriteLe32(buf, 0x00, 0xAA55AA55u);
+	WriteLe32(buf, 0x04, 1u);
+	WriteLe32(buf, 0x08, version);
+	WriteLe32(buf, 0x0C, 50000u);
+	WriteLe16(buf, 0x10, static_cast<uint16_t>(size));
+	buf[0x14] = 1u;
+	return buf;
+}
+
+void WriteBinaryFile(const fs::path& path, const std::vector<uint8_t>& bytes) {
+	std::ofstream out(path, std::ios::binary | std::ios::trunc);
+	CHECK(static_cast<bool>(out));
+	if (!bytes.empty()) {
+		out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+	}
+	CHECK(static_cast<bool>(out));
+}
+
+std::vector<uint8_t> ReadBinaryFile(const fs::path& path) {
+	std::ifstream in(path, std::ios::binary | std::ios::ate);
+	CHECK(static_cast<bool>(in));
+	const std::streampos endPos = in.tellg();
+	CHECK(endPos >= 0);
+	const auto           size = static_cast<size_t>(endPos);
+	std::vector<uint8_t> buf(size);
+	in.seekg(0, std::ios::beg);
+	if (size > 0) {
+		in.read(reinterpret_cast<char*>(buf.data()), static_cast<std::streamsize>(size));
+	}
+	CHECK(static_cast<bool>(in));
+	return buf;
+}
+
+void WriteBackupConfig(const fs::path& tomlPath, bool enabled, uint32_t maxBackups, bool includeSharedStashes) {
+	std::ofstream cfg(tomlPath, std::ios::trunc);
+	CHECK(static_cast<bool>(cfg));
+	cfg << "[backup]\n"
+	    << "enabled = " << (enabled ? "true" : "false") << "\n"
+	    << "max_backups = " << maxBackups << "\n"
+	    << "include_shared_stashes = " << (includeSharedStashes ? "true" : "false") << "\n";
+	CHECK(static_cast<bool>(cfg));
+}
+
+void BindAutoBackupSymbols(Session& s, const fs::path& saveDir, bool initialIdle) {
+	g_fakeActiveSaveDir = core::Narrow(saveDir.wstring());
+	g_fakeSavesIdle.store(initialIdle, std::memory_order_release);
+	s.host.symbols["core.fn.active_save_directory"] =
+		static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&FakeActiveSaveDirectory));
+	s.host.symbols["compat.fn.are_saves_idle"] =
+		static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&FakeAreSavesIdle));
+}
+
+void SettingsUiAutoBackupWaitsForFrontendAndSavesIdle() {
+	Session s("settings_ui_auto_backup_idle", SessionOptions {.bindUi = true, .bindImGui = false});
+	const fs::path saveDir = s.root / L"saves";
+	fs::create_directories(saveDir);
+	WriteBackupConfig(s.root / L"OpenLoader.toml", true, 2u, true);
+
+	const auto preFlushD2s    = BuildValidD2s(0x63u, 0x11u);
+	const auto preFlushStash  = BuildValidStash(0x63u, 0x22u);
+	const auto postFlushD2s   = BuildValidD2s(0x63u, 0x33u);
+	const auto postFlushStash = BuildValidStash(0x63u, 0x44u);
+	CHECK(backup::ValidateD2sBuffer(preFlushD2s.data(), preFlushD2s.size()));
+	CHECK(backup::ValidateStashStreamBuffer(preFlushStash.data(), preFlushStash.size(), true));
+	CHECK(backup::ValidateD2sBuffer(postFlushD2s.data(), postFlushD2s.size()));
+	CHECK(backup::ValidateStashStreamBuffer(postFlushStash.data(), postFlushStash.size(), true));
+	WriteBinaryFile(saveDir / L"Hero.d2s", preFlushD2s);
+	WriteBinaryFile(saveDir / L"SharedStashSoftCoreV2.d2i", preFlushStash);
+	BindAutoBackupSymbols(s, saveDir, false);
+	s.Attach();
+
+	const backup::BackupManager mgr(saveDir);
+	s.hub.gameCreate(1);
+	s.hub.gameDestroy(1);
+	CHECK(mgr.ListSnapshots(backup::BackupTargetKind::Character, "Hero").empty());
+	CHECK(mgr.ListSnapshots(backup::BackupTargetKind::SharedStash, "SharedStashSoftCoreV2").empty());
+	CHECK_EQ(s.host.Count("[backup] Auto-backup complete:"), size_t {0});
+
+	WriteBinaryFile(saveDir / L"Hero.d2s", postFlushD2s);
+	WriteBinaryFile(saveDir / L"SharedStashSoftCoreV2.d2i", postFlushStash);
+
+	fake_game::g_charSelectPresent = false;
+	g_fakeSavesIdle.store(true, std::memory_order_release);
+	s.UiFrame(1);
+	CHECK(mgr.ListSnapshots(backup::BackupTargetKind::Character, "Hero").empty());
+	CHECK(mgr.ListSnapshots(backup::BackupTargetKind::SharedStash, "SharedStashSoftCoreV2").empty());
+
+	g_fakeSavesIdle.store(false, std::memory_order_release);
+	fake_game::g_charSelectPresent = true;
+	s.UiFrame(2);
+	CHECK(mgr.ListSnapshots(backup::BackupTargetKind::Character, "Hero").empty());
+	CHECK(mgr.ListSnapshots(backup::BackupTargetKind::SharedStash, "SharedStashSoftCoreV2").empty());
+
+	g_fakeSavesIdle.store(true, std::memory_order_release);
+	s.UiFrame(3);
+	const auto charSnaps  = mgr.ListSnapshots(backup::BackupTargetKind::Character, "Hero");
+	const auto stashSnaps = mgr.ListSnapshots(backup::BackupTargetKind::SharedStash, "SharedStashSoftCoreV2");
+	CHECK_EQ(charSnaps.size(), size_t {1});
+	CHECK_EQ(stashSnaps.size(), size_t {1});
+	if (!charSnaps.empty()) {
+		CHECK(ReadBinaryFile(charSnaps.front().snapshotDir / L"Hero.d2s") == postFlushD2s);
+	}
+	if (!stashSnaps.empty()) {
+		CHECK(ReadBinaryFile(stashSnaps.front().snapshotDir / L"SharedStashSoftCoreV2.d2i") == postFlushStash);
+	}
+	const std::string expectedLog =
+		"[backup] Auto-backup complete: characters=1 shared_stashes=1 skipped_unchanged=0 pruned=0 total_bytes="
+		+ std::to_string(postFlushD2s.size() + postFlushStash.size());
+	CHECK_EQ(s.host.Count(expectedLog), size_t {1});
+
+	WriteBinaryFile(saveDir / L"Hero.d2s", BuildValidD2s(0x63u, 0x55u));
+	s.UiFrame(4);
+	CHECK_EQ(mgr.ListSnapshots(backup::BackupTargetKind::Character, "Hero").size(), size_t {1});
+	CHECK_EQ(mgr.ListSnapshots(backup::BackupTargetKind::SharedStash, "SharedStashSoftCoreV2").size(), size_t {1});
+	CHECK_EQ(s.host.Count("[backup] Auto-backup complete:"), size_t {1});
+}
+
+void SettingsUiAutoBackupShutdownDrainAndReenterCancel() {
+	{
+		Session s("settings_ui_auto_backup_reenter_cancel", SessionOptions {.bindUi = true, .bindImGui = false});
+		const fs::path saveDir = s.root / L"saves";
+		fs::create_directories(saveDir);
+		WriteBackupConfig(s.root / L"OpenLoader.toml", true, 2u, true);
+		WriteBinaryFile(saveDir / L"Hero.d2s", BuildValidD2s(0x63u, 0x11u));
+		WriteBinaryFile(saveDir / L"SharedStashSoftCoreV2.d2i", BuildValidStash(0x63u, 0x22u));
+		BindAutoBackupSymbols(s, saveDir, false);
+		s.Attach();
+
+		const backup::BackupManager mgr(saveDir);
+		s.hub.gameCreate(1);
+		s.hub.gameDestroy(1);
+		s.hub.gameCreate(2);
+		fake_game::g_charSelectPresent = true;
+		g_fakeSavesIdle.store(true, std::memory_order_release);
+		s.UiFrame(1);
+		CHECK(mgr.ListSnapshots(backup::BackupTargetKind::Character, "Hero").empty());
+		CHECK(mgr.ListSnapshots(backup::BackupTargetKind::SharedStash, "SharedStashSoftCoreV2").empty());
+		s.Stop();
+		CHECK(mgr.ListSnapshots(backup::BackupTargetKind::Character, "Hero").empty());
+		CHECK(mgr.ListSnapshots(backup::BackupTargetKind::SharedStash, "SharedStashSoftCoreV2").empty());
+		CHECK_EQ(s.host.Count("[backup] Auto-backup complete:"), size_t {0});
+	}
+
+	{
+		Session s("settings_ui_auto_backup_shutdown_drain", SessionOptions {.bindUi = true, .bindImGui = false});
+		const fs::path saveDir = s.root / L"saves";
+		fs::create_directories(saveDir);
+		WriteBackupConfig(s.root / L"OpenLoader.toml", true, 2u, true);
+		const auto preFlushD2s    = BuildValidD2s(0x63u, 0x11u);
+		const auto preFlushStash  = BuildValidStash(0x63u, 0x22u);
+		const auto postFlushD2s   = BuildValidD2s(0x63u, 0x66u);
+		const auto postFlushStash = BuildValidStash(0x63u, 0x77u);
+		WriteBinaryFile(saveDir / L"Hero.d2s", preFlushD2s);
+		WriteBinaryFile(saveDir / L"SharedStashSoftCoreV2.d2i", preFlushStash);
+		BindAutoBackupSymbols(s, saveDir, false);
+		s.Attach();
+
+		const backup::BackupManager mgr(saveDir);
+		s.hub.gameCreate(1);
+		s.hub.gameDestroy(1);
+		CHECK(mgr.ListSnapshots(backup::BackupTargetKind::Character, "Hero").empty());
+		CHECK(mgr.ListSnapshots(backup::BackupTargetKind::SharedStash, "SharedStashSoftCoreV2").empty());
+
+		WriteBinaryFile(saveDir / L"Hero.d2s", postFlushD2s);
+		WriteBinaryFile(saveDir / L"SharedStashSoftCoreV2.d2i", postFlushStash);
+		s.Stop();
+
+		const auto charSnaps  = mgr.ListSnapshots(backup::BackupTargetKind::Character, "Hero");
+		const auto stashSnaps = mgr.ListSnapshots(backup::BackupTargetKind::SharedStash, "SharedStashSoftCoreV2");
+		CHECK_EQ(charSnaps.size(), size_t {1});
+		CHECK_EQ(stashSnaps.size(), size_t {1});
+		CHECK(ReadBinaryFile(charSnaps.front().snapshotDir / L"Hero.d2s") == postFlushD2s);
+		CHECK(ReadBinaryFile(stashSnaps.front().snapshotDir / L"SharedStashSoftCoreV2.d2i") == postFlushStash);
+		CHECK_EQ(s.host.Count("[backup] Auto-backup complete:"), size_t {1});
+	}
+
+	{
+		Session s("settings_ui_auto_backup_disabled", SessionOptions {.bindUi = true, .bindImGui = false});
+		const fs::path saveDir = s.root / L"saves";
+		fs::create_directories(saveDir);
+		WriteBackupConfig(s.root / L"OpenLoader.toml", false, 2u, true);
+		WriteBinaryFile(saveDir / L"Hero.d2s", BuildValidD2s(0x63u, 0x11u));
+		WriteBinaryFile(saveDir / L"SharedStashSoftCoreV2.d2i", BuildValidStash(0x63u, 0x22u));
+		BindAutoBackupSymbols(s, saveDir, true);
+		s.Attach();
+
+		const backup::BackupManager mgr(saveDir);
+		fake_game::g_charSelectPresent = true;
+		s.hub.gameCreate(1);
+		s.hub.gameDestroy(1);
+		s.UiFrame(1);
+		s.Stop();
+		CHECK(mgr.ListSnapshots(backup::BackupTargetKind::Character, "Hero").empty());
+		CHECK(mgr.ListSnapshots(backup::BackupTargetKind::SharedStash, "SharedStashSoftCoreV2").empty());
+		CHECK_EQ(s.host.Count("[backup] Auto-backup"), size_t {0});
+	}
+}
+
 }
 
 extern "C" __declspec(dllexport) int __cdecl D2RLTestUiProbe(const char* command, const char* text) {
@@ -2080,6 +2317,8 @@ int main(int argc, char** argv) {
 		{"settings_ui_tab_switch_hides_and_restores_native", SettingsUiTabSwitchHidesAndRestoresNative},
 		{"settings_ui_f10_charselect_toggle", SettingsUiF10CharSelectToggle},
 		{"settings_ui_native_fault_latch", SettingsUiNativeFaultLatch},
+		{"settings_ui_auto_backup_waits_for_frontend_and_saves_idle", SettingsUiAutoBackupWaitsForFrontendAndSavesIdle},
+		{"settings_ui_auto_backup_shutdown_drain_and_reenter_cancel", SettingsUiAutoBackupShutdownDrainAndReenterCancel},
 		{"ui_message_non_matching_skips_bogus_text", UiMessageNonMatchingSkipsBogusText},
 		{"ui_message_bounded_text_read", UiMessageBoundedTextRead},
 		{"ui_message_reader_seh_fault_latch", UiMessageReaderSehFaultLatch}};
