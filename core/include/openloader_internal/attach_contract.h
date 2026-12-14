@@ -132,6 +132,7 @@ struct AttachCheck {
     OL_SNAPSHOT_FIELD(postToGameThread)
     OL_SNAPSHOT_FIELD(vfsRead)
     OL_SNAPSHOT_FIELD(resolveGameSymbol)
+    OL_SNAPSHOT_FIELD(renderAudio)
 #undef OL_SNAPSHOT_FIELD
     copy.structSize = end;
     return copy;

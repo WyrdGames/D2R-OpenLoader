@@ -28,6 +28,7 @@
 #include <cstdint>
 #include <mutex>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 namespace openloader::render_audio {
@@ -96,16 +97,25 @@ public:
     // are kept and re-applied by the next bindBackend.
     void unbindBackend() noexcept;
     bool backendBound() const noexcept;
+    // True when a backend is bound and fills at least one render (audio) callback slot.
+    bool hasRenderCapability() const noexcept;
+    bool hasAudioCapability() const noexcept;
     void setCoreBindings(const CoreBindings& bindings) noexcept;
 
     // ---- Core events -----------------------------------------------------------
 
-    // Remove everything plugin owns, newest first [api.h rule 8].
+    // Close plugin for good and remove everything it owns, newest first [api.h rule 8]. Every later call
+    // of plugin answers OL_ERR_STALE_HANDLE and records nothing, so a retained table cannot recreate state.
     void onPluginUnload(ol_plugin plugin) noexcept;
     // Unit effects end by themselves when their unit goes away.
     void onUnitRemoved(ol_unit_ref unit) noexcept;
     // The event bus reports how many plugins subscribe to OL_EVENT_RENDER_PHASE.
     void setRenderPhaseSubscribers(uint32_t count) noexcept;
+
+    // ---- User base aspect (below every plugin override) [RC-03] ---------------------
+
+    // UI thread once bound; NULL or 0/0 clears, and a host refusal of a new value keeps the old one.
+    ol_result setUserAspect(const ol_aspect_override* aspect) noexcept;
 
     // ---- [render] loader settings [RC-04, RC-10..RC-12] -------------------------
 
@@ -228,6 +238,7 @@ private:
     uint64_t nowMillis() const noexcept;
 
     ol_result checkCall(ol_plugin self, bool uiOnly) const noexcept;
+    bool closedLocked(ol_plugin self) const noexcept; // under mutex_
     ol_result pushOverride(ol_plugin self, Override record, ol_render_override* out) noexcept;
     ol_result updateOverride(ol_plugin self, uint64_t handle, const Override& values) noexcept;
     // Recompute the effective value of kind and hand it to the host. Loops
@@ -259,6 +270,7 @@ private:
     std::vector<Hook> hooks_;
     std::vector<Sound> sounds_;
     std::vector<RateWindow> rates_;
+    std::unordered_set<uint64_t> closedPlugins_;
     uint64_t nextHandle_ = 1;
     uint64_t nextSeq_ = 1;
     uint64_t genCamera_ = 0;
@@ -268,6 +280,9 @@ private:
     uint32_t phaseSubscribers_ = 0;
     bool haveSettings_ = false;
     ol_render_settings settings_{};
+    bool hasUserAspect_ = false;
+    ol_aspect_override userAspect_{};
+    bool hostHoldsAspect_ = false; // outlives unbind, so the next bind can restore stock
     bool soundTableError_ = false;
 };
 

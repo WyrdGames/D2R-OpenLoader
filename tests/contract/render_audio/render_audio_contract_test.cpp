@@ -667,6 +667,255 @@ void test_aspect_override() { // RC-03
     CHECK(!env.fake.hasAspect);
 }
 
+// The host shows num:den, or stock when num is 0 and no record was sent.
+bool shows(const Env& env, uint32_t num, uint32_t den) {
+    return env.fake.hasAspect && env.fake.aspect.numerator == num && env.fake.aspect.denominator == den &&
+           env.fake.aspect.structSize == OL_ASPECT_OVERRIDE_V1_SIZE;
+}
+
+void test_aspect_stacking() { // RC-03
+    Env env;
+    const ol_render_api* r = env.r();
+    ol_render_override low{}, high{}, tie{};
+    ol_aspect_override a = aspect(5, 21, 9);
+    CHECK(r->pushAspect(P1, &a, &high) == OL_OK && shows(env, 21, 9));
+    a = aspect(-5, 4, 3);
+    CHECK(r->pushAspect(P2, &a, &low) == OL_OK && shows(env, 21, 9));
+    a = aspect(5, 32, 9);
+    CHECK(r->pushAspect(P3, &a, &tie) == OL_OK && shows(env, 32, 9)); // same priority: newest wins
+    a = aspect(5, 16, 10);
+    CHECK(r->updateAspect(P1, high, &a) == OL_OK && shows(env, 32, 9)); // an update is not newer
+    a = aspect(6, 16, 10);
+    CHECK(r->updateAspect(P1, high, &a) == OL_OK && shows(env, 16, 10));
+    a = aspect(-9, 16, 10);
+    CHECK(r->updateAspect(P1, high, &a) == OL_OK && shows(env, 32, 9));
+    CHECK(r->removeOverride(P3, tie) == OL_OK && shows(env, 4, 3));
+    CHECK(r->removeOverride(P2, low) == OL_OK && shows(env, 16, 10));
+    CHECK(r->removeOverride(P1, high) == OL_OK && !env.fake.hasAspect);
+}
+
+void test_aspect_pillarbox() { // RC-03
+    Env env;
+    const ol_render_api* r = env.r();
+    ol_aspect_override base = aspect(0, 21, 9);
+    base.flags = OL_ASPECT_PILLARBOX;
+    CHECK(env.svc.setUserAspect(&base) == OL_OK);
+    CHECK(shows(env, 21, 9) && env.fake.aspect.flags == OL_ASPECT_PILLARBOX);
+    ol_render_override o{};
+    ol_aspect_override over = aspect(0, 32, 9);
+    CHECK(r->pushAspect(P1, &over, &o) == OL_OK && env.fake.aspect.flags == 0);
+    over.flags = OL_ASPECT_PILLARBOX;
+    CHECK(r->updateAspect(P1, o, &over) == OL_OK && env.fake.aspect.flags == OL_ASPECT_PILLARBOX);
+    over.flags = 0;
+    CHECK(r->updateAspect(P1, o, &over) == OL_OK && env.fake.aspect.flags == 0);
+    CHECK(r->removeOverride(P1, o) == OL_OK);
+    CHECK(shows(env, 21, 9) && env.fake.aspect.flags == OL_ASPECT_PILLARBOX);
+    base.flags = 0;
+    CHECK(env.svc.setUserAspect(&base) == OL_OK && shows(env, 21, 9) && env.fake.aspect.flags == 0);
+}
+
+void test_aspect_validation() { // RC-03
+    Env env;
+    const ol_render_api* r = env.r();
+    ol_aspect_override base = aspect(0, 21, 9);
+    CHECK(env.svc.setUserAspect(&base) == OL_OK);
+    ol_render_override o{}, none{};
+    ol_aspect_override good = aspect(0, 32, 9);
+    CHECK(r->pushAspect(P1, &good, &o) == OL_OK);
+
+    std::vector<ol_aspect_override> bad = {aspect(0, 0, 1), aspect(0, 1, 0), aspect(0, 1, 5), aspect(0, 9, 1),
+                                           aspect(0, 17, 2)};
+    ol_aspect_override b = aspect(0, 16, 9);
+    b.flags = 0x2u;
+    bad.push_back(b);
+    b = aspect(0, 0, 0);
+    b.flags = 0x2u;
+    bad.push_back(b);
+
+    const int calls = env.fake.aspectCalls;
+    for (const ol_aspect_override& v : bad) {
+        CHECK(r->pushAspect(P1, &v, &none) == OL_ERR_INVALID_ARG);
+        CHECK(r->updateAspect(P1, o, &v) == OL_ERR_INVALID_ARG);
+        CHECK(env.svc.setUserAspect(&v) == OL_ERR_INVALID_ARG);
+    }
+    for (ol_aspect_override v : {aspect(0, 16, 9), aspect(0, 0, 0)}) {
+        v.structSize = OL_ASPECT_OVERRIDE_V1_SIZE - 4;
+        CHECK(r->pushAspect(P1, &v, &none) == OL_ERR_BAD_STRUCT_SIZE);
+        CHECK(r->updateAspect(P1, o, &v) == OL_ERR_BAD_STRUCT_SIZE);
+        CHECK(env.svc.setUserAspect(&v) == OL_ERR_INVALID_ARG);
+    }
+    CHECK(OL_HANDLE_IS_NULL(none));
+    CHECK(env.fake.aspectCalls == calls && shows(env, 32, 9));
+    CHECK(r->removeOverride(P1, o) == OL_OK && shows(env, 21, 9)); // the user base never moved
+
+    // A nonzero reserved is ignored on every input and reaches the host as 0.
+    ol_aspect_override odd = aspect(0, 16, 9);
+    odd.reserved = 77;
+    CHECK(env.svc.setUserAspect(&odd) == OL_OK && shows(env, 16, 9) && env.fake.aspect.reserved == 0);
+    odd = aspect(0, 32, 9);
+    odd.reserved = 1;
+    CHECK(r->pushAspect(P1, &odd, &o) == OL_OK && shows(env, 32, 9) && env.fake.aspect.reserved == 0);
+    odd = aspect(0, 0, 0);
+    odd.reserved = 5;
+    CHECK(r->updateAspect(P1, o, &odd) == OL_OK && shows(env, 0, 0) && env.fake.aspect.reserved == 0);
+    CHECK(r->removeOverride(P1, o) == OL_OK && shows(env, 16, 9) && env.fake.aspect.reserved == 0);
+    CHECK(env.svc.setUserAspect(&base) == OL_OK && shows(env, 21, 9));
+
+    for (const ol_aspect_override& v : {aspect(0, 1, 4), aspect(0, 8, 1)}) {
+        CHECK(r->pushAspect(P1, &v, &o) == OL_OK && shows(env, v.numerator, v.denominator));
+        CHECK(r->removeOverride(P1, o) == OL_OK);
+        CHECK(env.svc.setUserAspect(&v) == OL_OK && shows(env, v.numerator, v.denominator));
+    }
+}
+
+void test_user_aspect() { // RC-03
+    Env env(false);
+    ol_aspect_override base = aspect(100, 21, 9); // its priority never outranks a plugin
+    CHECK(env.svc.setUserAspect(&base) == OL_OK);
+    CHECK(env.fake.aspectCalls == 0);
+    CHECK(env.svc.bindBackend(&env.table, &env.fake) == OL_OK);
+    CHECK(shows(env, 21, 9));
+    const ol_render_api* r = env.r();
+
+    ol_render_override o{};
+    ol_aspect_override over = aspect(-100, 4, 3);
+    CHECK(r->pushAspect(P1, &over, &o) == OL_OK && shows(env, 4, 3));
+    base = aspect(0, 16, 10);
+    CHECK(env.svc.setUserAspect(&base) == OL_OK && shows(env, 4, 3));
+    CHECK(r->removeOverride(P1, o) == OL_OK && shows(env, 16, 10));
+
+    ol_aspect_override stock = aspect(0, 0, 0);
+    CHECK(r->pushAspect(P1, &stock, &o) == OL_OK && shows(env, 0, 0));
+    CHECK(r->removeOverride(P1, o) == OL_OK && shows(env, 16, 10));
+    CHECK(r->pushAspect(P2, &stock, &o) == OL_OK && shows(env, 0, 0));
+    env.svc.onPluginUnload(P2);
+    CHECK(shows(env, 16, 10));
+
+    CHECK(env.svc.setUserAspect(nullptr) == OL_OK && !env.fake.hasAspect);
+    CHECK(env.svc.setUserAspect(&base) == OL_OK && shows(env, 16, 10));
+    CHECK(env.svc.setUserAspect(&stock) == OL_OK && !env.fake.hasAspect);
+}
+
+void test_user_aspect_unload() { // RC-03
+    Env env;
+    const ol_render_api* r = env.r();
+    ol_aspect_override base = aspect(0, 21, 9);
+    CHECK(env.svc.setUserAspect(&base) == OL_OK);
+    ol_render_override o{};
+    ol_aspect_override a = aspect(0, 4, 3);
+    CHECK(r->pushAspect(P1, &a, &o) == OL_OK);
+    a = aspect(1, 32, 9);
+    CHECK(r->pushAspect(P2, &a, &o) == OL_OK && shows(env, 32, 9));
+    env.svc.onPluginUnload(P2);
+    CHECK(shows(env, 4, 3));
+    env.svc.onPluginUnload(P1);
+    CHECK(shows(env, 21, 9));
+    CHECK(env.svc.setUserAspect(nullptr) == OL_OK && !env.fake.hasAspect);
+}
+
+// A record dropped while unbound must not stay on the host after the next bind.
+void test_aspect_rebind_restores_stock() {
+    Env env;
+    ol_aspect_override base = aspect(0, 21, 9);
+    CHECK(env.svc.setUserAspect(&base) == OL_OK);
+    env.svc.unbindBackend();
+    CHECK(env.svc.setUserAspect(nullptr) == OL_OK && shows(env, 21, 9));
+    CHECK(env.svc.bindBackend(&env.table, &env.fake) == OL_OK && !env.fake.hasAspect);
+
+    ol_render_override o{};
+    CHECK(env.r()->pushAspect(P1, &base, &o) == OL_OK && shows(env, 21, 9));
+    env.svc.unbindBackend();
+    env.svc.onPluginUnload(P1);
+    CHECK(env.svc.bindBackend(&env.table, &env.fake) == OL_OK && !env.fake.hasAspect);
+}
+
+void test_aspect_host_refusal() { // RC-03
+    Env env;
+    const ol_render_api* r = env.r();
+    ol_render_override probe{}, none{};
+    ol_aspect_override stock = aspect(-1, 0, 0), a = aspect(0, 21, 9), b = aspect(0, 32, 9);
+    // Stock override on top, then removed: reveals what the service holds below.
+    const auto below = [&] {
+        CHECK(r->pushAspect(P3, &stock, &probe) == OL_OK);
+        CHECK(r->removeOverride(P3, probe) == OL_OK);
+    };
+
+    env.fake.aspectRc = OL_ERR_UNSUPPORTED;
+    CHECK(r->pushAspect(P1, &a, &none) == OL_ERR_UNSUPPORTED && OL_HANDLE_IS_NULL(none));
+    CHECK(env.svc.setUserAspect(&a) == OL_ERR_UNSUPPORTED);
+    env.fake.aspectRc = OL_OK;
+    below();
+    CHECK(!env.fake.hasAspect);
+
+    CHECK(env.svc.setUserAspect(&a) == OL_OK);
+    env.fake.aspectRc = OL_ERR_UNSUPPORTED;
+    CHECK(env.svc.setUserAspect(&b) == OL_ERR_UNSUPPORTED);
+    CHECK(r->pushAspect(P1, &b, &none) == OL_ERR_UNSUPPORTED && OL_HANDLE_IS_NULL(none));
+    env.fake.aspectRc = OL_OK;
+    below();
+    CHECK(shows(env, 21, 9));
+
+    ol_render_override o{};
+    CHECK(r->pushAspect(P1, &b, &o) == OL_OK);
+    env.fake.aspectRc = OL_ERR_UNSUPPORTED;
+    ol_aspect_override c = aspect(0, 4, 3);
+    CHECK(r->updateAspect(P1, o, &c) == OL_ERR_UNSUPPORTED);
+    CHECK(env.svc.setUserAspect(nullptr) == OL_OK); // a clear always takes effect
+    CHECK(env.logged("refused the restored aspect"));
+    env.fake.aspectRc = OL_OK;
+    CHECK(r->pushAspect(P2, &stock, &probe) == OL_OK && shows(env, 32, 9));
+    CHECK(r->removeOverride(P1, o) == OL_OK && shows(env, 0, 0));
+    CHECK(r->removeOverride(P2, probe) == OL_OK && !env.fake.hasAspect);
+
+    Env noSlot(false);
+    noSlot.table.setAspect = nullptr;
+    CHECK(noSlot.svc.bindBackend(&noSlot.table, &noSlot.fake) == OL_OK);
+    CHECK(noSlot.svc.setUserAspect(&a) == OL_ERR_UNSUPPORTED);
+    CHECK(noSlot.svc.setUserAspect(nullptr) == OL_OK);
+    noSlot.table = noSlot.fake.table();
+    CHECK(noSlot.svc.bindBackend(&noSlot.table, &noSlot.fake) == OL_OK && noSlot.fake.aspectCalls == 0);
+}
+
+void test_capabilities() {
+    Env env(false);
+    CHECK(!env.svc.hasRenderCapability() && !env.svc.hasAudioCapability());
+    const ol_render_audio_backend full = env.fake.table();
+    ol_render_audio_backend t{};
+    t.structSize = full.structSize;
+    const auto bound = [&](bool render, bool audio) {
+        CHECK(env.svc.bindBackend(&t, &env.fake) == OL_OK);
+        CHECK(env.svc.hasRenderCapability() == render && env.svc.hasAudioCapability() == audio);
+    };
+    bound(false, false);
+    t.bindCore = full.bindCore;
+    t.setActiveHooks = full.setActiveHooks;
+    bound(false, false);
+
+    const auto only = [&](auto slot, bool render, bool audio) {
+        t = ol_render_audio_backend{};
+        t.structSize = full.structSize;
+        t.*slot = full.*slot;
+        bound(render, audio);
+    };
+    only(&ol_render_audio_backend::setCamera, true, false);
+    only(&ol_render_audio_backend::setVisual, true, false);
+    only(&ol_render_audio_backend::setAspect, true, false);
+    only(&ol_render_audio_backend::attachUnitEffect, true, false);
+    only(&ol_render_audio_backend::detachUnitEffect, true, false);
+    only(&ol_render_audio_backend::getStats, true, false);
+    only(&ol_render_audio_backend::getSettings, true, false);
+    only(&ol_render_audio_backend::playSound, false, true);
+    only(&ol_render_audio_backend::stopSound, false, true);
+    only(&ol_render_audio_backend::lookupSound, false, true);
+    only(&ol_render_audio_backend::getVolumes, false, true);
+    only(&ol_render_audio_backend::getSoundTableInfo, false, true);
+
+    t = full;
+    bound(true, true);
+    env.svc.unbindBackend();
+    CHECK(!env.svc.hasRenderCapability() && !env.svc.hasAudioCapability());
+}
+
 void test_override_host_refusal() {
     Env env;
     const ol_render_api* r = env.r();
@@ -1676,6 +1925,56 @@ void test_plugin_unload() {
     CHECK(!env.fake.hasCamera);
 }
 
+// An unloaded plugin is closed for good: a table it kept records nothing and reaches no host slot.
+void test_closed_plugin_fenced() {
+    Env env;
+    const ol_render_api* r = env.r();
+    const ol_audio_api* a = env.a();
+    ol_render_override kept{};
+    ol_aspect_override wide = aspect(0, 21, 9);
+    CHECK(r->pushAspect(P1, &wide, &kept) == OL_OK);
+    env.svc.onPluginUnload(P1);
+    CHECK(!env.fake.hasAspect);
+
+    const int cameraCalls = env.fake.cameraCalls, visualCalls = env.fake.visualCalls;
+    const int aspectCalls = env.fake.aspectCalls, activeCalls = env.fake.activeCalls;
+    ol_render_override o{};
+    ol_camera_override c = camera(OL_CAMERA_ZOOM, 0, 2.0f);
+    ol_visual_override v = visual(OL_VISUAL_GAMMA, 0, 1.5f);
+    CHECK(r->pushCamera(P1, &c, &o) == OL_ERR_STALE_HANDLE);
+    CHECK(r->pushVisual(P1, &v, &o) == OL_ERR_STALE_HANDLE);
+    CHECK(r->pushAspect(P1, &wide, &o) == OL_ERR_STALE_HANDLE);
+    CHECK(r->updateAspect(P1, kept, &wide) == OL_ERR_STALE_HANDLE);
+    CHECK(OL_HANDLE_IS_NULL(o));
+    ol_unit_effect e{};
+    ol_unit_effect_desc d = effectDesc(unitOf(OL_UNIT_MONSTER, 1), "fx/a");
+    CHECK(r->attachUnitEffect(P1, &d, &e) == OL_ERR_STALE_HANDLE && OL_HANDLE_IS_NULL(e));
+    AssetProbe ap;
+    ColorProbe cp;
+    SoundProbe sp;
+    ol_render_hook h{};
+    ol_sound_hook sh{};
+    CHECK(r->addAssetHook(P1, OL_ASSET_DECIDE_MODEL, 0, assetCb, &ap, &h) == OL_ERR_STALE_HANDLE);
+    CHECK(r->addItemColorHook(P1, 0, colorCb, &cp, &h) == OL_ERR_STALE_HANDLE && OL_HANDLE_IS_NULL(h));
+    CHECK(a->addSoundHook(P1, 0, soundCb, &sp, &sh) == OL_ERR_STALE_HANDLE && OL_HANDLE_IS_NULL(sh));
+    ol_sound s{};
+    ol_sound_desc sd = soundDesc(1, nullptr, nullptr);
+    CHECK(a->play(P1, &sd, &s) == OL_ERR_STALE_HANDLE && OL_HANDLE_IS_NULL(s));
+    CHECK(env.fake.cameraCalls == cameraCalls && env.fake.visualCalls == visualCalls);
+    CHECK(env.fake.aspectCalls == aspectCalls && env.fake.activeCalls == activeCalls);
+    CHECK(env.fake.effects.empty() && env.fake.voices.empty() && !env.fake.hasAspect);
+
+    // Another plugin is untouched.
+    CHECK(r->pushAspect(P2, &wide, &o) == OL_OK && shows(env, 21, 9));
+    CHECK(r->removeOverride(P2, o) == OL_OK);
+
+    // Closed while the host was starting its sound: the sound is stopped and nothing is recorded.
+    env.fake.onPlay = [&] { env.svc.onPluginUnload(P3); };
+    CHECK(a->play(P3, &sd, &s) == OL_ERR_STALE_HANDLE && OL_HANDLE_IS_NULL(s));
+    CHECK(env.fake.voices.empty() && env.fake.stopped.size() == 1);
+    CHECK(a->play(P3, &sd, &s) == OL_ERR_STALE_HANDLE && env.fake.voices.empty());
+}
+
 void test_rebind_reapplies() {
     Env env;
     ol_render_override o{};
@@ -1858,6 +2157,14 @@ const Case kCases[] = {
     {"override_ownership", test_override_ownership},
     {"visual_layering", test_visual_layering},
     {"aspect_override", test_aspect_override},
+    {"aspect_stacking", test_aspect_stacking},
+    {"aspect_pillarbox", test_aspect_pillarbox},
+    {"aspect_validation", test_aspect_validation},
+    {"user_aspect", test_user_aspect},
+    {"user_aspect_unload", test_user_aspect_unload},
+    {"aspect_rebind_restores_stock", test_aspect_rebind_restores_stock},
+    {"aspect_host_refusal", test_aspect_host_refusal},
+    {"capabilities", test_capabilities},
     {"override_host_refusal", test_override_host_refusal},
     {"unit_effects", test_unit_effects},
     {"unit_effects_end_with_unit", test_unit_effects_end_with_unit},
@@ -1882,6 +2189,7 @@ const Case kCases[] = {
     {"reentrant_backend", test_reentrant_backend},
     {"any_thread_reads", test_any_thread_reads},
     {"plugin_unload", test_plugin_unload},
+    {"closed_plugin_fenced", test_closed_plugin_fenced},
     {"rebind_reapplies", test_rebind_reapplies},
     {"register_entry_points", test_register_entry_points},
     {"fakegame_site", test_fakegame_site},

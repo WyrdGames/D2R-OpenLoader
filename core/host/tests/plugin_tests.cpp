@@ -1843,6 +1843,10 @@ struct MiniRegistry final : openloader::internal::Registry {
 };
 struct MiniHost final : openloader::internal::HostServices {
 	openloader::internal::AttachSnapshot snap;
+	const ol_render_audio_backend*       render = nullptr;
+	void*                                userData = nullptr;
+	const ol_render_audio_backend* renderAudio() const noexcept override { return render; }
+	void* hostUserData() const noexcept override { return userData; }
 	const openloader::internal::AttachSnapshot& attach() const noexcept override { return snap; }
 	bool hasLogSink() const noexcept override { return true; }
 	bool hasPostToGameThread() const noexcept override { return false; }
@@ -2008,6 +2012,138 @@ void HostSessionContextDirectory() {
 
 void HostSessionContextDirectoryV1() {
 	CheckHostSessionContext("host_session_context_directory_v1", PluginRoute::PluginDirectory, false);
+}
+
+struct SessionAspectHost {
+	int  calls     = 0;
+	bool hasAspect = false;
+	ol_aspect_override last {};
+	void* aspectUserData = nullptr;
+	void* bindUserData   = nullptr;
+};
+SessionAspectHost g_sessionAspect;
+
+int32_t OL_CALL SessionFakeSetAspect(const ol_aspect_override* aspect, void* userData) OL_NOEXCEPT {
+	++g_sessionAspect.calls;
+	g_sessionAspect.aspectUserData = userData;
+	g_sessionAspect.hasAspect = aspect != nullptr;
+	g_sessionAspect.last      = aspect != nullptr ? *aspect : ol_aspect_override {};
+	return OL_OK;
+}
+
+int32_t OL_CALL SessionFakeBindCore(const ol_render_audio_core_hooks*, void*, void* userData) OL_NOEXCEPT {
+	g_sessionAspect.bindUserData = userData;
+	return OL_OK;
+}
+
+// [RC-03] A HostSession over a host that may lend a render backend, with OpenLoader.toml's [render] section.
+struct RenderSessionRig {
+	Game         game;
+	fs::path     hostToml;
+	std::string  hostTomlUtf8;
+	MiniRegistry registry;
+	MiniHost     hostServices;
+	MiniHub      hub;
+	MiniQueues   queues;
+	ol_render_audio_backend backend {};
+	int          hostContext = 0; // stands in for ol_host_services.userData
+
+	RenderSessionRig(const std::string& name, const std::string& renderToml, bool lendBackend) : game(name) {
+		SetEnvironmentVariableW(L"OPENLOADER_GAME_DIR", nullptr);
+		SetEnvironmentVariableW(L"OPENLOADER_ACTIVE_MOD", nullptr);
+		hostToml = game.root / L"OpenLoader.toml";
+		{
+			std::ofstream out(hostToml, std::ios::binary | std::ios::trunc);
+			out << renderToml;
+		}
+		hostTomlUtf8 = Utf8(hostToml);
+		hostServices.snap.configPath = hostTomlUtf8;
+		registry.publish(openloader::internal::ComponentId::LifecycleHub, 1, &hub);
+		registry.publish(openloader::internal::ComponentId::ThreadQueues, 1, &queues);
+		backend.structSize = OL_RENDER_AUDIO_BACKEND_V1_SIZE;
+		backend.bindCore   = SessionFakeBindCore;
+		backend.setAspect  = SessionFakeSetAspect;
+		hostServices.userData = &hostContext;
+		if (lendBackend) hostServices.render = &backend;
+		g_sessionAspect = SessionAspectHost {};
+	}
+};
+
+ol_result QueryRender(HostSession& session, const ol_render_api** out = nullptr) {
+	const void* table = nullptr;
+	const ol_result result =
+	    session.CoreRef().OpenApi().Table().queryService(ol_plugin {1}, OL_SERVICE_RENDER, OL_RENDER_VERSION, &table);
+	if (out != nullptr) *out = static_cast<const ol_render_api*>(table);
+	return result;
+}
+
+// Link hands the host the [render] aspect at once; the first UI frame fixes the render thread; Unlink restores stock.
+void HostSessionRenderAspect() {
+	RenderSessionRig rig("host_session_render_aspect", "[render]\naspect = \"ultrawide\"\naspect_pillarbox_ui = true\n", true);
+	{
+		HostSession session(rig.registry, rig.hostServices.snap, rig.hostServices);
+		CHECK(session.Settings().render.aspectNumerator == 8u && session.Settings().render.aspectDenominator == 1u);
+		CHECK(session.Link());
+		CHECK(g_sessionAspect.hasAspect);
+		CHECK_EQ(g_sessionAspect.last.numerator, 8u);
+		CHECK_EQ(g_sessionAspect.last.denominator, 1u);
+		CHECK_EQ(g_sessionAspect.last.flags, OL_ASPECT_PILLARBOX);
+		// ol_host_services.userData reaches the backend unchanged.
+		CHECK(g_sessionAspect.bindUserData == &rig.hostContext);
+		CHECK(g_sessionAspect.aspectUserData == &rig.hostContext);
+		CHECK((session.CoreRef().OpenApi().Capabilities() & OL_CAP_RENDER) != 0);
+		const ol_render_api* render = nullptr;
+		CHECK_EQ(QueryRender(session, &render), OL_OK);
+		CHECK(render != nullptr);
+		if (render == nullptr) return;
+
+		ol_aspect_override pushed {};
+		pushed.structSize  = OL_ASPECT_OVERRIDE_V1_SIZE;
+		pushed.numerator   = 21;
+		pushed.denominator = 9;
+		ol_render_override record {};
+		ol_result worker = OL_ERR_INTERNAL;
+		std::thread([&] { worker = render->pushAspect(ol_plugin {2}, &pushed, &record); }).join();
+		CHECK_EQ(worker, OL_OK);
+		CHECK_EQ(g_sessionAspect.last.numerator, 21u);
+		for (auto* sink : rig.hub.sinks) sink->onUiFrame(1);
+		std::thread([&] { worker = render->removeOverride(ol_plugin {2}, record); }).join();
+		CHECK_EQ(worker, OL_ERR_WRONG_THREAD);
+		CHECK_EQ(render->removeOverride(ol_plugin {2}, record), OL_OK);
+		CHECK_EQ(g_sessionAspect.last.numerator, 8u);
+
+		session.Unlink();
+		CHECK(!g_sessionAspect.hasAspect);
+		CHECK_EQ(QueryRender(session), OL_ERR_UNSUPPORTED);
+		CHECK((session.CoreRef().OpenApi().Capabilities() & OL_CAP_RENDER) == 0);
+		const int calls = g_sessionAspect.calls;
+		CHECK_EQ(render->pushAspect(ol_plugin {2}, &pushed, &record), OL_ERR_UNSUPPORTED);
+		CHECK_EQ(g_sessionAspect.calls, calls);
+	}
+	CHECK(!g_sessionAspect.hasAspect);
+}
+
+// A stock [render] section hands the host no aspect of its own.
+void HostSessionRenderStock() {
+	RenderSessionRig rig("host_session_render_stock", "[render]\naspect = \"stock\"\naspect_pillarbox_ui = true\n", true);
+	HostSession session(rig.registry, rig.hostServices.snap, rig.hostServices);
+	CHECK(session.Link());
+	CHECK(!g_sessionAspect.hasAspect);
+	CHECK_EQ(QueryRender(session), OL_OK);
+	session.Unlink();
+	CHECK(!g_sessionAspect.hasAspect);
+}
+
+// Without a host render backend the session links, and the render table is not served.
+void HostSessionRenderNoBackend() {
+	RenderSessionRig rig("host_session_render_no_backend", "[render]\naspect = \"ultrawide\"\n", false);
+	HostSession session(rig.registry, rig.hostServices.snap, rig.hostServices);
+	CHECK(session.Link());
+	CHECK_EQ(QueryRender(session), OL_ERR_UNSUPPORTED);
+	CHECK((session.CoreRef().OpenApi().Capabilities() & (OL_CAP_RENDER | OL_CAP_AUDIO)) == 0);
+	CHECK_EQ(g_sessionAspect.calls, 0);
+	session.Unlink();
+	CHECK_EQ(g_sessionAspect.calls, 0);
 }
 
 void HostSessionOpenLifecycle() {
@@ -2841,6 +2977,9 @@ int main(int argc, char** argv) {
 		{"open_api_unload_fault", OpenApiUnloadFault},
 		{"open_api_capabilities", OpenApiCapabilities},
 		{"host_session_open_lifecycle", HostSessionOpenLifecycle},
+		{"host_session_render_aspect", HostSessionRenderAspect},
+		{"host_session_render_stock", HostSessionRenderStock},
+		{"host_session_render_no_backend", HostSessionRenderNoBackend},
 		{"host_session_context_scopes", HostSessionContextScopes},
 		{"host_session_context_scopes_v1", HostSessionContextScopesV1},
 		{"host_session_context_directory", HostSessionContextDirectory},

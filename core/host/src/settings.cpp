@@ -4,6 +4,8 @@
 #include <openloader/core/settings.h>
 #include <openloader/core/log.h>
 
+#include <charconv>
+
 namespace openloader::core {
 
 namespace {
@@ -19,6 +21,45 @@ bool ParseLogLevel(std::string_view text, LoaderLogLevel& out) noexcept {
 	if (text == "debug") { out = LoaderLogLevel::Debug; return true; }
 	if (text == "trace") { out = LoaderLogLevel::Trace; return true; }
 	return false;
+}
+
+bool ParsePositive(std::string_view text, uint32_t& out) noexcept {
+	const char* const end    = text.data() + text.size();
+	const auto [next, error] = std::from_chars(text.data(), end, out);
+	return error == std::errc {} && next == end && out != 0;
+}
+
+// Leaves `out` untouched when the text is not an aspect.
+bool ParseAspect(std::string_view text, RenderSettings& out) {
+	constexpr std::string_view kSpace = " \t\r\n\f\v";
+	const size_t first = text.find_first_not_of(kSpace);
+	std::string  word(first == std::string_view::npos ? std::string_view {} : text.substr(first, text.find_last_not_of(kSpace) - first + 1));
+	for (char& c : word) {
+		if (c >= 'A' && c <= 'Z') {
+			c = static_cast<char>(c - 'A' + 'a');
+		}
+	}
+
+	uint32_t numerator = 0;
+	uint32_t denominator = 0;
+	if (word == "ultrawide" || word == "unclamped") {
+		numerator   = 8;
+		denominator = 1;
+	} else if (!word.empty() && word != "stock") {
+		const std::string_view ratio(word);
+		const size_t           colon = ratio.find(':');
+		if (colon == std::string_view::npos || !ParsePositive(ratio.substr(0, colon), numerator)
+		    || !ParsePositive(ratio.substr(colon + 1), denominator)) {
+			return false;
+		}
+		// 1:4 <= ratio <= 8:1
+		if (uint64_t {numerator} * 4 < denominator || numerator > uint64_t {denominator} * 8) {
+			return false;
+		}
+	}
+	out.aspectNumerator   = numerator;
+	out.aspectDenominator = denominator;
+	return true;
 }
 
 }
@@ -198,6 +239,18 @@ HostSettings ParseHostSettings(const ConfigDocument& document, const std::filesy
 		settings.backupIncludeSharedStashes = includeShared.value;
 	} else {
 		note("backup.include_shared_stashes", includeShared.status);
+	}
+	if (const auto aspect = document.GetString("render.aspect"); aspect.ok()) {
+		if (!ParseAspect(aspect.value, settings.render)) {
+			Warn(settings, "render.aspect: invalid aspect '" + aspect.value + "'; using the default");
+		}
+	} else {
+		note("render.aspect", aspect.status);
+	}
+	if (const auto pillarbox = document.GetBool("render.aspect_pillarbox_ui"); pillarbox.ok()) {
+		settings.render.aspectPillarboxUi = pillarbox.value;
+	} else {
+		note("render.aspect_pillarbox_ui", pillarbox.status);
 	}
 	return settings;
 }
