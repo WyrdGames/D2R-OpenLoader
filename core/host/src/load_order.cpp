@@ -1,5 +1,7 @@
+#include <openloader/core/config.h>
 #include <openloader/core/load_order.h>
 #include <openloader/core/plugin_id.h>
+#include <openloader/core/settings.h>
 
 #include <algorithm>
 #include <optional>
@@ -160,6 +162,33 @@ ModLoaderTomlResult ParseModLoaderToml(std::string_view text) {
 
 LoadOrderParseResult ParseLoadOrderToml(std::string_view text) {
 	return ParseModLoaderToml(text).loadOrder;
+}
+
+GlobalLoaderTomlResult ParseGlobalLoaderToml(std::string_view tomlText) {
+	GlobalLoaderTomlResult result;
+	const ConfigDocument   document = ConfigDocument::Parse(tomlText);
+	if (!document.ok()) {
+		result.warnings.push_back(document.error());
+		return result;
+	}
+
+	const auto note = [&](std::string_view key, ConfigStatus status) {
+		if (status != ConfigStatus::Missing) {
+			result.warnings.push_back(std::string(key) + ": " + DescribeConfigStatus(status) + "; ignored");
+		}
+	};
+
+	if (const auto allowMod = document.GetBool("d2rloader.advanced.allow_mod_extensions"); allowMod.ok()) {
+		result.allowModExtensions = allowMod.value;
+	} else {
+		note("d2rloader.advanced.allow_mod_extensions", allowMod.status);
+	}
+	if (const auto pool = document.GetInt("d2rloader.advanced.entity_pool_mb"); pool.ok()) {
+		result.entityPoolMb = ClampEntityPoolMb("d2rloader.advanced.entity_pool_mb", pool.value, result.warnings);
+	} else {
+		note("d2rloader.advanced.entity_pool_mb", pool.status);
+	}
+	return result;
 }
 
 CandidateSelection SelectAndOrderCandidates(const std::vector<OrderCandidate>& candidates,

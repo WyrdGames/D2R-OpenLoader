@@ -85,6 +85,11 @@ struct AttachSnapshot {
     std::string_view manifestPath;
     std::string_view configPath;
     std::string_view pluginDir;
+    const char* gameVersion = nullptr; // null when the host gave none
+    const char* gameBuild = nullptr;   // null when the host gave none
+    uint32_t dataBuildNumber = 0;
+    uint32_t launchPlatform = 0;
+    uint32_t runtimeFlags = 0;
 };
 
 // The host services as one interface. Implemented by M-L1 over the

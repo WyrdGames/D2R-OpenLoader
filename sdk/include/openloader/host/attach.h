@@ -236,6 +236,12 @@ typedef struct ol_host_attach_info {
     const char* imageHash;     /* SHA-256 identifying the hosted image, as 64
                                   lowercase hex digits; NULL or "" = none.
                                   Host-supplied; the core never computes it. */
+    const char* gameVersion;      /* Detected game data version string (e.g. from .build.info) or profile fallback; NULL or "" = unknown */
+    const char* gameBuild;        /* Detected game data build name string or profile fallback; NULL or "" = unknown */
+    uint32_t dataBuildNumber;     /* Numeric active game/data build number; 0 = unknown */
+    uint32_t launchPlatform;      /* Launch platform identifier; 0 = unspecified */
+    uint32_t runtimeFlags;        /* Runtime flag bitmask; 0 = none */
+    uint32_t reserved0;           /* must be 0; pads trailing fields to 8-byte boundary */
 } ol_host_attach_info;
 
 typedef struct ol_host_services {

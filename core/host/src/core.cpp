@@ -958,6 +958,9 @@ LoadReport Core::LoadPluginDirectory(const DirectoryLoadRequest& request) {
 	env.buildName              = request.buildName;
 	env.buildVersion           = request.buildVersion;
 	env.exeBase                = request.imageBase;
+	env.runtimeFlags           = request.runtimeFlags;
+	env.launchPlatform         = request.launchPlatform;
+	env.modDataVersionBuild    = request.modDataVersionBuild;
 
 	const EnumerationResult files = EnumeratePluginDlls(request.pluginDirectory);
 	if (!files.ok) {

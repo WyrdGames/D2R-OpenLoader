@@ -151,6 +151,9 @@ struct DirectoryLoadRequest {
 	uintptr_t                                       imageBase = 0;
 	std::string                                     buildName;
 	std::string                                     buildVersion;
+	uint32_t                                        runtimeFlags        = 0;
+	uint32_t                                        launchPlatform      = 0;
+	uint32_t                                        modDataVersionBuild = 0;
 };
 
 struct LoadedPlugin {

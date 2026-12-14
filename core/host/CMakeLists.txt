@@ -289,6 +289,10 @@ set(OPENLOADER_PLUGIN_SCENARIOS
     open_api_unload_fault
     open_api_capabilities
     host_session_open_lifecycle
+    host_session_context_scopes
+    host_session_context_scopes_v1
+    host_session_context_directory
+    host_session_context_directory_v1
     scoped_requires_default_order
     scoped_open_api_requires
     scoped_requires_explicit_load_order

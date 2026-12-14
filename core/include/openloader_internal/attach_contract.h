@@ -94,6 +94,9 @@ struct AttachCheck {
     if (services->reserved != 0) {
         return {OL_ERR_INVALID_ARG, "ol_host_services.reserved must be 0"};
     }
+    if (OL_STRUCT_HAS_FIELD(info, ol_host_attach_info, reserved0) && info->reserved0 != 0) {
+        return {OL_ERR_INVALID_ARG, "ol_host_attach_info.reserved0 must be 0"};
+    }
     if (info->moduleBase == nullptr || info->moduleSize == 0) {
         return {OL_ERR_INVALID_ARG, "moduleBase/moduleSize missing"};
     }

@@ -43,6 +43,25 @@ struct UseRecord {
 	OwnerUse use;
 };
 
+AttachBuildMetadata ReadBuildMetadata(const internal::AttachSnapshot& attach) {
+	AttachBuildMetadata meta;
+	meta.buildVersion        = attach.gameVersion != nullptr ? attach.gameVersion : "";
+	meta.buildName           = attach.gameBuild != nullptr ? attach.gameBuild : "";
+	meta.runtimeFlags        = attach.runtimeFlags;
+	meta.launchPlatform      = attach.launchPlatform;
+	meta.modDataVersionBuild = attach.dataBuildNumber;
+	return meta;
+}
+
+void LogBuildMetadata(LogSink& log, const AttachBuildMetadata& meta) {
+	if (meta.buildVersion.empty() && meta.buildName.empty() && meta.modDataVersionBuild == 0) {
+		return;
+	}
+	const std::string dataBuild = meta.modDataVersionBuild != 0 ? std::to_string(meta.modDataVersionBuild) : "?";
+	log.Write(LogLevel::Info, "OL-CONTEXT-META version=" + (meta.buildVersion.empty() ? "?" : meta.buildVersion)
+	                              + " build=" + (meta.buildName.empty() ? "?" : meta.buildName) + " data_build=" + dataBuild);
+}
+
 const char* TooltipAnchorName(D2RL::SharedEvents::ItemTooltipAnchor anchor) noexcept {
 	switch (anchor) {
 		case D2RL::SharedEvents::ItemTooltipAnchor::None:              return nullptr;
@@ -448,6 +467,8 @@ int32_t HostSession::loadAll() noexcept {
 		for (const std::string& warning : launch.warnings) {
 			log_.Write(LogLevel::Warn, warning);
 		}
+		const AttachBuildMetadata buildMeta = ReadBuildMetadata(attach_);
+		LogBuildMetadata(log_, buildMeta);
 		if (!launch.gameDirectory.empty()) {
 			LoadScopes(launch);
 			return OL_OK;
@@ -469,7 +490,12 @@ int32_t HostSession::loadAll() noexcept {
 		request.loadOrder       = settings_.loadOrder;
 		request.dependencies    = settings_.dependencies;
 		request.imageBase       = attach_.moduleBase;
-		report_                 = core_->LoadPluginDirectory(request);
+		request.buildVersion        = buildMeta.buildVersion;
+		request.buildName           = buildMeta.buildName;
+		request.runtimeFlags        = buildMeta.runtimeFlags;
+		request.launchPlatform      = buildMeta.launchPlatform;
+		request.modDataVersionBuild = buildMeta.modDataVersionBuild;
+		report_                     = core_->LoadPluginDirectory(request);
 		return OL_OK;
 	} catch (...) {
 		return OL_ERR_INTERNAL;
@@ -477,7 +503,7 @@ int32_t HostSession::loadAll() noexcept {
 }
 
 void HostSession::LoadScopes(const LaunchScope& launch) {
-	const StartupSettings startup = ReadStartupSettings(launch, settings_, attach_.moduleBase);
+	const StartupSettings startup = ReadStartupSettings(launch, settings_, attach_.moduleBase, ReadBuildMetadata(attach_));
 	for (const std::string& warning : startup.warnings) {
 		log_.Write(LogLevel::Warn, warning);
 	}

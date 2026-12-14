@@ -1822,100 +1822,193 @@ void OpenApiCapabilities() {
 #endif
 }
 
-void HostSessionOpenLifecycle() {
-	struct MiniRegistry final : openloader::internal::Registry {
-		std::map<openloader::internal::ComponentId, std::pair<uint32_t, void*>> entries;
-		bool publish(openloader::internal::ComponentId id, uint32_t version, void* iface) noexcept override {
-			if (iface == nullptr || entries.contains(id)) return false;
-			entries[id] = {version, iface};
-			return true;
-		}
-		void* find(openloader::internal::ComponentId id, uint32_t minVersion) const noexcept override {
-			const auto it = entries.find(id);
-			return it != entries.end() && it->second.first >= minVersion ? it->second.second : nullptr;
-		}
-		void withdraw(openloader::internal::ComponentId id) noexcept override { entries.erase(id); }
-		void setCapability(openloader::internal::Capability, openloader::internal::Availability, const char*) noexcept override {}
-		openloader::internal::Availability capability(openloader::internal::Capability) const noexcept override {
-			return openloader::internal::Availability::Available;
-		}
-		const char* capabilityDetail(openloader::internal::Capability) const noexcept override { return ""; }
-	};
-	struct MiniHost final : openloader::internal::HostServices {
-		openloader::internal::AttachSnapshot snap;
-		const openloader::internal::AttachSnapshot& attach() const noexcept override { return snap; }
-		bool hasLogSink() const noexcept override { return true; }
-		bool hasPostToGameThread() const noexcept override { return false; }
-		bool hasVfsRead() const noexcept override { return false; }
-		bool hasGameSymbols() const noexcept override { return false; }
-		int32_t resolveGameSymbol(const char*, ol_symbol_kind_t, uint64_t*) noexcept override { return OL_SYM_NOT_FOUND; }
-		void log(ol_log_level_t, const char*, const char*) noexcept override {}
-		int32_t postToGameThread(ol_task_fn, void*) noexcept override { return OL_ERR_UNAVAILABLE; }
-		int32_t vfsRead(const char*, void*, size_t, size_t*) noexcept override { return OL_ERR_UNAVAILABLE; }
-	};
-	struct MiniHub final : openloader::internal::LifecycleHub {
-		std::vector<openloader::internal::LifecycleSink*> sinks;
-		bool down = false;
-		bool addSink(openloader::internal::LifecycleSink& s) noexcept override {
-			sinks.push_back(&s);
-			return true;
-		}
-		void removeSink(openloader::internal::LifecycleSink& s) noexcept override { std::erase(sinks, &s); }
-		bool shutdownRequested() const noexcept override { return down; }
-	};
-	struct MiniQueues final : openloader::internal::ThreadQueues {
-		std::vector<openloader::internal::Task> game;
-		std::vector<openloader::internal::Task> ui;
+struct MiniRegistry final : openloader::internal::Registry {
+	std::map<openloader::internal::ComponentId, std::pair<uint32_t, void*>> entries;
+	bool publish(openloader::internal::ComponentId id, uint32_t version, void* iface) noexcept override {
+		if (iface == nullptr || entries.contains(id)) return false;
+		entries[id] = {version, iface};
+		return true;
+	}
+	void* find(openloader::internal::ComponentId id, uint32_t minVersion) const noexcept override {
+		const auto it = entries.find(id);
+		return it != entries.end() && it->second.first >= minVersion ? it->second.second : nullptr;
+	}
+	void withdraw(openloader::internal::ComponentId id) noexcept override { entries.erase(id); }
+	void setCapability(openloader::internal::Capability, openloader::internal::Availability, const char*) noexcept override {}
+	openloader::internal::Availability capability(openloader::internal::Capability) const noexcept override {
+		return openloader::internal::Availability::Available;
+	}
+	const char* capabilityDetail(openloader::internal::Capability) const noexcept override { return ""; }
+};
+struct MiniHost final : openloader::internal::HostServices {
+	openloader::internal::AttachSnapshot snap;
+	const openloader::internal::AttachSnapshot& attach() const noexcept override { return snap; }
+	bool hasLogSink() const noexcept override { return true; }
+	bool hasPostToGameThread() const noexcept override { return false; }
+	bool hasVfsRead() const noexcept override { return false; }
+	bool hasGameSymbols() const noexcept override { return false; }
+	int32_t resolveGameSymbol(const char*, ol_symbol_kind_t, uint64_t*) noexcept override { return OL_SYM_NOT_FOUND; }
+	void log(ol_log_level_t, const char*, const char*) noexcept override {}
+	int32_t postToGameThread(ol_task_fn, void*) noexcept override { return OL_ERR_UNAVAILABLE; }
+	int32_t vfsRead(const char*, void*, size_t, size_t*) noexcept override { return OL_ERR_UNAVAILABLE; }
+};
+struct MiniHub final : openloader::internal::LifecycleHub {
+	std::vector<openloader::internal::LifecycleSink*> sinks;
+	bool down = false;
+	bool addSink(openloader::internal::LifecycleSink& s) noexcept override {
+		sinks.push_back(&s);
+		return true;
+	}
+	void removeSink(openloader::internal::LifecycleSink& s) noexcept override { std::erase(sinks, &s); }
+	bool shutdownRequested() const noexcept override { return down; }
+};
+struct MiniQueues final : openloader::internal::ThreadQueues {
+	std::vector<openloader::internal::Task> game;
+	std::vector<openloader::internal::Task> ui;
 
-		~MiniQueues() override { shutdown(); }
-		bool isGameThread() const noexcept override { return true; }
-		bool isUiThread() const noexcept override { return true; }
-		openloader::internal::QueueStatus postToGame(const openloader::internal::Task& task) noexcept override {
-			if (task.fn == nullptr) return openloader::internal::QueueStatus::InvalidArgument;
-			game.push_back(task);
-			return openloader::internal::QueueStatus::Accepted;
+	~MiniQueues() override { shutdown(); }
+	bool isGameThread() const noexcept override { return true; }
+	bool isUiThread() const noexcept override { return true; }
+	openloader::internal::QueueStatus postToGame(const openloader::internal::Task& task) noexcept override {
+		if (task.fn == nullptr) return openloader::internal::QueueStatus::InvalidArgument;
+		game.push_back(task);
+		return openloader::internal::QueueStatus::Accepted;
+	}
+	openloader::internal::QueueStatus postToUi(const openloader::internal::Task& task) noexcept override {
+		if (task.fn == nullptr) return openloader::internal::QueueStatus::InvalidArgument;
+		ui.push_back(task);
+		return openloader::internal::QueueStatus::Accepted;
+	}
+	openloader::internal::ThreadRoleLatch::Result enterCallback(openloader::internal::ThreadRole) noexcept override {
+		return openloader::internal::ThreadRoleLatch::Result::Matched;
+	}
+	size_t drain(openloader::internal::ThreadRole role) noexcept override {
+		auto& queue = role == openloader::internal::ThreadRole::Game ? game : ui;
+		std::vector<openloader::internal::Task> batch;
+		batch.swap(queue);
+		for (const auto& task : batch) {
+			task.fn(task.context, openloader::internal::TaskDisposition::Run);
 		}
-		openloader::internal::QueueStatus postToUi(const openloader::internal::Task& task) noexcept override {
-			if (task.fn == nullptr) return openloader::internal::QueueStatus::InvalidArgument;
-			ui.push_back(task);
-			return openloader::internal::QueueStatus::Accepted;
-		}
-		openloader::internal::ThreadRoleLatch::Result enterCallback(openloader::internal::ThreadRole) noexcept override {
-			return openloader::internal::ThreadRoleLatch::Result::Matched;
-		}
-		size_t drain(openloader::internal::ThreadRole role) noexcept override {
-			auto& queue = role == openloader::internal::ThreadRole::Game ? game : ui;
-			std::vector<openloader::internal::Task> batch;
-			batch.swap(queue);
-			for (const auto& task : batch) {
-				task.fn(task.context, openloader::internal::TaskDisposition::Run);
-			}
-			return batch.size();
-		}
-		void cancelOwner(openloader::internal::OwnerToken owner) noexcept override {
-			for (auto* queue : {&game, &ui}) {
-				std::vector<openloader::internal::Task> keep;
-				for (const auto& task : *queue) {
-					if (task.owner == owner) {
-						task.fn(task.context, openloader::internal::TaskDisposition::Cancelled);
-					} else {
-						keep.push_back(task);
-					}
-				}
-				*queue = std::move(keep);
-			}
-		}
-		void shutdown() noexcept override {
-			for (auto* queue : {&game, &ui}) {
-				std::vector<openloader::internal::Task> batch;
-				batch.swap(*queue);
-				for (const auto& task : batch) {
+		return batch.size();
+	}
+	void cancelOwner(openloader::internal::OwnerToken owner) noexcept override {
+		for (auto* queue : {&game, &ui}) {
+			std::vector<openloader::internal::Task> keep;
+			for (const auto& task : *queue) {
+				if (task.owner == owner) {
 					task.fn(task.context, openloader::internal::TaskDisposition::Cancelled);
+				} else {
+					keep.push_back(task);
 				}
 			}
+			*queue = std::move(keep);
 		}
-	};
+	}
+	void shutdown() noexcept override {
+		for (auto* queue : {&game, &ui}) {
+			std::vector<openloader::internal::Task> batch;
+			batch.swap(*queue);
+			for (const auto& task : batch) {
+				task.fn(task.context, openloader::internal::TaskDisposition::Cancelled);
+			}
+		}
+	}
+};
 
+// Binds every ABI plugin; HostSession loads none without an adapter.
+struct MiniAdapter final : openloader::internal::compat::CompatAdapter {
+	bool supportsAbi(uint32_t) const noexcept override { return true; }
+	bool bindPlugin(const openloader::internal::compat::PluginBinding&) noexcept override { return true; }
+	void unbindPlugin(const void*) noexcept override {}
+	bool findBinding(const void*, openloader::internal::compat::PluginBinding&) const noexcept override { return false; }
+	openloader::internal::compat::QueryResult query(const void*, uint32_t, uint32_t, const void** service) noexcept override {
+		if (service != nullptr) *service = nullptr;
+		return openloader::internal::compat::QueryResult::Unavailable;
+	}
+	void resetSession() noexcept override {}
+};
+
+enum class PluginRoute { GameScopes, PluginDirectory };
+
+// Loads the ABI 4 fixture through a HostSession and checks the build metadata in the context it received.
+void CheckHostSessionContext(const std::string& name, PluginRoute route, bool hostReportsBuild) {
+	const bool scopes = route == PluginRoute::GameScopes;
+	Game       game(name);
+	const fs::path plugins = game.root / L"plugins";
+	fs::create_directories(plugins);
+	if (scopes) {
+		game.Put(FIXTURE_DLL_good, LoadScope::Mod, L"good.dll");
+	} else {
+		openloader::test::CopyFile(FIXTURE_DLL_good, plugins / L"good.dll");
+	}
+	SetEnvironmentVariableW(L"OPENLOADER_GAME_DIR", scopes ? game.root.c_str() : nullptr);
+	SetEnvironmentVariableW(L"OPENLOADER_ACTIVE_MOD", scopes ? L"testmod" : nullptr);
+
+	MiniRegistry registry;
+	MiniHost     hostServices;
+	MiniHub      hub;
+	MiniQueues   queues;
+	MiniAdapter  adapter;
+	registry.publish(openloader::internal::ComponentId::LifecycleHub, 1, &hub);
+	registry.publish(openloader::internal::ComponentId::ThreadQueues, 1, &queues);
+	registry.publish(openloader::internal::ComponentId::CompatAdapter, 1,
+	                 static_cast<openloader::internal::compat::CompatAdapter*>(&adapter));
+
+	const std::string pluginDirUtf8 = Utf8(plugins);
+	if (!scopes) {
+		hostServices.snap.pluginDir = pluginDirUtf8;
+	}
+	if (hostReportsBuild) {
+		hostServices.snap.gameVersion     = "9.9.10001";
+		hostServices.snap.gameBuild       = "10001";
+		hostServices.snap.dataBuildNumber = 10001u;
+		hostServices.snap.launchPlatform  = 3u;
+		hostServices.snap.runtimeFlags    = 0x12u;
+	}
+
+	HostSession session(registry, hostServices.snap, hostServices);
+	CHECK(session.Link());
+	CHECK_EQ(session.loadAll(), OL_OK);
+
+	const auto loaded = session.CoreRef().LoadedPlugins();
+	const auto good   = FindLoaded(loaded, "good.plugin");
+	CHECK(good.has_value());
+	const D2RL::PluginContext* context = good->context;
+	CHECK_EQ(context->abiVersion, 4u);
+	if (hostReportsBuild) {
+		CHECK(context->buildVersion != nullptr && context->buildName != nullptr);
+		CHECK_EQ(std::string(context->buildVersion), std::string("9.9.10001"));
+		CHECK_EQ(std::string(context->buildName), std::string("10001"));
+		CHECK_EQ(context->modDataVersionBuild, 10001u);
+		CHECK_EQ(context->launchPlatform, 3u);
+		CHECK_EQ(context->runtimeFlags, 0x12u);
+	} else {
+		CHECK(context->buildVersion == nullptr);
+		CHECK(context->buildName == nullptr);
+		CHECK_EQ(context->modDataVersionBuild, 0u);
+		CHECK_EQ(context->launchPlatform, 0u);
+		CHECK_EQ(context->runtimeFlags, 0u);
+	}
+	session.Unlink();
+}
+
+void HostSessionContextScopes() {
+	CheckHostSessionContext("host_session_context_scopes", PluginRoute::GameScopes, true);
+}
+
+void HostSessionContextScopesV1() {
+	CheckHostSessionContext("host_session_context_scopes_v1", PluginRoute::GameScopes, false);
+}
+
+void HostSessionContextDirectory() {
+	CheckHostSessionContext("host_session_context_directory", PluginRoute::PluginDirectory, true);
+}
+
+void HostSessionContextDirectoryV1() {
+	CheckHostSessionContext("host_session_context_directory_v1", PluginRoute::PluginDirectory, false);
+}
+
+void HostSessionOpenLifecycle() {
 	Game game("host_session_open_lifecycle");
 	const fs::path plugins = game.root / L"plugins";
 	fs::create_directories(plugins);
@@ -2501,6 +2594,10 @@ int main(int argc, char** argv) {
 		{"open_api_unload_fault", OpenApiUnloadFault},
 		{"open_api_capabilities", OpenApiCapabilities},
 		{"host_session_open_lifecycle", HostSessionOpenLifecycle},
+		{"host_session_context_scopes", HostSessionContextScopes},
+		{"host_session_context_scopes_v1", HostSessionContextScopesV1},
+		{"host_session_context_directory", HostSessionContextDirectory},
+		{"host_session_context_directory_v1", HostSessionContextDirectoryV1},
 		{"scoped_requires_default_order", ScopedRequiresDefaultOrder},
 		{"scoped_open_api_requires", ScopedOpenApiRequires},
 		{"scoped_requires_explicit_load_order", ScopedRequiresExplicitLoadOrder},

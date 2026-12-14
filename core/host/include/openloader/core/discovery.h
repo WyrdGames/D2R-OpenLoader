@@ -17,6 +17,7 @@ struct LoaderSettings {
 	bool                     allowModExtensions    = true; // d2rloader.toml allow_mod_extensions
 	bool                     allowGlobalExtensions = true; // d2rloader.toml allow_global_extensions
 	bool                     modDisablesGlobal     = false;
+	uint32_t                 entityPoolMb          = 70u;  // entity pool size in MiB, already clamped by the settings reader
 	std::vector<std::string> loadOrder;                   // validated [d2rloader.plugins] load_order
 	std::map<std::string, std::vector<std::string>> dependencies; // [plugins.requires] plugin id -> required plugin ids
 	uintptr_t                exeBase             = 0;

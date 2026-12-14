@@ -101,8 +101,9 @@ GameDataReport checkGameData(const std::string& gameDir, const GameDataOptions& 
 std::string describeGameData(const GameDataReport& r);
 
 // The launcher step: loads the policy (if a path is given), checks gameDir, logs the summary line plus any
-// warning or refusal, and returns kExitOk or the refusal's exit code.
-int runGameDataPreflight(const std::string& gameDir, const std::string& policyPath, bool strict, Logger& log);
+// warning or refusal, and returns kExitOk or the refusal's exit code. outReport, when set, receives the report.
+int runGameDataPreflight(const std::string& gameDir, const std::string& policyPath, bool strict, Logger& log,
+                         GameDataReport* outReport = nullptr);
 
 } // namespace ol::mapper
 
