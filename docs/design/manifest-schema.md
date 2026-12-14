@@ -12,7 +12,7 @@ section), [`manifests/schema/validate_manifest.py`](../../manifests/schema/valid
 ## Layout
 
 A manifest is **one section file, or a directory of section files**. The host passes either as
-`manifestPath`. In a directory every `*.toml` directly inside it is a section (no recursion; other
+`manifestPath`, or the same sections in memory as `manifestBuffers` (named `<section>.toml`). In a directory every `*.toml` directly inside it is a section (no recursion; other
 files are ignored), merged in byte order of file name. The section name is the file stem,
 `[a-z][a-z0-9_]{0,31}` (`boot.toml`, `core.toml`, ...). This matches `tools/scanner`, which writes one
 file per section into one directory per build.

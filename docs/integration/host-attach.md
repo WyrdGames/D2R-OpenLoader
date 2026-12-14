@@ -33,7 +33,8 @@ core older than your header still works: it reads only the fields it knows.
 | `interfaceVersion` | `1`..`ol_host_get_interface_version()`. `0` or higher is refused. |
 | `moduleBase`, `moduleSize` | The hosted image's bounds. Authoritative: the core never reads outside them and never derives a size from headers. Non-null, `> 0`, no address overflow. |
 | `imageKey` | Your name for this image, 1..64 of `[A-Za-z0-9_.-]`. It must equal the manifest's `[image] key`. |
-| `manifestPath` | A schema-v2 section file, or a directory whose `*.toml` section files are merged. |
+| `manifestPath` | A schema-v2 section file, or a directory whose `*.toml` section files are merged. NULL when you pass `manifestBuffers`. |
+| `manifestBuffers`, `manifestBufferCount` | Optional: manifest sections you already hold (and verified) in memory, each `{name = "<section>.toml", bytes, byteLength}` with unique names. They replace `manifestPath`, which is then never read. NULL / `0` to load from the path. |
 | `configPath` | `OpenLoader.toml`, or NULL / `""` for none. A missing file is not an error. |
 | `pluginDir` | Plugin directory, or NULL / `""`. |
 | `imageHash` | Optional: 64 lowercase hex digits (SHA-256) identifying the image. The core never computes it. Required when the manifest pins `[image] sha256`. |
@@ -63,7 +64,7 @@ fields it knows; a field beyond `structSize` is absent. A struct below the v1 si
 
 | Status | Cause |
 | --- | --- |
-| `OL_ERR_INVALID_ARG` | null pointer, null `moduleBase`, zero `moduleSize`, bad `imageKey` / `imageHash`, empty `manifestPath`, nonzero `reserved` |
+| `OL_ERR_INVALID_ARG` | null pointer, null `moduleBase`, zero `moduleSize`, bad `imageKey` / `imageHash`, empty `manifestPath` without buffers, inconsistent manifest buffers, nonzero `reserved` |
 | `OL_ERR_BAD_STRUCT_SIZE` | a struct smaller than its v1 size |
 | `OL_ERR_UNSUPPORTED_VERSION` | `interfaceVersion` 0 or above the core's |
 | `OL_ERR_ALREADY_ATTACHED` | a session is attached (callbacks are NULLed, the live session is untouched) |

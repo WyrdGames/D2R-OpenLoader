@@ -3,6 +3,7 @@
 #include "sha256.hpp"
 
 #include <openloader_boot/log_lines.hpp>
+#include <openloader_internal/attach_contract.h>
 
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -24,7 +25,8 @@ using internal::ManifestState;
 
 namespace {
 
-constexpr uintmax_t kMaxSectionBytes = 4u * 1024u * 1024u;
+constexpr uintmax_t kMaxSectionBytes = internal::kMaxManifestSectionBytes;
+constexpr const char* kSectionTooLarge = "section file is larger than 4 MiB";
 
 bool isHex64(std::string_view text) {
 	if (text.size() != 64) return false;
@@ -46,6 +48,10 @@ std::string hexRva(uint32_t rva) {
 	return text;
 }
 
+std::filesystem::path utf8Path(std::string_view text) {
+	return std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(text.data()), text.size()));
+}
+
 bool readFile(const std::filesystem::path& path, std::string& out, std::string& why) {
 	std::error_code ec;
 	const uintmax_t size = std::filesystem::file_size(path, ec);
@@ -54,7 +60,7 @@ bool readFile(const std::filesystem::path& path, std::string& out, std::string& 
 		return false;
 	}
 	if (size > kMaxSectionBytes) {
-		why = "section file is larger than 4 MiB";
+		why = kSectionTooLarge;
 		return false;
 	}
 	std::ifstream stream(path, std::ios::binary);
@@ -277,9 +283,41 @@ bool ManifestStoreImpl::parseSection(const std::string& name, const std::string&
 	return ok;
 }
 
-bool ManifestStoreImpl::collect(const internal::AttachSnapshot& attach, std::vector<Section>& sections) {
-	const std::u8string         utf8(reinterpret_cast<const char8_t*>(attach.manifestPath.data()), attach.manifestPath.size());
-	const std::filesystem::path root(utf8);
+bool ManifestStoreImpl::addSection(const std::filesystem::path& fileName, const std::string& text, std::vector<Section>& sections) {
+	const std::string stem = pathText(fileName.stem());
+	if (!internal::isValidSectionName(stem)) {
+		error({}, {}, "section-file", pathText(fileName) + ": section file stem must match [a-z][a-z0-9_]{0,31}");
+		return false;
+	}
+	Section    section;
+	const bool ok = parseSection(stem, text, section);
+	sections.push_back(std::move(section));
+	return ok;
+}
+
+bool ManifestStoreImpl::loadFromBuffers(const internal::AttachSnapshot& attach, std::vector<Section>& sections) {
+	std::vector<internal::ManifestBuffer> buffers(attach.manifestBuffers.begin(), attach.manifestBuffers.end());
+	std::sort(buffers.begin(), buffers.end(), [](const auto& a, const auto& b) { return a.name < b.name; });
+	bool ok = true;
+	for (const internal::ManifestBuffer& buffer : buffers) {
+		const std::filesystem::path fileName = utf8Path(buffer.name);
+		if (fileName != fileName.filename() || fileName.extension() != ".toml") {
+			error({}, {}, "section-file", std::string(buffer.name) + ": buffer name must be <section>.toml");
+			ok = false;
+			continue;
+		}
+		if (buffer.bytes.size() > kMaxSectionBytes) {
+			error({}, {}, "section-file", std::string(buffer.name) + ": " + kSectionTooLarge);
+			ok = false;
+			continue;
+		}
+		if (!addSection(fileName, std::string(buffer.bytes), sections)) ok = false;
+	}
+	return ok;
+}
+
+bool ManifestStoreImpl::loadFromPath(const internal::AttachSnapshot& attach, std::vector<Section>& sections) {
+	const std::filesystem::path root = utf8Path(attach.manifestPath);
 	std::error_code             ec;
 	std::vector<std::filesystem::path> files;
 	if (std::filesystem::is_directory(root, ec)) {
@@ -307,12 +345,6 @@ bool ManifestStoreImpl::collect(const internal::AttachSnapshot& attach, std::vec
 
 	bool ok = true;
 	for (const auto& file : files) {
-		const std::string stem = pathText(file.stem());
-		if (!internal::isValidSectionName(stem)) {
-			error({}, {}, "section-file", pathText(file.filename()) + ": section file stem must match [a-z][a-z0-9_]{0,31}");
-			ok = false;
-			continue;
-		}
 		std::string text;
 		std::string why;
 		if (!readFile(file, text, why)) {
@@ -320,9 +352,7 @@ bool ManifestStoreImpl::collect(const internal::AttachSnapshot& attach, std::vec
 			ok = false;
 			continue;
 		}
-		Section section;
-		if (!parseSection(stem, text, section)) ok = false;
-		sections.push_back(std::move(section));
+		if (!addSection(file.filename(), text, sections)) ok = false;
 	}
 	return ok;
 }
@@ -412,7 +442,7 @@ ManifestState ManifestStoreImpl::load(const internal::AttachSnapshot& attach) no
 	                        attach.imageHash.empty() ? "the host supplied no imageHash" : "host-supplied imageHash");
 	try {
 		std::vector<Section> sections;
-		bool                 ok = collect(attach, sections);
+		bool                 ok = attach.manifestBuffers.empty() ? loadFromPath(attach, sections) : loadFromBuffers(attach, sections);
 		if (!verify(attach, sections)) ok = false;
 		if (!ok || errors_ != 0) {
 			refuse("manifest failed to load or verify");

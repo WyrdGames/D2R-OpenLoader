@@ -320,6 +320,16 @@ Session::Session(const ol_host_attach_info& info, const ol_host_services& servic
     snapshot.imageKey = imageKey;
     snapshot.imageHash = imageHash;
     snapshot.manifestPath = manifestPath;
+    const internal::ManifestBufferInput manifest = internal::manifestBufferInput(info);
+    manifestBufferStorage.reserve(manifest.count);
+    for (uint32_t i = 0; i < manifest.count; ++i) {
+        const ol_host_manifest_buffer& entry = manifest.buffers[i];
+        manifestBufferStorage.emplace_back(entry.name, std::string(std::string_view(entry.bytes, entry.byteLength)));
+    }
+    for (const auto& [name, bytes] : manifestBufferStorage) {
+        manifestBuffers.push_back({name, bytes});
+    }
+    snapshot.manifestBuffers = manifestBuffers;
     snapshot.configPath = configPath;
     snapshot.pluginDir = pluginDir;
     if (OL_STRUCT_HAS_FIELD(&info, ol_host_attach_info, gameVersion)) {

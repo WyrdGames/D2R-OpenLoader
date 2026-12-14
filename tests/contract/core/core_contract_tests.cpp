@@ -264,6 +264,13 @@ void manifestDirectory() {
 	CHECK(mismatch.load(image, pathString(dir.path)) == ManifestState::Refused);
 	CHECK(mismatch.host.logged("reason=sections-disagree detail=\"[image] key\""));
 	fs::remove(dir.path / "misc.toml");
+	TempDir pinned;
+	const std::string hash(64, 'a');
+	pinned.write("boot.toml", header("fakegame-test", std::string(63, 'a') + 'b') + entryToml(image, "call", kCall, 14, "function", kCallMask));
+	pinned.write("core.toml", header("fakegame-test", hash) + entryToml(image, "add", kAdd, 9));
+	Env tampered;
+	CHECK(tampered.load(image, pathString(pinned.path), "fakegame-test", hash) == ManifestState::Refused);
+	CHECK(tampered.host.logged("reason=sections-disagree detail=\"[image] sha256\""));
 	dir.write("Bad-Name.toml", header());
 	Env badStem;
 	CHECK(badStem.load(image, pathString(dir.path)) == ManifestState::Refused);
@@ -293,6 +300,58 @@ void imageIdentity() {
 	Env unpinned;
 	CHECK(unpinned.load(image, pathString(dir.write("core.toml", header() + entryToml(image, "add", kAdd, 9))), "fakegame-test", hash) == ManifestState::Verified);
 	CHECK(!unpinned.store.identity().hashPinned && unpinned.store.identity().hash == hash);
+}
+
+void manifestBuffers() {
+	Image image;
+	buildImage(image);
+	TempDir dir;
+	const std::string core = header() + entryToml(image, "add", kAdd, 9);
+	const std::string boot = header() + entryToml(image, "call", kCall, 14, "function", kCallMask);
+	const std::string tampered = pathString(dir.write("core.toml", "not toml = = ="));
+	const auto load = [&](Env& env, std::vector<ManifestBuffer> buffers, const std::string& path) {
+		env.host.snapshot.manifestBuffers = buffers;
+		return env.load(image, path);
+	};
+
+	SiteInfo info;
+	for (const std::string& path : {std::string{}, tampered, pathString(dir.path / "deleted.toml")}) {
+		Env env;
+		CHECK(load(env, {{"core.toml", core}, {"boot.toml", boot}}, path) == ManifestState::Verified);
+		CHECK(env.store.siteCount() == 2 && env.store.findSite("add", info) && info.section == "core");
+		CHECK(env.store.siteAt(0, info) && info.name == "call" && info.section == "boot");  // byte order of name, as a directory
+	}
+
+	const std::string pinned = header("fakegame-test", std::string(64, 'a'));
+	const std::string repinned = header("fakegame-test", std::string(64, 'b'));
+	const std::string built = header() + "\n[build]\ntime_date_stamp = 1\nsize_of_image = 2\n";
+	const std::string rebuilt = header() + "\n[build]\ntime_date_stamp = 1\nsize_of_image = 3\n";
+	const std::string otherKey = header("other-key");
+	const std::string huge = header() + "#" + std::string(4u * 1024u * 1024u, 'x');
+	const std::string nul = core + std::string(1, '\0');
+	struct Case { std::vector<ManifestBuffer> buffers; const char* expect; };
+	const Case cases[] = {
+	    {{{"core.toml", core}, {"misc.toml", otherKey}}, "reason=sections-disagree detail=\"[image] key\""},
+	    {{{"core.toml", pinned}, {"misc.toml", repinned}}, "reason=sections-disagree detail=\"[image] sha256\""},
+	    {{{"core.toml", built}, {"misc.toml", rebuilt}}, "reason=sections-disagree detail=\"[build]\""},
+	    {{{"core.toml", core}, {"misc.toml", core}}, "duplicate entry name"},
+	    {{{"core.toml", core}, {"misc.toml", {}}}, "schema_version must be 2"},
+	    {{{"core.toml", nul}}, "not valid TOML"},
+	    {{{"core.toml", huge}}, "larger than 4 MiB"},
+	    {{{"core", core}}, "buffer name must be <section>.toml"},
+	    {{{"core.txt", core}}, "buffer name must be <section>.toml"},
+	    {{{"sub/core.toml", core}}, "buffer name must be <section>.toml"},
+	    {{{"Bad-Name.toml", core}}, "section file stem"},
+	};
+	for (const Case& c : cases) {
+		Env env;
+		CHECK(load(env, c.buffers, {}) == ManifestState::Refused);
+		if (!env.host.logged(c.expect)) std::fprintf(stderr, "case missing log '%s'\n", c.expect);
+		CHECK(env.host.logged(c.expect));
+		CHECK(env.host.logged("OL-MANIFEST-REFUSED"));
+		CHECK(env.store.siteCount() == 0);
+		CHECK(env.registry.capability(Capability::Hooks) == Availability::Refused);
+	}
 }
 
 // ---- thread queues [LH-21] --------------------------------------------------
@@ -665,6 +724,7 @@ int main(int argc, char** argv) {
 	const std::string name = argv[1];
 	const std::map<std::string, void (*)()> tests = {
 	    {"manifest_masked", manifestMasked}, {"manifest_fail_closed", manifestFailClosed}, {"manifest_directory", manifestDirectory},
+	    {"manifest_buffers", manifestBuffers},
 	    {"image_identity", imageIdentity}, {"thread_queues", threadQueues}, {"chain_order", chainOrder}, {"chain_exclusive", chainExclusive},
 	    {"chain_slots", chainSlots}, {"chain_concurrency", chainConcurrency}, {"unload_in_call", unloadInCall},
 	    {"compose_and_tables", composeAndTables}};

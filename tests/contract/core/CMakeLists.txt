@@ -19,7 +19,7 @@ if(OPENLOADER_WINDOWS_TARGETS)
     target_compile_options(ol_contract_core_tests PRIVATE /W4 /EHsc /permissive- /utf-8)
   endif()
 
-  foreach(test_name IN ITEMS manifest_masked manifest_fail_closed manifest_directory image_identity thread_queues
+  foreach(test_name IN ITEMS manifest_masked manifest_fail_closed manifest_directory manifest_buffers image_identity thread_queues
       chain_order chain_exclusive chain_slots chain_concurrency unload_in_call compose_and_tables)
     add_test(NAME contract.core.${test_name} COMMAND ol_contract_core_tests ${test_name})
     set_tests_properties(contract.core.${test_name} PROPERTIES LABELS "CONTRACT")

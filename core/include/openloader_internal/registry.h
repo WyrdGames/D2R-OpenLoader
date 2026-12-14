@@ -25,6 +25,7 @@
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
+#include <span>
 #include <string_view>
 
 namespace openloader::internal {
@@ -71,6 +72,12 @@ enum class Capability : uint16_t {
     // 256.. reserved for per-area host backends (S1B, additive).
 };
 
+// One ol_host_manifest_buffer, copied into core-owned storage.
+struct ManifestBuffer {
+    std::string_view name;
+    std::string_view bytes;
+};
+
 // Strings the core copied out of ol_host_attach_info at attach. The views
 // point into core-owned storage that lives for the whole session. An absent
 // optional string is an empty view.
@@ -83,6 +90,7 @@ struct AttachSnapshot {
     std::string_view imageKey;
     std::string_view imageHash; // empty or 64 lowercase hex digits
     std::string_view manifestPath;
+    std::span<const ManifestBuffer> manifestBuffers; // non-empty = the manifest; manifestPath is then never read
     std::string_view configPath;
     std::string_view pluginDir;
     const char* gameVersion = nullptr; // null when the host gave none

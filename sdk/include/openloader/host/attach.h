@@ -80,7 +80,8 @@
  *     returns.
  *
  *  7. Lifetimes. The core copies what it needs during ol_host_attach: the
- *     ol_host_attach_info struct and every string it points to, the
+ *     ol_host_attach_info struct, every string it points to and the manifest
+ *     buffers with their names and bytes, the
  *     ol_host_services struct and the ol_core_callbacks buffer need only live
  *     until ol_host_attach returns. userData (and whatever the host services
  *     use) and the whole range [moduleBase, moduleBase + moduleSize) must stay
@@ -222,6 +223,13 @@ typedef int32_t (OL_CALL *ol_resolve_game_symbol_fn)(const char* name, uint32_t 
 
 /* ---- Attach input -------------------------------------------------------- */
 
+/* One manifest section held in host memory; it replaces the file of the same name. */
+typedef struct ol_host_manifest_buffer {
+    const char* name;  /* "<section>.toml", non-null, non-empty, unique */
+    const char* bytes; /* UTF-8 TOML; non-null when byteLength > 0; NUL not required */
+    size_t byteLength; /* exact length of bytes */
+} ol_host_manifest_buffer;
+
 typedef struct ol_host_attach_info {
     uint32_t structSize;       /* >= OL_HOST_ATTACH_INFO_V1_SIZE */
     uint32_t interfaceVersion; /* 1..ol_host_get_interface_version() */
@@ -242,6 +250,10 @@ typedef struct ol_host_attach_info {
     uint32_t launchPlatform;      /* Launch platform identifier; 0 = unspecified */
     uint32_t runtimeFlags;        /* Runtime flag bitmask; 0 = none */
     uint32_t reserved0;           /* must be 0; pads trailing fields to 8-byte boundary */
+    /* Non-empty = the whole manifest; manifestPath is then never read. Pass it NULL, so a core without these fields refuses. */
+    const ol_host_manifest_buffer* manifestBuffers; /* NULL = load manifestPath */
+    uint32_t manifestBufferCount; /* 0 exactly when manifestBuffers is NULL */
+    uint32_t reserved1;           /* must be 0 */
 } ol_host_attach_info;
 
 /* Defined in <openloader/host/backend/render_audio.h> and <openloader/host/backend/ui_ext.h>; including them here would be circular. */
@@ -612,7 +624,9 @@ OL_HOST_API uint32_t OL_CALL ol_host_get_interface_version(void) OL_NOEXCEPT;
 
 /* Validates every input first and fails closed without side effects:
  *   null pointer, moduleBase null, moduleSize 0, malformed imageKey or
- *   imageHash, empty manifestPath, nonzero reserved  -> OL_ERR_INVALID_ARG
+ *   imageHash, empty manifestPath without manifest
+ *   buffers, inconsistent manifest buffers, nonzero
+ *   reserved                                         -> OL_ERR_INVALID_ARG
  *   structSize below V1                              -> OL_ERR_BAD_STRUCT_SIZE
  *   interfaceVersion 0 or above the core's           -> OL_ERR_UNSUPPORTED_VERSION
  *   already attached                                 -> OL_ERR_ALREADY_ATTACHED

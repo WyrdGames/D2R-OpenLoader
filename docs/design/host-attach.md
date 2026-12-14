@@ -28,7 +28,7 @@ Field order, meaning and existing values never change.
 
 | Struct | Fields (frozen order) | v1 size (x64) |
 |---|---|---|
-| `ol_host_attach_info` | `structSize`, `interfaceVersion`, `moduleBase`, `moduleSize`, `imageKey`, `manifestPath`, `configPath`, `pluginDir`, `imageHash` | 64 |
+| `ol_host_attach_info` | `structSize`, `interfaceVersion`, `moduleBase`, `moduleSize`, `imageKey`, `manifestPath`, `configPath`, `pluginDir`, `imageHash`; appended: `gameVersion`, `gameBuild`, `dataBuildNumber`, `launchPlatform`, `runtimeFlags`, `reserved0` (0), `manifestBuffers`, `manifestBufferCount`, `reserved1` (0) | 64 |
 | `ol_host_services` | `structSize`, `reserved` (0), `userData`, `logSink`, `postToGameThread`, `vfsRead`; appended: `resolveGameSymbol` | 40 |
 | `ol_core_callbacks` | `structSize`, `reserved`, `onFrame`, `onUiFrame`, `onGameCreate`, `onGameDestroy`, `onShutdown`; appended: `onOverlayFrame`, `onKeyEvent`, `onUiMessage`, `onItemGridEvent`, `onPluginPacket` | 48 |
 
@@ -74,6 +74,13 @@ and expects a normal session.
 
 - `manifestPath` names one schema-v2 section file **or a directory**; every `*.toml` directly in the
   directory is a section, merged in byte order of file name. See [manifest-schema.md](manifest-schema.md).
+- `manifestBuffers` / `manifestBufferCount`: a host that already verified the manifest bytes in memory
+  passes them as `ol_host_manifest_buffer {name, bytes, byteLength}` entries, so nothing is read from
+  disk twice. They are then the whole manifest: `manifestPath` is never read and may be NULL. Pass NULL,
+  so a core that predates the fields refuses the attach instead of reading the path. Each `name` is
+  `<section>.toml`; entries merge in byte order of `name` under the same rules as a directory, including
+  the 4 MiB section limit. A null pointer with a count, a zero count with a pointer, a missing name,
+  missing bytes, a repeated name or `reserved1 != 0` → `INVALID_ARG`.
 - `imageKey`: 1..64 of `[A-Za-z0-9_.-]`; must equal every section's `[image] key`.
 - `imageHash`: NULL/"" or 64 lowercase hex digits (anything else = `OL_ERR_INVALID_ARG`). The host
   decides what it hashes (the fakehost hashes the fakegame file); the core never computes it. When a
@@ -85,8 +92,8 @@ and expects a normal session.
 
 In check order: null argument → `INVALID_ARG`; struct sizes → `BAD_STRUCT_SIZE`; `interfaceVersion`
 0 or above the core's → `UNSUPPORTED_VERSION`; `services.reserved != 0`, null `moduleBase`, zero
-`moduleSize`, base + size overflow, bad `imageKey`, empty `manifestPath`, bad `imageHash` →
-`INVALID_ARG`; already attached → `ALREADY_ATTACHED`. A failed attach has no side effects and may be
+`moduleSize`, base + size overflow, bad `imageKey`, bad manifest buffers, empty `manifestPath`
+without buffers, bad `imageHash` → `INVALID_ARG`; already attached → `ALREADY_ATTACHED`. A failed attach has no side effects and may be
 retried. After `ol_host_detach` a new attach starts a fresh session.
 
 ## Host services

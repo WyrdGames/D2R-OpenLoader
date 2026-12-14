@@ -12,6 +12,8 @@
 
 #include <memory>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace openloader::attach {
 
@@ -30,6 +32,8 @@ public:
     std::string imageKey;
     std::string imageHash;
     std::string manifestPath;
+    std::vector<std::pair<std::string, std::string>> manifestBufferStorage; // name, bytes
+    std::vector<internal::ManifestBuffer> manifestBuffers;
     std::string configPath;
     std::string pluginDir;
     std::string gameVersion_;
