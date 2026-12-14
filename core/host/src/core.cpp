@@ -1311,6 +1311,19 @@ std::shared_ptr<PluginRuntime> Core::ResolveRuntime(const D2RL::PluginContext* c
 	return it != runtimes_.end() ? it->second : nullptr;
 }
 
+const D2RL::PluginContext* Core::FindOwnerContext(uint64_t ownerGeneration) const {
+	if (ownerGeneration == 0) {
+		return nullptr;
+	}
+	std::lock_guard lock(mutex_);
+	for (const auto& [context, runtime] : runtimes_) {
+		if (runtime && runtime->owner.generation == ownerGeneration) {
+			return context;
+		}
+	}
+	return nullptr;
+}
+
 std::vector<LoadedPlugin> Core::LoadedPlugins() const {
 	std::lock_guard           lock(mutex_);
 	std::vector<LoadedPlugin> plugins;

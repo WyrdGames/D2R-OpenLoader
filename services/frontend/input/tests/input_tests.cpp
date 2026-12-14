@@ -50,6 +50,7 @@ struct Probe {
 	std::vector<ActionEvent>     events;
 	std::function<void()>        during;
 	const D2RL::PluginContext*   context = nullptr;
+	ActionEventKind              raiseOn = ActionEventKind::Pressed;
 };
 
 ActionResult __cdecl OnAction(const D2RL::PluginContext* context, const ActionEvent* event, void* userData) noexcept {
@@ -60,6 +61,16 @@ ActionResult __cdecl OnAction(const D2RL::PluginContext* context, const ActionEv
 		probe->during();
 	}
 	return probe->result;
+}
+
+// Records like OnAction, then raises on the event kind `during` leaves armed.
+ActionResult __cdecl RaisingAction(const D2RL::PluginContext*, const ActionEvent* event, void* userData) noexcept {
+	auto* probe = static_cast<Probe*>(userData);
+	probe->events.push_back(*event);
+	if (event->kind == probe->raiseOn) {
+		RaiseException(0xE0001239, 0, 0, nullptr);
+	}
+	return ActionResult::Handled;
 }
 
 std::filesystem::path WorkFile(const char* name) {
@@ -509,6 +520,51 @@ FRONTEND_TEST(input_callback_invalid_result) {
 	CHECK_EQ(next.events.size(), 1u);
 	CHECK(f.host.log.Contains("E Input callback 'input.a/bad' returned an invalid result."));
 	CHECK(f.host.log.Contains("faulted in input callback 'input.a/bad'"));
+}
+
+FRONTEND_TEST(input_callback_raises) {
+	Fixture   f;
+	FakeOwner a(*f.host.core, "input.a", false);
+	FakeOwner b(*f.host.core, "input.b", false);
+	Probe     bad, next;
+	auto      rb = MakeRegistration("bad", &bad);
+	rb.callback  = RaisingAction;
+	auto rn      = MakeRegistration("next", &next);
+	RegisterPublished(f, a, rb);
+	RegisterPublished(f, b, rn);
+	CHECK(f.host.core->Owners().Publish(a.key));
+	CHECK(f.host.core->Owners().Publish(b.key));
+
+	CHECK(f.provider.DispatchKeyDown(0x74));
+	CHECK_EQ(bad.events.size(), 1u);
+	CHECK_EQ(next.events.size(), 1u);
+	CHECK(f.host.log.Contains("E Input callback 'input.a/bad' raised a structured exception."));
+	CHECK(f.host.log.Contains("faulted in input callback 'input.a/bad'"));
+	CHECK_EQ(f.host.core->Owners().UseCount(&a.context), 0u);
+	// No in-flight callback is left behind for teardown to wait on.
+	CHECK(f.host.core->Owners().Drain(a.key));
+	CHECK(f.host.core->Owners().Finalize(a.key));
+	CHECK_EQ(f.provider.ActionCount(a.key), 0u);
+}
+
+FRONTEND_TEST(input_release_callback_raises) {
+	Fixture   f;
+	FakeOwner a(*f.host.core, "input.a", false);
+	Probe     bad;
+	bad.raiseOn  = ActionEventKind::Released;
+	auto reg     = MakeRegistration("bad", &bad);
+	reg.callback = RaisingAction;
+	RegisterPublished(f, a, reg);
+	CHECK(f.host.core->Owners().Publish(a.key));
+
+	CHECK(f.provider.DispatchKeyDown(0x74));
+	f.provider.DispatchKeyUp(0x74);
+	CHECK_EQ(bad.events.size(), 2u);
+	CHECK(f.host.log.Contains("E Input callback 'input.a/bad' raised a structured exception."));
+	CHECK(!f.provider.DispatchKeyDown(0x74));
+	CHECK_EQ(bad.events.size(), 2u);
+	CHECK(f.host.core->Owners().Drain(a.key));
+	CHECK(f.host.core->Owners().Finalize(a.key));
 }
 
 FRONTEND_TEST(input_owner_quiesce) {

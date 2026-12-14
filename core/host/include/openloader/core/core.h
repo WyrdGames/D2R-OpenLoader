@@ -264,6 +264,8 @@ public:
 	// core handed out. The runtime is registered before the load callback
 	// runs, so this also covers calls made from inside D2RLoaderLoadPlugin.
 	[[nodiscard]] std::shared_ptr<PluginRuntime> ResolveRuntime(const D2RL::PluginContext* context) const;
+	// Resolves a plugin's context by owner generation, including while loading or unloading.
+	[[nodiscard]] const D2RL::PluginContext* FindOwnerContext(uint64_t ownerGeneration) const;
 
 	// Console publication for one runtime (PublishPluginConsoleCommands).
 	bool PublishConsoleCommands(PluginRuntime& runtime);

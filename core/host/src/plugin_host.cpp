@@ -260,6 +260,15 @@ HostSession::HostSession(internal::Registry& registry, const internal::AttachSna
 		const std::string line = "OL-WORKER-STUCK " + name;
 		host_.log(OL_LOG_ERROR, "plugin-host", line.c_str());
 	};
+	workers_.onFault = [this](uint64_t owner, const std::string& name, const api::FaultCapture& fault) {
+		try {
+			const std::string line = "OL-WORKER-FAULT " + name;
+			host_.log(OL_LOG_ERROR, "plugin-host", line.c_str());
+			const D2RL::PluginContext* context = core_->FindOwnerContext(owner);
+			core_->HandleRuntimeFault(context, "worker '" + name + "'", &fault);
+		} catch (...) {
+		}
+	};
 	for (const std::string& warning : settings_.warnings) {
 		log_.Write(LogLevel::Warn, "OpenLoader.toml: " + warning);
 	}

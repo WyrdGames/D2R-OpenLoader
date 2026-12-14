@@ -1,7 +1,10 @@
 #include <openloader/gamedata/encounters.h>
 
 #include <openloader/core/core.h>
+#include <openloader/core/fault.h>
 #include <openloader/gamedata/gamedata.h>
+
+#include <excpt.h>
 
 #include <cstdio>
 #include <string>
@@ -16,6 +19,16 @@ constexpr uint32_t RequiredRegistrationSize = 0x30;
 constexpr uint32_t RequiredSpawnStructSize  = 0x20;
 constexpr uint32_t MaxTestCloneCount        = 32;
 constexpr uint32_t UnsupportedModifierBits  = 0x81f9fc1f; // ~SupportedModifierMask
+
+template <typename Callback, typename Request, typename Decision>
+EN::Result GuardedDecide(Callback callback, const D2RL::PluginContext* context, const Request* request, Decision* decision,
+                         void* userData, api::FaultCapture* fault) noexcept {
+	__try {
+		return callback(context, request, decision, userData);
+	} __except (core::CaptureFault(GetExceptionInformation(), fault)) {
+		return EN::Result::CallbackFault;
+	}
+}
 
 EncounterProvider* Provider() noexcept {
 	GameDataServices* services = GameDataServices::Current();
@@ -142,7 +155,8 @@ std::optional<EncounterProvider::Registration> EncounterProvider::ActiveSnapshot
 	return std::nullopt;
 }
 
-void EncounterProvider::ReportCallbackFault(const D2RL::PluginContext* context, const char* text) noexcept {
+void EncounterProvider::ReportCallbackFault(const D2RL::PluginContext* context, const char* text,
+                                            const api::FaultCapture& fault) noexcept {
 	try {
 		core::Core& core = services_.Core();
 		const char* id   = context != nullptr && context->pluginId != nullptr && context->pluginId[0] != '\0'
@@ -152,7 +166,7 @@ void EncounterProvider::ReportCallbackFault(const D2RL::PluginContext* context, 
 		std::snprintf(line, sizeof(line), "Plugin %s failed in its encounter provider.", id);
 		core.Log().Write(core::LogLevel::Error, line);
 		// The reference fault report is titled "Plugin callback failed".
-		core.HandleRuntimeFault(context, text);
+		core.HandleRuntimeFault(context, text, &fault);
 	} catch (...) {
 	}
 }
@@ -172,11 +186,13 @@ bool EncounterProvider::DecideHerald(int32_t levelId, uint32_t act, int32_t hera
 		decision                         = EN::HeraldDecision {};
 		decision.structSize              = EN::HeraldDecisionSize;
 		decision.replacementMonsterIndex = -1;
-		const EN::Result result = provider->decideHerald(provider->context, &request, &decision, provider->userData);
+		api::FaultCapture fault;
+		const EN::Result  result =
+			GuardedDecide(provider->decideHerald, provider->context, &request, &decision, provider->userData, &fault);
 		if (result != EN::Result::Success) {
 			if (result == EN::Result::CallbackFault) {
 				use.Release();
-				ReportCallbackFault(provider->context, "A Herald encounter callback failed while running.");
+				ReportCallbackFault(provider->context, "A Herald encounter callback failed while running.", fault);
 			}
 			return false;
 		}
@@ -200,11 +216,13 @@ bool EncounterProvider::DecideBoss(uint32_t difficulty, int32_t levelId, int32_t
 		const EN::BossRequest request {EN::BossRequestSize, flags, monsterIndex, heraldTier, levelId, difficulty, {0, 0}};
 		decision            = EN::BossDecision {};
 		decision.structSize = EN::BossDecisionSize;
-		const EN::Result result = provider->decideBoss(provider->context, &request, &decision, provider->userData);
+		api::FaultCapture fault;
+		const EN::Result  result =
+			GuardedDecide(provider->decideBoss, provider->context, &request, &decision, provider->userData, &fault);
 		if (result != EN::Result::Success) {
 			if (result == EN::Result::CallbackFault) {
 				use.Release();
-				ReportCallbackFault(provider->context, "A boss encounter callback failed while running.");
+				ReportCallbackFault(provider->context, "A boss encounter callback failed while running.", fault);
 			}
 			return false;
 		}

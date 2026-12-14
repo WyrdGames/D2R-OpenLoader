@@ -2154,6 +2154,54 @@ void test_V_1122_5() {
     ol_cr_register_world(g_exports.get(), b2.get());
 }
 
+void test_null_core_callbacks() {
+    std::fprintf(stderr, "null core callbacks\n");
+    reset_state();
+    ol::cr::Bindings b = make_bindings();
+    for (const char* name : {"core.debug.mod_disabled_debug", "core.reload.on_game_created",
+                             "core.reload.on_regions_releasing", "core.reload.room_flags",
+                             "core.reload.suppress_room_population", "core.herald.forget_game"})
+        b.set_fn(name, nullptr);
+    ol::cr::ExportTable t;
+    ol_cr_register_world(t.get(), b.get());
+
+    uint8_t game[GAME_SIZE] = {};
+    int32_t dt_count = 0;
+    uint8_t dt[8] = {};
+    std::memcpy(dt + OFF_DT_SU_COUNT, &dt_count, 4);
+    g_data_tables_ret = dt;
+    t.find_by_ordinal<InitRegionsFn>(1156)(game);
+    CR_CHECK(g_build_regions_called);
+    CR_CHECK(g_on_game_created.empty());
+
+    void* regions;
+    std::memcpy(&regions, game + OFF_GAME_REGIONS, sizeof(void*));
+    CR_CHECK(regions != nullptr);
+    t.find_by_ordinal<FreeRegionsFn>(1157)(7, regions);
+    CR_CHECK(g_free_regions_called);
+    CR_CHECK(g_free_regions_regions == regions);
+    CR_CHECK(g_on_regions_releasing.empty());
+    CR_CHECK(g_herald_forget_game.empty());
+
+    int act = 1, room = 2, a3 = 3, a4 = 4;
+    g_orig_alloc_ret = reinterpret_cast<void*>(0xBEEF);
+    void* r = t.find_by_ordinal<AllocRoomFn>(1166)(&act, &room, &a3, &a4, 10, 1);
+    CR_CHECK(r == reinterpret_cast<void*>(0xBEEF));
+    CR_CHECK_EQ(g_orig_alloc_calls.size(), 1u);
+    CR_CHECK_EQ(g_orig_alloc_calls[0].flags, 1u);
+
+    g_suppress_population = true;
+    t.find_by_ordinal<PopulateFn>(1167)(&act, &room);
+    CR_CHECK(g_orig_populate_called);
+
+    g_mod_debug_disabled = true;
+    CR_CHECK_EQ(t.find_by_ordinal<ToggleFn>(1122)(), true);
+    CR_CHECK_EQ(g_translated_paths, 1);
+
+    ol::cr::Bindings b2 = make_bindings();
+    ol_cr_register_world(g_exports.get(), b2.get());
+}
+
 void test_outdoor_grids_are_inline() {
     reset_state();
     FakeLevel lev;
@@ -2343,6 +2391,7 @@ int main() {
     test_V_1122_3();
     test_V_1122_4();
     test_V_1122_5();
+    test_null_core_callbacks();
 
     std::fprintf(stderr, "\n%d tests, %d failed\n",
                  cr_test::g_tests_run, cr_test::g_tests_failed);

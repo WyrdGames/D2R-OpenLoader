@@ -2,8 +2,11 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 
+#include <openloader/core/fault.h>
 #include <openloader/frontend/input.h>
 #include <openloader/host/attach.h>
+
+#include <excpt.h>
 
 #include <algorithm>
 #include <atomic>
@@ -80,6 +83,16 @@ bool IsValidLogicalId(const char* id) noexcept {
 		}
 	}
 	return true;
+}
+
+bool GuardedAction(D2RL::Input::ActionCallback callback, const D2RL::PluginContext* context, const ActionEvent* event,
+                   void* userData, ActionResult& result, api::FaultCapture* fault) noexcept {
+	__try {
+		result = callback(context, event, userData);
+		return true;
+	} __except (core::CaptureFault(GetExceptionInformation(), fault)) {
+		return false;
+	}
 }
 
 // Null fails; empty fails unless allowed; otherwise the text must
@@ -937,22 +950,22 @@ ActionResult InputProvider::Invoke(const RecordPtr& record, bool secondary, Acti
 
 	const void* previous = t_currentRecord;
 	t_currentRecord      = record.get();
-	const ActionResult result = record->callback(record->owner.context, &event, record->userData);
-	t_currentRecord      = previous;
+	ActionResult      result = ActionResult::Ignored;
+	api::FaultCapture fault;
+	const bool        returned =
+		GuardedAction(record->callback, record->owner.context, &event, record->userData, result, &fault);
+	t_currentRecord = previous;
 	use.Release();
 
 	ActionResult effective = result;
-	if (static_cast<uint32_t>(result) > static_cast<uint32_t>(ActionResult::Handled)) {
+	if (!returned || static_cast<uint32_t>(result) > static_cast<uint32_t>(ActionResult::Handled)) {
 		char line[512];
-		std::snprintf(line, sizeof(line), "Input callback '%s/%s' returned an invalid result.", record->pluginId.c_str(),
-		              record->logicalId.c_str());
+		std::snprintf(line, sizeof(line), "Input callback '%s/%s' %s.", record->pluginId.c_str(), record->logicalId.c_str(),
+		              returned ? "returned an invalid result" : "raised a structured exception");
 		Log(core::LogLevel::Error, line);
-		// The reference report reads "Plugin callback failed" / "An input
-		// callback returned an invalid result."; the core's fault handler
-		// takes a location instead.
 		if (core != nullptr) {
 			core->HandleRuntimeFault(record->owner.context,
-			                         "input callback '" + record->pluginId + "/" + record->logicalId + "'");
+			                         "input callback '" + record->pluginId + "/" + record->logicalId + "'", &fault);
 		}
 		effective = ActionResult::Ignored;
 	}

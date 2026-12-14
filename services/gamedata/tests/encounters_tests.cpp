@@ -2,6 +2,10 @@
 
 #include "gamedata_test_support.h"
 
+#define NOMINMAX
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+
 #include <cstring>
 
 using namespace openloader::gamedata;
@@ -64,6 +68,7 @@ struct Callbacks {
 	EN::Result         heraldResult = EN::Result::Success;
 	EN::Result         bossResult   = EN::Result::Success;
 	uint32_t           shrinkTo     = 0;
+	bool               raise        = false;
 	int                heraldCalls  = 0;
 	int                bossCalls    = 0;
 	EN::HeraldRequest  heraldRequest {};
@@ -84,6 +89,9 @@ EN::Result __cdecl DecideHeraldCallback(const D2RL::PluginContext*, const EN::He
 	if (state.shrinkTo != 0) {
 		decision->structSize = state.shrinkTo;
 	}
+	if (state.raise) {
+		RaiseException(0xE0001237, 0, 0, nullptr);
+	}
 	return state.heraldResult;
 }
 
@@ -98,6 +106,9 @@ EN::Result __cdecl DecideBossCallback(const D2RL::PluginContext*, const EN::Boss
 	decision->modifiers  = state.bossPolicy;
 	if (state.shrinkTo != 0) {
 		decision->structSize = state.shrinkTo;
+	}
+	if (state.raise) {
+		RaiseException(0xE0001238, 0, 0, nullptr);
 	}
 	return state.bossResult;
 }
@@ -305,6 +316,39 @@ GAMEDATA_TEST(BossDecisionDispatch) {
 	CHECK(!p.DecideBoss(2, 120, 333, 4, 0, decision));
 	CHECK(f.host.log.Contains("Plugin test.owner failed in its encounter provider."));
 	CHECK(f.host.log.Contains("A boss encounter callback failed while running."));
+}
+
+GAMEDATA_TEST(HeraldCallbackRaisesStructuredException) {
+	Fixture f;
+	f.Activate();
+	f.callbacks.raise = true;
+	EN::HeraldDecision decision {};
+	CHECK(!f.Provider().DecideHerald(110, 2, 3, 600, 0, decision));
+	CHECK(f.host.log.Contains("Plugin test.owner failed in its encounter provider."));
+	CHECK(f.host.log.Contains("faulted in A Herald encounter callback failed while running."));
+	CHECK_EQ(f.host.Core().Owners().UseCount(f.Ctx()), 0u);
+
+	// The fault quiesced the owner, so the callback is not entered again.
+	CHECK(!f.Provider().DecideHerald(110, 2, 3, 600, 0, decision));
+	CHECK_EQ(f.callbacks.heraldCalls, 1);
+	f.host.Unload(*f.owner);
+	CHECK(!f.Provider().HasProvider());
+}
+
+GAMEDATA_TEST(BossCallbackRaisesStructuredException) {
+	Fixture f;
+	f.Activate();
+	f.callbacks.raise = true;
+	EN::BossDecision decision {};
+	CHECK(!f.Provider().DecideBoss(2, 120, 333, 4, 0, decision));
+	CHECK(f.host.log.Contains("Plugin test.owner failed in its encounter provider."));
+	CHECK(f.host.log.Contains("faulted in A boss encounter callback failed while running."));
+	CHECK_EQ(f.host.Core().Owners().UseCount(f.Ctx()), 0u);
+
+	CHECK(!f.Provider().DecideBoss(2, 120, 333, 4, 0, decision));
+	CHECK_EQ(f.callbacks.bossCalls, 1);
+	f.host.Unload(*f.owner);
+	CHECK(!f.Provider().HasProvider());
 }
 
 GAMEDATA_TEST(ProviderActivityFollowsOwner) {
