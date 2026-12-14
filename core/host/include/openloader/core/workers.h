@@ -64,18 +64,20 @@ public:
 
 private:
 	struct Worker {
-		uint64_t                   owner = 0;
-		std::string                name;
-		StopToken                  token;
-		std::thread                thread;
-		std::atomic<bool>          abandoned {false};
+		uint64_t             owner = 0;
+		std::string          name;
+		StopToken            token;
+		std::thread          thread;
+		std::atomic<uint8_t> faultState {0}; // 0 = idle, 1 = reporting, 2 = abandoned
 	};
 
 	size_t StopMatching(const std::function<bool(const Worker&)>& match, std::chrono::milliseconds timeout);
+	void   ReapFinishedRetiring();
 
-	mutable std::mutex               mutex_;
+	mutable std::mutex                 mutex_;
 	std::list<std::shared_ptr<Worker>> workers_;
-	std::atomic<bool>                closed_ {false};
+	std::list<std::shared_ptr<Worker>> retiring_;
+	std::atomic<bool>                  closed_ {false};
 };
 
 }

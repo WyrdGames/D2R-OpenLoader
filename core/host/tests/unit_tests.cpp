@@ -2371,6 +2371,8 @@ void TestHostVirtualResources() {
 void TestWorkerStructuredException() {
 	WorkerRegistry    workers;
 	std::atomic<int>  reports {0};
+	std::atomic<bool> stopOwnerReturned {false};
+	std::atomic<bool> reportFinished {false};
 	uint64_t          owner = 0;
 	std::string       name;
 	unsigned long     code  = 0;
@@ -2381,14 +2383,21 @@ void TestWorkerStructuredException() {
 		name  = faultName;
 		code  = fault.code;
 		valid = fault.valid;
-		// The host's fault handling stops the owner's workers from this very thread.
+		// The host's fault handling stops the owner's workers from this very thread, then keeps running.
 		stuck = workers.StopOwner(faultOwner);
+		stopOwnerReturned.store(true, std::memory_order_release);
+		std::this_thread::sleep_for(std::chrono::milliseconds(30));
+		reportFinished.store(true, std::memory_order_release);
 		++reports;
 	};
 	CHECK(workers.Start(7, "raises", [](const StopToken&) { RaiseException(0xE000123A, 0, 0, nullptr); }));
-	for (int i = 0; i < 500 && reports.load() == 0; ++i) {
+	for (int i = 0; i < 500 && !stopOwnerReturned.load(std::memory_order_acquire); ++i) {
 		std::this_thread::sleep_for(std::chrono::milliseconds(10));
 	}
+	CHECK(stopOwnerReturned.load(std::memory_order_acquire));
+	// StopAll must join the retiring faulting worker so report() finishes before session teardown.
+	CHECK_EQ(workers.StopAll(), size_t {0});
+	CHECK(reportFinished.load(std::memory_order_acquire));
 	CHECK_EQ(reports.load(), 1);
 	CHECK_EQ(owner, uint64_t {7});
 	CHECK_EQ(name, std::string("raises"));
@@ -2398,9 +2407,12 @@ void TestWorkerStructuredException() {
 	CHECK_EQ(workers.Count(), size_t {0});
 
 	// A C++ exception is not a fault.
-	CHECK(workers.Start(8, "throws", [](const StopToken&) { throw std::runtime_error("boom"); }));
-	CHECK_EQ(workers.StopAll(), size_t {0});
-	CHECK_EQ(reports.load(), 1);
+	WorkerRegistry   cppWorkers;
+	std::atomic<int> cppReports {0};
+	cppWorkers.onFault = [&](uint64_t, const std::string&, const openloader::api::FaultCapture&) { ++cppReports; };
+	CHECK(cppWorkers.Start(8, "throws", [](const StopToken&) { throw std::runtime_error("boom"); }));
+	CHECK_EQ(cppWorkers.StopAll(), size_t {0});
+	CHECK_EQ(cppReports.load(), 0);
 }
 
 }

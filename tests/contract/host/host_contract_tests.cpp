@@ -484,6 +484,28 @@ void Lh14WorkerStuck() {
 	CHECK(exited.load());
 }
 
+void Lh14WorkerFault() {
+	Session s("lh14_worker_fault");
+	s.Put(HOST_FIXTURE_DLL_good, L"good.dll");
+	s.Attach();
+	auto&             workers = s.session->Workers();
+	const uint64_t    owner   = s.Token("fx.good");
+	std::atomic<bool> raised {false};
+	CHECK(workers.Start(owner, "crash-worker", [&](const core::StopToken&) {
+		raised.store(true, std::memory_order_release);
+		RaiseException(0xE0001234u, 0, 0, nullptr);
+	}));
+	for (int i = 0; i < 500 && (!raised.load(std::memory_order_acquire) || workers.Count() != 0); ++i) {
+		std::this_thread::sleep_for(std::chrono::milliseconds(10));
+	}
+	// StopAll joins the retiring faulting worker so report() finishes before we assert logs and tear down.
+	s.hub.shutdown();
+	CHECK_EQ(workers.Count(), size_t {0});
+	CHECK(s.host.Logged("OL-WORKER-FAULT crash-worker"));
+	CHECK(s.host.Logged("Plugin 'fx.good' faulted in worker 'crash-worker'"));
+	s.plugins->unloadAll();
+}
+
 // --- [LH-16] Resource reads through the host VFS ---------------------------------
 
 enum class VfsMode { Serve, Unavailable };
@@ -1122,6 +1144,7 @@ int main(int argc, char** argv) {
 	const std::map<std::string, std::function<void()>> scenarios {
 		{"lh07_order_cycle", Lh07OrderCycle},       {"lh07_order_rules", Lh07OrderRules},     {"lh12_fault_policy", Lh12FaultPolicy},
 		{"lh12_load_fault", Lh12LoadFault},         {"lh14_workers", Lh14Workers},            {"lh14_worker_stuck", Lh14WorkerStuck},
+		{"lh14_worker_fault", Lh14WorkerFault},
 		{"lh16_vfs", Lh16Vfs},                      {"cf02_typed_config", Cf02TypedConfig},   {"cf03_loader_settings", Cf03LoaderSettings},
 		{"svc1_lifecycle", Svc1Lifecycle},          {"svc13_thread", Svc13Thread},            {"svc2_resource", Svc2Resource},
 		{"svc9_21_tables", Svc9And21Tables},        {"seam_unsupported_ids", SeamUnsupportedIds},

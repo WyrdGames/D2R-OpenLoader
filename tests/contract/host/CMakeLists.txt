@@ -58,7 +58,7 @@ if(OPENLOADER_WINDOWS_TARGETS)
     endforeach()
 
     set(OL_HOST_CONTRACTS
-        lh07_order_cycle lh07_order_rules lh12_fault_policy lh12_load_fault lh14_workers lh14_worker_stuck lh16_vfs
+        lh07_order_cycle lh07_order_rules lh12_fault_policy lh12_load_fault lh14_workers lh14_worker_stuck lh14_worker_fault lh16_vfs
         cf02_typed_config cf03_loader_settings svc1_lifecycle svc13_thread svc2_resource svc9_21_tables
         seam_unsupported_ids svc_enablement_gate svc_family_teardown seam_owner_resolver seam_unload_order seam_abi_probe
         scopes_from_launch launch_mod_flag

@@ -13,6 +13,10 @@ namespace openloader::core {
 
 namespace {
 
+constexpr uint8_t kFaultIdle      = 0;
+constexpr uint8_t kFaultReporting = 1;
+constexpr uint8_t kFaultAbandoned = 2;
+
 void RunBody(const WorkerRegistry::Body& body, const StopToken& token) {
 	try {
 		body(token);
@@ -61,12 +65,43 @@ void StopToken::Request() noexcept {
 
 WorkerRegistry::~WorkerRegistry() {
 	StopAll();
+	// Defensive: if destroyed on a retiring worker's own thread, detach to avoid std::terminate.
+	std::lock_guard lock(mutex_);
+	for (const auto& worker : retiring_) {
+		if (worker->thread.joinable()) {
+			worker->thread.detach();
+		}
+	}
+	retiring_.clear();
+}
+
+void WorkerRegistry::ReapFinishedRetiring() {
+	const auto                           selfId = std::this_thread::get_id();
+	std::vector<std::shared_ptr<Worker>> finished;
+	{
+		std::lock_guard lock(mutex_);
+		for (auto it = retiring_.begin(); it != retiring_.end();) {
+			if ((*it)->thread.get_id() != selfId && (*it)->thread.joinable()) {
+				const HANDLE handle = static_cast<HANDLE>((*it)->thread.native_handle());
+				if (WaitForSingleObject(handle, 0) == WAIT_OBJECT_0) {
+					finished.push_back(std::move(*it));
+					it = retiring_.erase(it);
+					continue;
+				}
+			}
+			++it;
+		}
+	}
+	for (const auto& worker : finished) {
+		worker->thread.join();
+	}
 }
 
 bool WorkerRegistry::Start(uint64_t owner, std::string name, Body body) {
 	if (!body) {
 		return false;
 	}
+	ReapFinishedRetiring();
 	std::lock_guard lock(mutex_);
 	if (closed_.load()) {
 		return false;
@@ -77,8 +112,11 @@ bool WorkerRegistry::Start(uint64_t owner, std::string name, Body body) {
 	try {
 		worker->thread = std::thread([worker, body = std::move(body), report = onFault] {
 			api::FaultCapture fault;
-			if (!GuardedBody(body, worker->token, &fault) && report && !worker->abandoned.load()) {
-				report(worker->owner, worker->name, fault);
+			if (!GuardedBody(body, worker->token, &fault) && report) {
+				uint8_t expected = kFaultIdle;
+				if (worker->faultState.compare_exchange_strong(expected, kFaultReporting, std::memory_order_acq_rel)) {
+					report(worker->owner, worker->name, fault);
+				}
 			}
 		});
 	} catch (...) {
@@ -89,12 +127,21 @@ bool WorkerRegistry::Start(uint64_t owner, std::string name, Body body) {
 }
 
 size_t WorkerRegistry::StopMatching(const std::function<bool(const Worker&)>& match, std::chrono::milliseconds timeout) {
+	ReapFinishedRetiring();
+	const auto                           selfId = std::this_thread::get_id();
 	std::vector<std::shared_ptr<Worker>> selected;
 	{
 		std::lock_guard lock(mutex_);
 		for (auto it = workers_.rbegin(); it != workers_.rend(); ++it) {
 			if (match(**it)) {
-				selected.push_back(*it);
+				if ((*it)->thread.get_id() == selfId) {
+					// A fault report can stop the faulting worker's own owner; keep it tracked in
+					// retiring_ so StopAll still joins it before the session tears down.
+					(*it)->token.Request();
+					retiring_.push_back(*it);
+				} else {
+					selected.push_back(*it);
+				}
 			}
 		}
 		workers_.remove_if([&](const std::shared_ptr<Worker>& w) { return match(*w); });
@@ -104,21 +151,22 @@ size_t WorkerRegistry::StopMatching(const std::function<bool(const Worker&)>& ma
 		worker->token.Request();
 	}
 	for (const auto& worker : selected) {
-		// A fault report can stop the faulting worker's own owner, and a thread cannot wait for itself.
-		if (worker->thread.get_id() == std::this_thread::get_id()) {
-			worker->thread.detach();
-			continue;
-		}
 		const HANDLE handle = static_cast<HANDLE>(worker->thread.native_handle());
 		if (WaitForSingleObject(handle, static_cast<DWORD>(timeout.count())) == WAIT_OBJECT_0) {
 			worker->thread.join();
 		} else {
-			++stuck;
-			if (onStuck) {
-				onStuck(worker->name);
+			uint8_t expected = kFaultIdle;
+			if (worker->faultState.compare_exchange_strong(expected, kFaultAbandoned, std::memory_order_acq_rel)) {
+				++stuck;
+				if (onStuck) {
+					onStuck(worker->name);
+				}
+				worker->thread.detach();
+			} else {
+				// The worker already unwound out of plugin code into host fault reporting;
+				// join it so it never touches a destroyed session.
+				worker->thread.join();
 			}
-			worker->abandoned.store(true);
-			worker->thread.detach();
 		}
 	}
 	return stuck;
@@ -130,7 +178,26 @@ size_t WorkerRegistry::StopOwner(uint64_t owner, std::chrono::milliseconds timeo
 
 size_t WorkerRegistry::StopAll(std::chrono::milliseconds timeout) {
 	closed_.store(true);
-	return StopMatching([](const Worker&) { return true; }, timeout);
+	const size_t                         stuck  = StopMatching([](const Worker&) { return true; }, timeout);
+	const auto                           selfId = std::this_thread::get_id();
+	std::vector<std::shared_ptr<Worker>> retiring;
+	{
+		std::lock_guard lock(mutex_);
+		for (auto it = retiring_.begin(); it != retiring_.end();) {
+			if ((*it)->thread.get_id() != selfId) {
+				retiring.push_back(std::move(*it));
+				it = retiring_.erase(it);
+			} else {
+				++it;
+			}
+		}
+	}
+	for (const auto& worker : retiring) {
+		if (worker->thread.joinable()) {
+			worker->thread.join();
+		}
+	}
+	return stuck;
 }
 
 size_t WorkerRegistry::Count() const {
