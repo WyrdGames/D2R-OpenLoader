@@ -85,7 +85,9 @@ if(OPENLOADER_WINDOWS_TARGETS)
             settings_ui_f10_charselect_toggle settings_ui_native_fault_latch
             settings_ui_auto_backup_waits_for_frontend_and_saves_idle
             settings_ui_auto_backup_shutdown_drain_and_reenter_cancel
-            ui_message_non_matching_skips_bogus_text ui_message_bounded_text_read ui_message_reader_seh_fault_latch)
+            ui_message_non_matching_skips_bogus_text ui_message_bounded_text_read ui_message_reader_seh_fault_latch
+            multiplayer_host_port_occupied multiplayer_host_listener_failed multiplayer_join_retry
+            multiplayer_join_preflight multiplayer_join_socket)
         add_test(NAME contract.family_ui.${scenario} COMMAND ol_family_ui_contract_tests ${scenario})
         set_tests_properties(contract.family_ui.${scenario} PROPERTIES TIMEOUT 60 LABELS "CONTRACT")
     endforeach()
@@ -121,10 +123,11 @@ if(OPENLOADER_WINDOWS_TARGETS)
     target_include_directories(ol_family_network_contract_tests PRIVATE
         "${PROJECT_SOURCE_DIR}/services/frontend/tests" "${PROJECT_SOURCE_DIR}/core/host/tests"
         "${PROJECT_SOURCE_DIR}/core/host/src/families")
-    target_link_libraries(ol_family_network_contract_tests PRIVATE ol_core ol_frontend_network ol_gamedata)
+    target_link_libraries(ol_family_network_contract_tests PRIVATE ol_core ol_frontend_network ol_net_wire ol_gamedata)
     target_compile_options(ol_family_network_contract_tests PRIVATE /W4 /permissive- /utf-8)
     foreach(scenario IN ITEMS family_network_missing_symbol family_network_versions_and_teardown
-            family_network_local_and_framing family_network_packet_routing_and_malformed family_network_peer_player)
+            family_network_local_and_framing family_network_packet_routing_and_malformed family_network_peer_player
+            family_network_tcpenv_handshake)
         add_test(NAME contract.host.${scenario} COMMAND ol_family_network_contract_tests ${scenario})
         set_tests_properties(contract.host.${scenario} PROPERTIES TIMEOUT 60 LABELS "CONTRACT")
     endforeach()

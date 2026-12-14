@@ -68,7 +68,13 @@ static_assert(offsetof(ol_core_callbacks, onKeybindIsBound) == 336);
 static_assert(offsetof(ol_core_callbacks, onKeybindPanelEvent) == 344);
 static_assert(offsetof(ol_core_callbacks, onPanelVisitControllerRoutes) == 352);
 static_assert(offsetof(ol_core_callbacks, onPanelSetControllerRouteActive) == 360);
-static_assert(sizeof(ol_core_callbacks) == 368);
+static_assert(offsetof(ol_core_callbacks, tcpenvDeliverClientManifest) == 368);
+static_assert(offsetof(ol_core_callbacks, tcpenvClassifyOutgoing) == 376);
+static_assert(offsetof(ol_core_callbacks, tcpenvAdmit) == 384);
+static_assert(offsetof(ol_core_callbacks, tcpenvIsAdmitted) == 392);
+static_assert(offsetof(ol_core_callbacks, tcpenvForgetClient) == 400);
+static_assert(offsetof(ol_core_callbacks, tcpenvReset) == 408);
+static_assert(sizeof(ol_core_callbacks) == 416);
 
 static_assert(sizeof(ol_page_use) == 24);
 static_assert(sizeof(ol_grid_claim) == 32);
@@ -205,6 +211,12 @@ ol_core_callbacks everyCallback() {
     core.onKeybindPanelEvent = [](void*, uint32_t, uint32_t) noexcept {};
     core.onPanelVisitControllerRoutes = [](void*, uint8_t, ol_panel_controller_route_visitor_fn, void*) noexcept -> uint8_t { return 0u; };
     core.onPanelSetControllerRouteActive = [](void*, uint8_t) noexcept -> uint8_t { return 0u; };
+    core.tcpenvDeliverClientManifest = [](void*) noexcept -> uint8_t { return 0u; };
+    core.tcpenvClassifyOutgoing = [](void*, const uint8_t*, uint32_t) noexcept -> int32_t { return OL_TCPENV_OUT_FORWARD; };
+    core.tcpenvAdmit = [](void*, uint32_t) noexcept -> uint8_t { return 0u; };
+    core.tcpenvIsAdmitted = [](void*, uint32_t) noexcept -> uint8_t { return 0u; };
+    core.tcpenvForgetClient = [](void*, uint32_t) noexcept {};
+    core.tcpenvReset = [](void*) noexcept {};
     return core;
 }
 
@@ -272,6 +284,7 @@ void test_newer_host_gets_every_event() {
     CHECK(OL_STRUCT_HAS_FIELD(&out, ol_core_callbacks, onKeybindPanelEvent));
     CHECK(OL_STRUCT_HAS_FIELD(&out, ol_core_callbacks, onPanelVisitControllerRoutes));
     CHECK(OL_STRUCT_HAS_FIELD(&out, ol_core_callbacks, onPanelSetControllerRouteActive));
+    CHECK(OL_STRUCT_HAS_FIELD(&out, ol_core_callbacks, tcpenvReset));
     CHECK(out.onOverlayFrame == core.onOverlayFrame && out.onKeyEvent == core.onKeyEvent);
     CHECK(out.onUiMessage == core.onUiMessage && out.onItemGridEvent == core.onItemGridEvent);
     CHECK(out.onPluginPacket == core.onPluginPacket);
@@ -293,6 +306,9 @@ void test_newer_host_gets_every_event() {
     CHECK(out.onKeybindActionName == core.onKeybindActionName && out.onKeybindKeyText == core.onKeybindKeyText);
     CHECK(out.onKeybindIsBound == core.onKeybindIsBound && out.onKeybindPanelEvent == core.onKeybindPanelEvent);
     CHECK(out.onPanelVisitControllerRoutes == core.onPanelVisitControllerRoutes && out.onPanelSetControllerRouteActive == core.onPanelSetControllerRouteActive);
+    CHECK(out.tcpenvDeliverClientManifest == core.tcpenvDeliverClientManifest && out.tcpenvClassifyOutgoing == core.tcpenvClassifyOutgoing);
+    CHECK(out.tcpenvAdmit == core.tcpenvAdmit && out.tcpenvIsAdmitted == core.tcpenvIsAdmitted);
+    CHECK(out.tcpenvForgetClient == core.tcpenvForgetClient && out.tcpenvReset == core.tcpenvReset);
     clearCallbacks(&out);
     CHECK(out.onOverlayFrame == nullptr && out.onKeyEvent == nullptr && out.onUiMessage == nullptr);
     CHECK(out.onItemGridEvent == nullptr && out.onPluginPacket == nullptr);
@@ -314,6 +330,9 @@ void test_newer_host_gets_every_event() {
     CHECK(out.onKeybindActionName == nullptr && out.onKeybindKeyText == nullptr);
     CHECK(out.onKeybindIsBound == nullptr && out.onKeybindPanelEvent == nullptr);
     CHECK(out.onPanelVisitControllerRoutes == nullptr && out.onPanelSetControllerRouteActive == nullptr);
+    CHECK(out.tcpenvDeliverClientManifest == nullptr && out.tcpenvClassifyOutgoing == nullptr);
+    CHECK(out.tcpenvAdmit == nullptr && out.tcpenvIsAdmitted == nullptr);
+    CHECK(out.tcpenvForgetClient == nullptr && out.tcpenvReset == nullptr);
 }
 
 struct Case {

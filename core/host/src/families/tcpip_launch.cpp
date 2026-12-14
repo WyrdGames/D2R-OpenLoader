@@ -1,6 +1,15 @@
+#define NOMINMAX
+#define WIN32_LEAN_AND_MEAN
+#include <winsock2.h>
+#include <ws2tcpip.h>
+
 #include <openloader/core/tcpip_launch.h>
 
+#include <atomic>
 #include <cstring>
+#include <utility>
+
+#pragma comment(lib, "ws2_32.lib")
 
 namespace openloader::core::tcpip {
 
@@ -13,6 +22,8 @@ using LaunchCharacterFn   = uintptr_t (*)(uint32_t difficulty, void* ref);
 using SetHostPortFn       = void (*)(uint16_t port);
 using SessionStatusFn     = int32_t (*)();
 using SessionDisconnectFn = void (*)();
+using JoinAttemptsFn      = uint32_t (*)();
+using ListenerStateFn     = int32_t (*)(uint16_t* port, int32_t* error, uint32_t* generation);
 
 template <class T>
 [[nodiscard]] T ReadField(const void* base, uintptr_t offset) noexcept {
@@ -39,7 +50,190 @@ void SetMissing(const char** outMissing, const char* name) noexcept {
 	}
 }
 
+[[nodiscard]] bool SocketProbeHostPort(uint16_t port, bool allowLan, int32_t* outError) noexcept {
+	WSADATA data {};
+	if (const int startup = WSAStartup(MAKEWORD(2, 2), &data); startup != 0) {
+		*outError = startup;
+		return false;
+	}
+	bool         available = false;
+	const SOCKET probe     = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+	if (probe != INVALID_SOCKET) {
+		// Without exclusive use Windows lets a loopback bind succeed beside a wildcard listener.
+		const BOOL  exclusive = TRUE;
+		sockaddr_in address {};
+		address.sin_family      = AF_INET;
+		address.sin_port        = htons(port);
+		address.sin_addr.s_addr = htonl(allowLan ? INADDR_ANY : INADDR_LOOPBACK);
+		available = setsockopt(probe, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, reinterpret_cast<const char*>(&exclusive),
+		                       sizeof(exclusive)) == 0
+		            && bind(probe, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) == 0;
+	}
+	*outError = available ? 0 : WSAGetLastError();
+	if (probe != INVALID_SOCKET) {
+		closesocket(probe);
+	}
+	WSACleanup();
+	return available;
+}
+
+std::atomic<HostPortProbeFn> g_hostPortProbeOverride {nullptr};
+std::atomic<JoinPreflightFn> g_joinPreflightOverride {nullptr};
+
+[[nodiscard]] JoinPreflightResult Settled(int error) noexcept {
+	return {error == 0 ? JoinPreflightState::Connected : JoinPreflightState::Failed, error};
+}
+
 } // namespace
+
+std::optional<uint32_t> QueryJoinAttempts(const GameSymbols& symbols) noexcept {
+	const auto fn = symbols.Fn<JoinAttemptsFn>("core.fn.tcpip_join_attempts");
+	if (fn == nullptr) {
+		return std::nullopt;
+	}
+	return fn();
+}
+
+ListenerState QueryListenerState(const GameSymbols& symbols) noexcept {
+	ListenerState out;
+	const auto    fn = symbols.Fn<ListenerStateFn>("core.fn.tcpip_listener_state");
+	if (fn == nullptr) {
+		return out;
+	}
+	out.available = true;
+	out.state     = fn(&out.port, &out.error, &out.generation);
+	return out;
+}
+
+bool ProbeHostPortAvailable(uint16_t port, bool allowLan, int32_t* outError) noexcept {
+	int32_t    error     = 0;
+	const auto override_ = g_hostPortProbeOverride.load(std::memory_order_acquire);
+	const bool available =
+		override_ != nullptr ? override_(port, allowLan, &error) : SocketProbeHostPort(port, allowLan, &error);
+	if (outError != nullptr) {
+		*outError = error;
+	}
+	return available;
+}
+
+void SetHostPortProbeOverride(HostPortProbeFn probe) noexcept {
+	g_hostPortProbeOverride.store(probe, std::memory_order_release);
+}
+
+void SetJoinPreflightOverride(JoinPreflightFn preflight) noexcept {
+	g_joinPreflightOverride.store(preflight, std::memory_order_release);
+}
+
+JoinPreflight::JoinPreflight(JoinPreflight&& other) noexcept
+	: socket_(std::exchange(other.socket_, kNoSocket)), override_(std::exchange(other.override_, nullptr)),
+	  overrideIpv4_(other.overrideIpv4_), overridePort_(other.overridePort_) {}
+
+JoinPreflight& JoinPreflight::operator=(JoinPreflight&& other) noexcept {
+	if (this != &other) {
+		Cancel();
+		socket_       = std::exchange(other.socket_, kNoSocket);
+		override_     = std::exchange(other.override_, nullptr);
+		overrideIpv4_ = other.overrideIpv4_;
+		overridePort_ = other.overridePort_;
+	}
+	return *this;
+}
+
+JoinPreflight::~JoinPreflight() {
+	Cancel();
+}
+
+JoinPreflightResult JoinPreflight::Start(const char* ipv4, uint16_t port) noexcept {
+	Cancel();
+	if (ipv4 == nullptr || std::strlen(ipv4) >= overrideIpv4_.size()) {
+		return Settled(WSAEINVAL);
+	}
+	if (const auto preflight = g_joinPreflightOverride.load(std::memory_order_acquire); preflight != nullptr) {
+		const JoinPreflightResult result = preflight(ipv4, port);
+		if (result.state == JoinPreflightState::Pending) {
+			override_ = preflight;
+			std::memcpy(overrideIpv4_.data(), ipv4, std::strlen(ipv4) + 1u);
+			overridePort_ = port;
+		}
+		return result;
+	}
+
+	WSADATA data {};
+	if (const int startup = WSAStartup(MAKEWORD(2, 2), &data); startup != 0) {
+		return Settled(startup);
+	}
+	const SOCKET attempt = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+	if (attempt == INVALID_SOCKET) {
+		const int error = WSAGetLastError();
+		WSACleanup();
+		return Settled(error);
+	}
+	// A held socket owns one WSAStartup reference; Cancel releases both.
+	socket_ = static_cast<uintptr_t>(attempt);
+
+	sockaddr_in address {};
+	address.sin_family = AF_INET;
+	address.sin_port   = htons(port);
+	u_long nonBlocking = 1;
+	int    error       = 0;
+	if (inet_pton(AF_INET, ipv4, &address.sin_addr) != 1) {
+		error = WSAEINVAL;
+	} else if (ioctlsocket(attempt, FIONBIO, &nonBlocking) != 0
+	           || connect(attempt, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) != 0) {
+		error = WSAGetLastError();
+	}
+	if (error == WSAEWOULDBLOCK || error == WSAEINPROGRESS) {
+		return {JoinPreflightState::Pending, 0};
+	}
+	Cancel();
+	return Settled(error);
+}
+
+JoinPreflightResult JoinPreflight::Poll() noexcept {
+	if (override_ != nullptr) {
+		const JoinPreflightResult result = override_(overrideIpv4_.data(), overridePort_);
+		if (result.state != JoinPreflightState::Pending) {
+			Cancel();
+		}
+		return result;
+	}
+	if (socket_ == kNoSocket) {
+		return {};
+	}
+
+	const SOCKET attempt = static_cast<SOCKET>(socket_);
+	fd_set       writable {};
+	fd_set       excepted {};
+	FD_SET(attempt, &writable);
+	FD_SET(attempt, &excepted);
+	const timeval immediate {};
+	const int     ready = select(0, nullptr, &writable, &excepted, &immediate);
+	if (ready == 0) {
+		return {JoinPreflightState::Pending, 0};
+	}
+
+	int error  = 0;
+	int length = sizeof(error);
+	if (ready < 0 || getsockopt(attempt, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&error), &length) != 0) {
+		error = WSAGetLastError();
+	} else if (error == 0 && !FD_ISSET(attempt, &writable)) {
+		error = WSAECONNREFUSED;
+	}
+	Cancel();
+	return Settled(error);
+}
+
+void JoinPreflight::Cancel() noexcept {
+	override_ = nullptr;
+	if (socket_ != kNoSocket) {
+		closesocket(static_cast<SOCKET>(std::exchange(socket_, kNoSocket)));
+		WSACleanup();
+	}
+}
+
+bool JoinPreflight::Active() const noexcept {
+	return socket_ != kNoSocket || override_ != nullptr;
+}
 
 void SetTcpIpHostPortOverride(const GameSymbols& symbols, uint16_t port) noexcept {
 	if (auto fn = symbols.Fn<SetHostPortFn>("core.fn.set_tcpip_host_port"); fn != nullptr) {

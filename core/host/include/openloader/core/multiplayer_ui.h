@@ -2,10 +2,12 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -20,6 +22,8 @@ constexpr uint16_t kMaxHostPort          = 65535u;
 constexpr uint16_t kMinConnectPort       = 1u;
 constexpr uint16_t kMaxConnectPort       = 65535u;
 constexpr size_t   kMaxEndpointInputLen  = 31u;
+constexpr std::chrono::seconds kJoinStartTimeout {15};
+constexpr std::chrono::seconds kJoinPreflightTimeout {10};
 
 struct KeyEdit {
 	enum class Kind : uint8_t { Char, Backspace, Paste };
@@ -431,6 +435,14 @@ struct ModalCloseDecision {
 		connecting && ShouldCancelJoinOnModalClose(reason),
 		modalOpen,
 	};
+}
+
+// A session that has not started connecting reads as failed too, so a failure needs evidence of a start.
+[[nodiscard]] inline constexpr bool IsJoinFailureFinal(bool sawPending, std::optional<uint32_t> attemptsAtStart,
+                                                       std::optional<uint32_t> attemptsNow,
+                                                       std::chrono::steady_clock::duration elapsed) noexcept {
+	return sawPending || (attemptsAtStart && attemptsNow && *attemptsNow != *attemptsAtStart)
+	       || elapsed >= kJoinStartTimeout;
 }
 
 [[nodiscard]] bool IsMultiplayerUiOpen() noexcept;

@@ -85,6 +85,18 @@ void structSizeGrowth() {
     static_assert(offsetof(ol_host_attach_info, structSize) == 0);
     static_assert(offsetof(ol_host_services, structSize) == 0);
     static_assert(offsetof(ol_core_callbacks, structSize) == 0);
+    constexpr size_t kPtr = sizeof(void*);
+    static_assert(offsetof(ol_core_callbacks, tcpenvDeliverClientManifest) ==
+                  offsetof(ol_core_callbacks, onPanelSetControllerRouteActive) + kPtr);
+    static_assert(offsetof(ol_core_callbacks, tcpenvClassifyOutgoing) == offsetof(ol_core_callbacks, tcpenvDeliverClientManifest) + kPtr);
+    static_assert(offsetof(ol_core_callbacks, tcpenvAdmit) == offsetof(ol_core_callbacks, tcpenvClassifyOutgoing) + kPtr);
+    static_assert(offsetof(ol_core_callbacks, tcpenvIsAdmitted) == offsetof(ol_core_callbacks, tcpenvAdmit) + kPtr);
+    static_assert(offsetof(ol_core_callbacks, tcpenvForgetClient) == offsetof(ol_core_callbacks, tcpenvIsAdmitted) + kPtr);
+    static_assert(offsetof(ol_core_callbacks, tcpenvReset) == offsetof(ol_core_callbacks, tcpenvForgetClient) + kPtr);
+    static_assert(sizeof(ol_core_callbacks) == offsetof(ol_core_callbacks, tcpenvReset) + kPtr);
+#if UINTPTR_MAX == 0xFFFFFFFFFFFFFFFFu
+    static_assert(sizeof(ol_core_callbacks) == 416u);
+#endif
 
     HostInput ok;
     CHECK(ok.check() == OL_OK);
@@ -163,6 +175,12 @@ void structSizeGrowth() {
     core.onKeybindPanelEvent = [](void*, uint32_t, uint32_t) noexcept {};
     core.onPanelVisitControllerRoutes = [](void*, uint8_t, ol_panel_controller_route_visitor_fn, void*) noexcept -> uint8_t { return 0u; };
     core.onPanelSetControllerRouteActive = [](void*, uint8_t) noexcept -> uint8_t { return 0u; };
+    core.tcpenvDeliverClientManifest = [](void*) noexcept -> uint8_t { return 0u; };
+    core.tcpenvClassifyOutgoing = [](void*, const uint8_t*, uint32_t) noexcept -> int32_t { return OL_TCPENV_OUT_FORWARD; };
+    core.tcpenvAdmit = [](void*, uint32_t) noexcept -> uint8_t { return 0u; };
+    core.tcpenvIsAdmitted = [](void*, uint32_t) noexcept -> uint8_t { return 0u; };
+    core.tcpenvForgetClient = [](void*, uint32_t) noexcept {};
+    core.tcpenvReset = [](void*) noexcept {};
     writeCallbacks(grownCallbacks.v1, core);
     CHECK(grownCallbacks.v1.structSize == sizeof(ol_core_callbacks));
     CHECK(grownCallbacks.v1.onShutdown == core.onShutdown);
@@ -181,7 +199,27 @@ void structSizeGrowth() {
     CHECK(grownCallbacks.v1.onKeybindPanelEvent == core.onKeybindPanelEvent);
     CHECK(grownCallbacks.v1.onPanelVisitControllerRoutes == core.onPanelVisitControllerRoutes);
     CHECK(grownCallbacks.v1.onPanelSetControllerRouteActive == core.onPanelSetControllerRouteActive);
+    CHECK(grownCallbacks.v1.tcpenvDeliverClientManifest == core.tcpenvDeliverClientManifest);
+    CHECK(grownCallbacks.v1.tcpenvClassifyOutgoing == core.tcpenvClassifyOutgoing);
+    CHECK(grownCallbacks.v1.tcpenvAdmit == core.tcpenvAdmit);
+    CHECK(grownCallbacks.v1.tcpenvIsAdmitted == core.tcpenvIsAdmitted);
+    CHECK(grownCallbacks.v1.tcpenvForgetClient == core.tcpenvForgetClient);
+    CHECK(grownCallbacks.v1.tcpenvReset == core.tcpenvReset);
     CHECK(grownCallbacks.futureCallback == &grownCallbacks);
+
+    // A host built before the tcpenv callbacks keeps its tail untouched.
+    ol_core_callbacks preTcpEnv{};
+    std::memset(&preTcpEnv, 0xEF, sizeof(preTcpEnv));
+    preTcpEnv.structSize = static_cast<uint32_t>(offsetof(ol_core_callbacks, tcpenvDeliverClientManifest));
+    writeCallbacks(preTcpEnv, core);
+    CHECK(preTcpEnv.structSize == offsetof(ol_core_callbacks, tcpenvDeliverClientManifest));
+    CHECK(preTcpEnv.onPanelSetControllerRouteActive == core.onPanelSetControllerRouteActive);
+    CHECK(!OL_STRUCT_HAS_FIELD(&preTcpEnv, ol_core_callbacks, tcpenvDeliverClientManifest));
+    unsigned char tcpEnvTail[sizeof(ol_core_callbacks) - offsetof(ol_core_callbacks, tcpenvDeliverClientManifest)];
+    std::memcpy(tcpEnvTail, &preTcpEnv.tcpenvDeliverClientManifest, sizeof(tcpEnvTail));
+    for (unsigned char b : tcpEnvTail) {
+        CHECK(b == 0xEF);
+    }
 
     // readPluginResource is omitted cleanly when structSize stops before it.
     ol_core_callbacks preResource{};
@@ -207,12 +245,15 @@ void structSizeGrowth() {
     dirty.onKeybindPanelEvent = core.onKeybindPanelEvent;
     dirty.onPanelVisitControllerRoutes = core.onPanelVisitControllerRoutes;
     dirty.onPanelSetControllerRouteActive = core.onPanelSetControllerRouteActive;
+    dirty.tcpenvAdmit = core.tcpenvAdmit;
+    dirty.tcpenvReset = core.tcpenvReset;
     clearCallbacks(&dirty);
     CHECK(dirty.onFrame == nullptr && dirty.onSavedPageLoadBegin == nullptr && dirty.onSavedPagePlace == nullptr &&
           dirty.onSavedPageLoadEnd == nullptr && dirty.onNativePageGridDimensions == nullptr &&
           dirty.readPluginResource == nullptr && dirty.onPanelVisitChildLayouts == nullptr &&
           dirty.onKeybindPanelEvent == nullptr && dirty.onPanelVisitControllerRoutes == nullptr &&
-          dirty.onPanelSetControllerRouteActive == nullptr && dirty.structSize == sizeof(ol_core_callbacks));
+          dirty.onPanelSetControllerRouteActive == nullptr && dirty.tcpenvAdmit == nullptr &&
+          dirty.tcpenvReset == nullptr && dirty.structSize == sizeof(ol_core_callbacks));
     ol_core_callbacks dirtyV1{};
     dirtyV1.structSize = OL_CORE_CALLBACKS_V1_SIZE;
     dirtyV1.onFrame = [](uint64_t) noexcept {};

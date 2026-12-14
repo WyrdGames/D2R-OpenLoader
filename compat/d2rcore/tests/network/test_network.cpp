@@ -125,6 +125,11 @@ struct FakePlayerData {
     char name[UNIT_NAME_MAX];
 };
 
+struct FakeListenerError {
+    const char *text;
+    int32_t     code;
+};
+
 struct FakeSpan {
     const uint8_t *begin;
     const uint8_t *end;
@@ -341,6 +346,7 @@ struct Mock {
     std::vector<int32_t> player_unit_flags;
     int  leave_request_count = 0;
     void *leave_session = nullptr;
+    int32_t session_status = 2;
     int64_t end_screen_shown = -1;
     int  debug_command_count = 0;
 
@@ -465,6 +471,7 @@ static void mock_client_request_leave(void *ses) {
     g_mock.leave_session = ses;
     ++g_mock.leave_request_count;
 }
+static int32_t mock_session_status() { return g_mock.session_status; }
 static void mock_client_show_end_screen(int64_t s) {
     g_mock.end_screen_shown = s;
 }
@@ -860,6 +867,10 @@ static void setup_bindings(ol::cr::Bindings &b) {
                 offsetof(FakeSession, kind));
     b.set_field("game.field.session.connection",
                 offsetof(FakeSession, connection));
+    b.set_fn("game.fn.net_client_session_status",
+             reinterpret_cast<void(*)(void)>(&mock_session_status));
+    b.set_field("game.field.listener_error.code",
+                offsetof(FakeListenerError, code));
     b.set_field("game.field.game.first_client",
                 offsetof(FakeGame, first_client));
     b.set_field("game.field.game.content_tier",
@@ -1725,11 +1736,44 @@ static void V_1022_2() {
     reset();
     ol::cr::network::active() = true;
     ol::cr::network::leave_requested() = true;
+    ol::cr::network::leave_connection() = (void *)0x1;
     g_session = {SESSION_KIND_TCPIP, 0, (void *)0x1};
     auto fn = g_exports.find_by_ordinal<int64_t()>(1022);
     int64_t r = fn();
     CR_CHECK_EQ(r, int64_t{0});
     CR_CHECK_EQ(g_mock.leave_request_count, 0);
+}
+
+static void V_1022_4() {
+    reset();
+    ol::cr::network::active() = true;
+    g_session = {SESSION_KIND_TCPIP, 0, (void *)0x1};
+    g_mock.session_status = 1;
+    auto fn = g_exports.find_by_ordinal<int64_t()>(1022);
+    fn();
+    CR_CHECK_EQ(g_mock.leave_request_count, 0);
+    CR_CHECK(!g_mock.record_end_reasons.empty());
+    CR_CHECK(g_mock.record_end_reasons[0] == "game shutdown started");
+    CR_CHECK_EQ(g_mock.orig_call_count, 1);
+    CR_CHECK(!ol::cr::network::leave_requested());
+}
+
+static void V_1022_5() {
+    reset();
+    ol::cr::network::active() = true;
+    ol::cr::network::leave_requested() = true;
+    ol::cr::network::leave_connection() = (void *)0xA;
+    g_session = {SESSION_KIND_TCPIP, 0, (void *)0xB};
+    auto fn = g_exports.find_by_ordinal<int64_t()>(1022);
+    CR_CHECK_EQ(fn(), int64_t{0});
+    CR_CHECK_EQ(g_mock.leave_request_count, 1);
+    CR_CHECK_EQ(g_mock.orig_call_count, 0);
+    CR_CHECK(ol::cr::network::leave_requested());
+    CR_CHECK(ol::cr::network::leave_connection() == (void *)0xB);
+
+    /* The fresh request now blocks a second one on the same connection. */
+    CR_CHECK_EQ(fn(), int64_t{0});
+    CR_CHECK_EQ(g_mock.leave_request_count, 1);
 }
 
 static void V_1022_3() {
@@ -1762,11 +1806,38 @@ static void V_1023_2() {
     reset();
     ol::cr::network::active() = true;
     ol::cr::network::leave_requested() = true;
+    ol::cr::network::leave_connection() = g_session.connection;
     auto fn = g_exports.find_by_ordinal<int64_t(void*)>(1023);
     fn(nullptr);
     CR_CHECK(!g_mock.record_end_reasons.empty());
     CR_CHECK(g_mock.record_end_reasons[0] == "leave request completed");
     CR_CHECK_EQ(g_mock.orig_call_count, 1);
+    CR_CHECK(!ol::cr::network::leave_requested());
+    CR_CHECK(ol::cr::network::leave_connection() == nullptr);
+}
+
+static void V_1023_3() {
+    reset();
+    ol::cr::network::active() = true;
+    g_session = {SESSION_KIND_TCPIP, 0, (void *)0x1};
+    auto fn1023 = g_exports.find_by_ordinal<int64_t(void*)>(1023);
+    fn1023(nullptr);
+    CR_CHECK_EQ(g_mock.orig_call_count, 1);
+    CR_CHECK(ol::cr::network::server_ending());
+    CR_CHECK(!ol::cr::network::active());
+    CR_CHECK_EQ(g_mock.tcpenv_reset_count, 0);
+    CR_CHECK_EQ(g_mock.hostui_reset_count, 0);
+
+    auto fn1022 = g_exports.find_by_ordinal<int64_t()>(1022);
+    fn1022();
+    CR_CHECK_EQ(g_mock.leave_request_count, 0);
+    CR_CHECK_EQ(g_mock.orig_call_count, 2);
+    CR_CHECK_EQ(g_mock.tcpenv_reset_count, 1);
+    CR_CHECK_EQ(g_mock.hostui_reset_count, 1);
+    CR_CHECK(!ol::cr::network::server_ending());
+    CR_CHECK(!ol::cr::network::leave_requested());
+    CR_CHECK(!ol::cr::network::active());
+    CR_CHECK(!ol::cr::network::connecting());
 }
 
 static void V_1024_1() {
@@ -1926,7 +1997,7 @@ static void V_1030_7() {
 }
 
 /* The name is read through unit.data, bounded by unit_name_max, and client_player_unit gets an explicit 0 flag. */
-static void V_1030_8() {
+static void V_1030_player_data_name() {
     reset();
     FakePlayerData own_pd{}; std::strcpy(own_pd.name, "Eve");
     FakePlayerData other_pd{}; std::strcpy(other_pd.name, "EVE");
@@ -1956,7 +2027,7 @@ static void V_1030_8() {
     CR_CHECK_EQ(g_mock.orig_call_count, 1);
 }
 
-static void V_1030_9() {
+static void V_1030_unterminated_name() {
     reset();
     /* No terminator within unit_name_max: the read must stop at the bound, not run on. */
     auto *own_pd = new FakePlayerData;
@@ -1981,7 +2052,7 @@ static void V_1030_9() {
     delete other_pd;
 }
 
-static void V_1030_10() {
+static void V_1030_no_player_data() {
     reset();
     /* A unit without player data falls back to the client name. */
     FakeUnit own_u{}; own_u.data = nullptr;
@@ -1999,6 +2070,26 @@ static void V_1030_10() {
     CR_CHECK_EQ(fn(&cli, &game, nullptr), uint32_t(61953));
 }
 
+static void V_1030_8() {
+    reset();
+    FakeClient cli{}; cli.unit_id = 3; std::strcpy(cli.name, "X");
+    FakeGame game{}; game.first_client = &cli; cli.next = nullptr;
+    game.content_tier = CT_EXPANSION;
+    game.level_base = -1;
+    game.level_spread = static_cast<uint8_t>(LEVEL_SPREAD_NONE);
+    cli.game = &game;
+    g_mock.save_summary = {true, "X", CT_EXPANSION, 10};
+    g_mock.admit_result = false;
+
+    auto fn = g_exports.find_by_ordinal<uint32_t(void*, void*, void*)>(1030);
+    CR_CHECK_EQ(fn(&cli, &game, nullptr), uint32_t(61956));
+    CR_CHECK_EQ(g_mock.orig_call_count, 0);
+    CR_CHECK_EQ(g_mock.raw_sends.size(), size_t{1});
+    if (!g_mock.raw_sends.empty()) CR_CHECK_EQ(g_mock.raw_sends[0].first, 3);
+    CR_CHECK_EQ(g_mock.tcpenv_forget_ids.size(), size_t{1});
+    if (!g_mock.tcpenv_forget_ids.empty()) CR_CHECK_EQ(g_mock.tcpenv_forget_ids[0], 3);
+}
+
 static void V_1031_1() {
     reset();
     ol::cr::network::active() = true;
@@ -2013,6 +2104,8 @@ static void V_1031_1() {
     CR_CHECK_EQ(g_mock.end_screen_shown, ES_ENVIRONMENT);
     CR_CHECK_EQ(g_mock.orig_call_count, 0);
     CR_CHECK(!ol::cr::network::active());
+    CR_CHECK_EQ(g_mock.tcpenv_reset_count, 1);
+    CR_CHECK_EQ(g_mock.hostui_reset_count, 1);
 }
 
 static void V_1031_2() {
@@ -2280,6 +2373,12 @@ static void V_1112_1() {
     CR_CHECK_EQ(g_mock.portmap_ports[0], uint16_t{4000});
     CR_CHECK(!g_mock.hosting_ports.empty());
     CR_CHECK_EQ(g_mock.hosting_ports[0], uint16_t{4000});
+    CR_CHECK(g_mock.raw_sends.empty());
+    uint16_t port = 0; int32_t error = -1; uint32_t gen = 0;
+    CR_CHECK_EQ(ol_compat_tcpip_listener_state(&port, &error, &gen), int32_t{1});
+    CR_CHECK_EQ(port, uint16_t{4000});
+    CR_CHECK_EQ(error, int32_t{0});
+    CR_CHECK_EQ(gen, uint32_t{1});
 }
 
 static void V_1113_1() {
@@ -2291,6 +2390,34 @@ static void V_1113_1() {
     CR_CHECK_EQ(g_mock.hostlaunch_clear_count, 1);
     CR_CHECK_EQ(g_mock.tcpenv_reset_count, 1);
     CR_CHECK_EQ(g_mock.portmap_invalidate_count, 1);
+    int32_t error = -1;
+    CR_CHECK_EQ(ol_compat_tcpip_listener_state(nullptr, &error, nullptr), int32_t{2});
+    CR_CHECK_EQ(error, int32_t{0});
+}
+
+static void V_1113_2() {
+    reset();
+    uint16_t port = 1; int32_t error = -1; uint32_t gen = 9;
+    CR_CHECK_EQ(ol_compat_tcpip_listener_state(&port, &error, &gen), int32_t{0});
+    CR_CHECK_EQ(port, uint16_t{0});
+    CR_CHECK_EQ(error, int32_t{0});
+    CR_CHECK_EQ(gen, uint32_t{0});
+
+    auto ready = g_exports.find_by_ordinal<int64_t(void*, uint16_t)>(1112);
+    ready(nullptr, 4000);
+    FakeListenerError err{"bind failed", 10048};
+    auto failed = g_exports.find_by_ordinal<int64_t(void*, void*)>(1113);
+    failed(nullptr, &err);
+    CR_CHECK_EQ(ol_compat_tcpip_listener_state(&port, &error, &gen), int32_t{2});
+    CR_CHECK_EQ(port, uint16_t{0});
+    CR_CHECK_EQ(error, int32_t{10048});
+    CR_CHECK_EQ(gen, uint32_t{2});
+
+    /* Only 1112 and 1113 publish: stopping the queue leaves the record. */
+    auto stop = g_exports.find_by_ordinal<void(void*)>(1114);
+    stop(nullptr);
+    CR_CHECK_EQ(ol_compat_tcpip_listener_state(nullptr, nullptr, &gen), int32_t{2});
+    CR_CHECK_EQ(gen, uint32_t{2});
 }
 
 static void V_1114_1() {
@@ -2823,18 +2950,19 @@ int main() {
     V_1019_1(); V_1019_2(); V_1019_3(); V_1019_4();
     V_1020_1(); V_1020_2();
     V_1021_1(); V_1021_2();
-    V_1022_1(); V_1022_2(); V_1022_3();
-    V_1023_1(); V_1023_2();
+    V_1022_1(); V_1022_2(); V_1022_3(); V_1022_4(); V_1022_5();
+    V_1023_1(); V_1023_2(); V_1023_3();
     V_1024_1();
     V_1030_1(); V_1030_2(); V_1030_3(); V_1030_4(); V_1030_5();
-    V_1030_6(); V_1030_7(); V_1030_8(); V_1030_9(); V_1030_10();
+    V_1030_6(); V_1030_7(); V_1030_8();
+    V_1030_player_data_name(); V_1030_unterminated_name(); V_1030_no_player_data();
     V_1031_1(); V_1031_2(); V_1031_3(); V_1031_4();
     V_1035_1(); V_1036_1(); V_1037_1();
     V_1032_1(); V_1032_2(); V_1032_3(); V_1032_4(); V_1032_5(); V_1032_6();
     V_1034_1();
     V_1107_1(); V_1107_2(); V_1107_3(); V_1107_4(); V_1107_5();
     V_1110_1();
-    V_1112_1(); V_1113_1(); V_1114_1();
+    V_1112_1(); V_1113_1(); V_1113_2(); V_1114_1();
     V_1121_1(); V_1121_2(); V_1121_3(); V_1121_4();
     V_1134_1(); V_1134_2(); V_1134_3(); V_1134_4(); V_1134_5();
     V_1143_1(); V_1143_2(); V_1143_3();

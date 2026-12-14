@@ -53,6 +53,9 @@ void ol_cr_network_reset(void);
 /* Clears the end-game state that 1020–1024 and 1031 act on (per-game reset of 108). */
 void ol_cr_network_clear_end_game(void);
 
+/* Last listener notification (1112/1113): returns 0 idle, 1 ready, 2 failed; callable from any thread. */
+int32_t ol_compat_tcpip_listener_state(uint16_t *port, int32_t *error, uint32_t *generation) noexcept;
+
 #ifdef __cplusplus
 }
 #endif
@@ -65,6 +68,7 @@ namespace ol::cr::network {
 bool &connecting();
 bool &active();
 bool &leave_requested();
+void *&leave_connection();
 bool &server_ending();
 int  &chat_keep_visible();
 int  &current_client_ref();

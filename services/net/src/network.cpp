@@ -1329,4 +1329,10 @@ void NetworkProvider::ReceiveFromClient(uint32_t clientId, const uint8_t* data, 
 	}
 }
 
+void NetworkProvider::ForgetClient(uint32_t clientId) noexcept {
+	Lock lock(mutex_);
+	std::erase_if(peers_, [clientId](const auto& entry) { return entry.second.clientId == clientId; });
+	connectBuckets_.erase(clientId);
+}
+
 }

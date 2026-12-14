@@ -9,6 +9,7 @@
 # the vendored Monocypher). The client only verifies; it holds no secret key.
 add_library(ol_net_wire STATIC
   "${CMAKE_CURRENT_SOURCE_DIR}/../src/olw_net.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../src/olw_tcpenv.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/../src/olw_crypto.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/../src/olw_policy_ext.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/../src/olw_ui_push.cpp")
