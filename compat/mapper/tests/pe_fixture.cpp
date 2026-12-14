@@ -2,6 +2,20 @@
 #include "pe_fixture.h"
 #include <algorithm>
 #include <cstring>
+#include <utility>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <atomic>
+#include <cstdio>
+#include <iterator>
+#endif
 
 namespace mt {
 
@@ -75,6 +89,7 @@ std::vector<uint8_t> Pe64Builder::build() const {
     coff.NumberOfSections = static_cast<uint16_t>(numSec);
     coff.TimeDateStamp = timeDateStamp;
     coff.SizeOfOptionalHeader = static_cast<uint16_t>(optSize);
+    coff.Characteristics = 0x0022;  // EXECUTABLE_IMAGE | LARGE_ADDRESS_AWARE
     std::memcpy(out.data() + coffOff, &coff, sizeof(coff));
 
     OptionalHeader64 opt{};
@@ -85,6 +100,15 @@ std::vector<uint8_t> Pe64Builder::build() const {
     opt.SizeOfImage = sizeOfImage;
     opt.SizeOfHeaders = sizeOfHeaders;
     opt.NumberOfRvaAndSizes = numRvaAndSizes;
+    opt.Subsystem = 3;  // WINDOWS_CUI
+    opt.MajorSubsystemVersion = 6;
+    // CreateThread(0) reads these from the process image once identity points at this view.
+    opt.SizeOfStackReserve = 0x100000;
+    opt.SizeOfStackCommit = 0x1000;
+    opt.SizeOfHeapReserve = 0x100000;
+    opt.SizeOfHeapCommit = 0x1000;
+    if (dynamicBase)
+        opt.DllCharacteristics |= 0x0040;  // DYNAMIC_BASE
 
     if (autoEntryPoint && !layouts.empty()) {
         opt.AddressOfEntryPoint = layouts[0].va;
@@ -340,5 +364,91 @@ Pe64Builder pe64NoImports() {
     b.addSection(".text", kScnMemExecute | kScnMemRead, textData);
     return b;
 }
+
+#ifdef _WIN32
+
+namespace {
+
+std::wstring widen(const std::string& utf8) {
+    const int n = MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), nullptr, 0);
+    std::wstring wide(static_cast<size_t>(n), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), wide.data(), n);
+    return wide;
+}
+
+std::string narrow(const std::wstring& wide) {
+    const int n = WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()), nullptr, 0,
+                                      nullptr, nullptr);
+    std::string utf8(static_cast<size_t>(n), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()), utf8.data(), n, nullptr, nullptr);
+    return utf8;
+}
+
+void deleteTempFile(const std::string& path) {
+    if (!path.empty() && !DeleteFileW(widen(path).c_str()))
+        std::fprintf(stderr, "  TempImage: DeleteFileW(%s) failed (error %lu)\n", path.c_str(), GetLastError());
+}
+
+} // namespace
+
+TempImage::TempImage(const std::vector<uint8_t>& bytes) {
+    static std::atomic<uint32_t> sequence{0};
+
+    wchar_t dir[MAX_PATH + 1];
+    const DWORD dirLen = GetTempPathW(static_cast<DWORD>(std::size(dir)), dir);
+    if (dirLen == 0 || dirLen >= std::size(dir)) {
+        std::fprintf(stderr, "  TempImage: GetTempPathW failed (error %lu)\n", GetLastError());
+        return;
+    }
+    const std::wstring wide = std::wstring(dir, dirLen) + L"ol_mapper_" + std::to_wstring(GetCurrentProcessId()) +
+                              L"_" + std::to_wstring(sequence.fetch_add(1)) + L".exe";
+
+    HANDLE out = CreateFileW(wide.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (out == INVALID_HANDLE_VALUE) {
+        std::fprintf(stderr, "  TempImage: CreateFileW failed (error %lu)\n", GetLastError());
+        return;
+    }
+    path = narrow(wide);
+
+    DWORD written = 0;
+    const bool ok = WriteFile(out, bytes.data(), static_cast<DWORD>(bytes.size()), &written, nullptr) &&
+                    written == bytes.size();
+    const DWORD error = ok ? ERROR_SUCCESS : GetLastError();
+    CloseHandle(out);
+    if (!ok) {
+        std::fprintf(stderr, "  TempImage: WriteFile failed (error %lu)\n", error);
+        deleteTempFile(path);
+        path.clear();
+    }
+}
+
+TempImage::TempImage(TempImage&& other) noexcept : path(std::exchange(other.path, {})) {}
+
+TempImage& TempImage::operator=(TempImage&& other) noexcept {
+    if (this != &other) {
+        deleteTempFile(path);
+        path = std::exchange(other.path, {});
+    }
+    return *this;
+}
+
+TempImage::~TempImage() {
+    deleteTempFile(path);
+}
+
+MappedFixture mapFixture(const std::vector<uint8_t>& bytes, const ParsedImage& img, const HandoffProfile* profile) {
+    MappedFixture fx;
+    fx.file = TempImage(bytes);
+    ImageFileResult opened = openImageFile(fx.file.path);
+    if (!opened.ok) {
+        fx.mr.exitCode = opened.exitCode;
+        fx.mr.diagnostic = opened.diagnostic;
+        return fx;
+    }
+    fx.mr = mapImageFile(opened.file, img, profile);
+    return fx;
+}
+
+#endif // _WIN32
 
 } // namespace mt

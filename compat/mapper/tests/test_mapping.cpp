@@ -27,7 +27,8 @@ static void tv01_minimal_mapping() {
     auto vr = validatePe64(data.data(), data.size(), img);
     MT_CHECK(vr.ok);
 
-    auto mr = mapPe64(data, img, nullptr);
+    auto fx = mt::mapFixture(data, img, nullptr);
+    auto& mr = fx.mr;
     MT_CHECK(mr.ok);
     MT_CHECK(mr.image.base != nullptr);
     if (!mr.ok || !mr.image.base) return;
@@ -57,16 +58,14 @@ static void tv20_missing_reloc_on_rebase() {
 
     void* blocker = VirtualAlloc(reinterpret_cast<void*>(img.opt.ImageBase),
                                  img.opt.SizeOfImage, MEM_RESERVE, PAGE_NOACCESS);
+    MT_CHECK(blocker != nullptr);
+    if (!blocker) return;
 
-    auto mr = mapPe64(data, img, nullptr);
-    if (blocker) {
-        if (mr.ok) {
-            MT_CHECK_EQ(mr.exitCode, 0);
-        } else {
-            MT_CHECK_EQ(mr.exitCode, kExitRelocError);
-        }
-        VirtualFree(blocker, 0, MEM_RELEASE);
-    }
+    auto fx = mt::mapFixture(data, img, nullptr);
+    auto& mr = fx.mr;
+    VirtualFree(blocker, 0, MEM_RELEASE);
+    MT_CHECK(!mr.ok);
+    MT_CHECK_EQ(mr.exitCode, kExitRelocError);
     if (mr.ok) freeMappedImage(mr.image, img);
 #else
     MT_SKIP(tv20_missing_reloc_on_rebase, "Windows-only");
@@ -82,7 +81,8 @@ static void tv23_multi_section_protections() {
     auto vr = validatePe64(data.data(), data.size(), img);
     MT_CHECK(vr.ok);
 
-    auto mr = mapPe64(data, img, nullptr);
+    auto fx = mt::mapFixture(data, img, nullptr);
+    auto& mr = fx.mr;
     MT_CHECK(mr.ok);
     MT_CHECK(mr.image.base != nullptr);
 
