@@ -116,7 +116,11 @@ struct Scenario {
 	void Put(const wchar_t* fixture, const wchar_t* fileName) {
 		const fs::path directory = core::ResolveScope(settings, LoadScope::Mod).pluginDirectory;
 		fs::create_directories(directory);
-		fs::copy_file(fixture, directory / fileName, fs::copy_options::overwrite_existing);
+		const fs::path target = directory / fileName;
+		// Wine 9 lacks CopyFile2 (used by MSVC std::filesystem::copy_file); use CopyFileW directly.
+		if (!CopyFileW(fixture, target.c_str(), FALSE)) {
+			openloader::test::Fail(__FILE__, __LINE__, "CopyFileW failed: " + target.string());
+		}
 	}
 
 	const core::LoadedPlugin& Loaded(const char* id) {

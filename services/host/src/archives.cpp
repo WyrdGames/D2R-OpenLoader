@@ -299,6 +299,43 @@ void Log(core::LogSink* log, core::LogLevel level, const std::string& line) {
 	if (log != nullptr) log->Write(level, line);
 }
 
+// Wine 9 lacks CopyFile2 (used by MSVC std::filesystem::copy_file); copy through binary streams.
+bool CopyFileBytes(const std::filesystem::path& from, const std::filesystem::path& to, uint64_t maxBytes) {
+	std::error_code ec;
+	if (std::filesystem::equivalent(from, to, ec) && !ec) return false;
+	std::ifstream in(from, std::ios::binary);
+	if (!in) return false;
+	std::ofstream out(to, std::ios::binary | std::ios::trunc);
+	if (!out) return false;
+	std::array<char, 16384> buf {};
+	uint64_t total = 0;
+	while (in) {
+		in.read(buf.data(), static_cast<std::streamsize>(buf.size()));
+		const auto n = in.gcount();
+		if (n > 0) {
+			const auto count = static_cast<uint64_t>(n);
+			if (count > maxBytes - total) {
+				out.close();
+				std::filesystem::remove(to, ec);
+				return false;
+			}
+			out.write(buf.data(), n);
+			if (!out) {
+				out.close();
+				std::filesystem::remove(to, ec);
+				return false;
+			}
+			total += count;
+		}
+	}
+	if (!in.eof() || in.bad() || !out.flush()) {
+		out.close();
+		std::filesystem::remove(to, ec);
+		return false;
+	}
+	return true;
+}
+
 } // namespace
 
 bool ExtractArchive(const std::filesystem::path& archivePath,
@@ -387,7 +424,7 @@ ArchiveDiscoveryResult DiscoverArchives(const std::filesystem::path& pluginDir,
 		const auto stagingDir = sessionDir / ".staging";
 		const auto staged = stagingDir / fileName;
 		std::filesystem::create_directories(stagingDir, ec);
-		if (ec || !std::filesystem::copy_file(zip, staged, std::filesystem::copy_options::overwrite_existing, ec) || ec) {
+		if (ec || !CopyFileBytes(zip, staged, kMaxArchiveFileSize)) {
 			result.errors.push_back(fileName + ": cannot stage archive");
 			continue;
 		}
