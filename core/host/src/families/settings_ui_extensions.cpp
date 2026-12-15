@@ -3,17 +3,189 @@
 #include <openloader/core/core.h>
 #include <openloader/core/discovery.h>
 #include <openloader/core/log.h>
+#include <openloader/core/plugin_settings_store.h>
+#include <openloader/core/settings_ui_layout.h>
 
 #include <algorithm>
+#include <charconv>
 #include <cstdio>
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
 
 namespace openloader::core::settings_ui {
 
+static_assert(kMaxExtensionPluginSettingSlots == kMaxPluginSettingSlots,
+              "the Extensions layout must carry one row set per plugin setting slot");
+
 namespace {
+
+constexpr std::string_view kPluginSettingKeyPrefix = "PluginSetting_";
+constexpr std::string_view kEditPluginSettingAction = "EditPluginSetting_";
+constexpr size_t           kMaxPluginHelpText       = 320;
+
+[[nodiscard]] std::optional<size_t> ParseSlotIndex(std::string_view text) noexcept {
+	size_t     slot = 0;
+	const auto res  = std::from_chars(text.data(), text.data() + text.size(), slot);
+	if (text.empty() || res.ec != std::errc {} || res.ptr != text.data() + text.size() || slot >= kMaxPluginSettingSlots) {
+		return std::nullopt;
+	}
+	return slot;
+}
+
+[[nodiscard]] std::optional<size_t> ParseSlotKey(std::string_view key, std::string_view prefix) noexcept {
+	if (!key.starts_with(prefix)) {
+		return std::nullopt;
+	}
+	return ParseSlotIndex(key.substr(prefix.size()));
+}
+
+[[nodiscard]] std::string SlotName(const char* prefix, size_t slot, const char* suffix = "") {
+	char name[64] {};
+	std::snprintf(name, sizeof(name), "%s%zu%s", prefix, slot, suffix);
+	return name;
+}
+
+[[nodiscard]] bool HasFlag(const PluginSettingDescriptor& desc, uint32_t flag) noexcept {
+	return (desc.flags & flag) != 0;
+}
+
+[[nodiscard]] std::string SlotLabel(const PluginSettingDescriptor& desc) {
+	std::string out = desc.label.empty() ? desc.key : desc.label;
+	if (HasFlag(desc, OL_SETTING_FLAG_RESTART)) {
+		out += " *";
+	}
+	if (HasFlag(desc, OL_SETTING_FLAG_READONLY)) {
+		out += " [Read-Only]";
+	}
+	return out;
+}
+
+[[nodiscard]] bool IsEditingSlot(const PluginSettingsDraftState& drafts, const PluginSettingsPage& page,
+                                 const PluginSettingDescriptor& desc) noexcept {
+	return drafts.editing && drafts.editingPageId == page.pageId && drafts.editingKey == desc.key;
+}
+
+[[nodiscard]] std::string PluginHelpText(const PluginSettingsDraftState& drafts) {
+	if (drafts.editing) {
+		return "Type value and press Enter to confirm, or Esc to cancel.";
+	}
+	std::string out;
+	for (size_t i = 0; i < kMaxPluginSettingSlots; ++i) {
+		const PluginSettingDescriptor* desc = drafts.SlotSetting(i);
+		if (desc == nullptr || desc->help.empty()) {
+			continue;
+		}
+		if (!out.empty()) {
+			out += "  |  ";
+		}
+		out += (desc->label.empty() ? desc->key : desc->label) + ": " + desc->help;
+	}
+	if (out.size() > kMaxPluginHelpText) {
+		out.resize(kMaxPluginHelpText - 3);
+		while (!out.empty() && (static_cast<unsigned char>(out.back()) & 0xC0) == 0x80) {
+			out.pop_back();
+		}
+		if (!out.empty() && static_cast<unsigned char>(out.back()) >= 0xC0) {
+			out.pop_back();
+		}
+		out += "...";
+	}
+	return out;
+}
+
+void SetChildText(const NativeUiWidgetBindings& b, void* container, const char* name, std::string_view text) noexcept {
+	if (void* widget = FindChild(b, container, name); widget != nullptr) {
+		SetTextBoxText(b, widget, text);
+	}
+}
+
+void ShowChild(const NativeUiWidgetBindings& b, void* container, const char* name, bool show) noexcept {
+	if (void* widget = FindChild(b, container, name); widget != nullptr) {
+		SetWidgetVisible(b, widget, show);
+	}
+}
+
+// A shown button stays active even when disabled so controller focus does not dead-end on it.
+void ShowButton(const NativeUiWidgetBindings& b, void* container, const char* name, bool show, bool enabled) noexcept {
+	if (void* btn = FindChild(b, container, name); btn != nullptr) {
+		SetWidgetVisible(b, btn, show);
+		SetWidgetEnabled(b, btn, show);
+		SetButtonEnabled(b, btn, show && enabled);
+	}
+}
+
+void SetCarousel(const NativeUiWidgetBindings& b, void* container, std::string_view baseName, std::string_view value,
+                 bool arrowsEnabled) noexcept {
+	const std::string base(baseName);
+	ShowButton(b, container, (base + "Left").c_str(), true, arrowsEnabled);
+	ShowButton(b, container, (base + "Right").c_str(), true, arrowsEnabled);
+	SetChildText(b, container, (base + "Value").c_str(), value);
+}
+
+[[nodiscard]] std::string SlotValueText(const PluginSettingsDraftState& drafts, const PluginSettingsPage& page,
+                                        const PluginSettingDescriptor& desc) {
+	if (desc.kind == OL_SETTING_HEADER) {
+		return {};
+	}
+	const std::string display = drafts.FormatSettingDisplayValue(page, desc);
+	if (desc.kind == OL_SETTING_BOOL) {
+		return display == "true" ? "ON" : "OFF";
+	}
+	if (!PluginSettingsDraftState::IsFreeEntrySetting(desc)) {
+		return display;
+	}
+	return (IsEditingSlot(drafts, page, desc) ? "[TYPING] " : "[EDIT] ") + display;
+}
+
+void SyncPluginSettingsWidgets(const NativeUiWidgetBindings& b, void* container,
+                               const PluginSettingsDraftState& drafts) {
+	const PluginSettingsPage* page     = drafts.ActivePage();
+	const bool                hasPages = page != nullptr;
+
+	std::string title = "No plugin settings";
+	if (hasPages) {
+		title = page->title;
+		if (drafts.pages.size() > 1) {
+			title += " (" + std::to_string(drafts.selectedPageIndex + 1) + "/" + std::to_string(drafts.pages.size()) + ")";
+		}
+	}
+	SetCarousel(b, container, "ExtPlgPage", title, drafts.pages.size() > 1);
+
+	const size_t sections = hasPages ? drafts.PaginationPageCount() : 1;
+	const size_t section  = hasPages ? drafts.paginationIndex + 1 : 1;
+	SetCarousel(b, container, "ExtPlgSection", std::to_string(section) + " / " + std::to_string(sections), sections > 1);
+
+	SetCheckboxPairState(b, container, "ExtPlgShowAdvanced", drafts.showAdvanced,
+	                     hasPages && drafts.ActivePageHasAdvancedSettings());
+
+	const std::string help = hasPages ? PluginHelpText(drafts) : std::string {};
+	ShowChild(b, container, "ExtPlgHelpRow", !help.empty());
+	if (!help.empty()) {
+		SetChildText(b, container, "ExtPlgHelp", help);
+	}
+
+	const bool restartNote =
+		hasPages && std::any_of(page->settings.begin(), page->settings.end(), [](const PluginSettingDescriptor& d) {
+			return HasFlag(d, OL_SETTING_FLAG_RESTART);
+		});
+	ShowChild(b, container, "ExtPlgRestartNoteRow", restartNote);
+
+	for (size_t i = 0; i < kMaxPluginSettingSlots; ++i) {
+		const PluginSettingDescriptor* desc = hasPages ? drafts.SlotSetting(i) : nullptr;
+		ShowChild(b, container, SlotName("ExtPlgSlotRow", i).c_str(), desc != nullptr);
+		if (desc == nullptr) {
+			continue;
+		}
+		const std::string base     = SlotName("ExtPlgSlot", i);
+		const bool        editable = desc->kind != OL_SETTING_HEADER && !HasFlag(*desc, OL_SETTING_FLAG_READONLY);
+		SetChildText(b, container, (base + "Label").c_str(),
+		             desc->kind == OL_SETTING_HEADER ? desc->label : SlotLabel(*desc));
+		SetCarousel(b, container, base, SlotValueText(drafts, *page, *desc), editable);
+	}
+}
 
 struct PatchEntry {
 	bool        isMod = false;
@@ -95,6 +267,37 @@ struct ExtensionScopes {
 	ScopeLayout modScope;
 };
 
+[[nodiscard]] bool IsEditingSlotIndex(const PluginSettingsDraftState& drafts, size_t slot) noexcept {
+	const PluginSettingsPage*      page = drafts.ActivePage();
+	const PluginSettingDescriptor* desc = drafts.SlotSetting(slot);
+	return page != nullptr && desc != nullptr && IsEditingSlot(drafts, *page, *desc);
+}
+
+void ToggleInlineEdit(PluginSettingsDraftState& drafts, size_t slot) {
+	if (IsEditingSlotIndex(drafts, slot)) {
+		(void)drafts.CommitInlineEdit();
+	} else {
+		(void)drafts.BeginInlineEdit(slot);
+	}
+}
+
+// A slot is one carousel: a bool flips either way, and a free-entry value opens for typing with < while > still steps numbers.
+void StepPluginSlot(PluginSettingsDraftState& drafts, size_t slot, int delta) {
+	const PluginSettingDescriptor* desc = drafts.SlotSetting(slot);
+	if (desc == nullptr || delta == 0) {
+		return;
+	}
+	if (desc->kind == OL_SETTING_BOOL) {
+		(void)drafts.ToggleBool(slot);
+	} else if (!PluginSettingsDraftState::IsFreeEntrySetting(*desc)) {
+		(void)drafts.StepSetting(slot, delta);
+	} else if (delta < 0 || IsEditingSlotIndex(drafts, slot) || desc->kind == OL_SETTING_STRING) {
+		ToggleInlineEdit(drafts, slot);
+	} else {
+		(void)drafts.StepSetting(slot, delta);
+	}
+}
+
 [[nodiscard]] ExtensionScopes ResolveExtensionScopes(const SettingsUiRuntimeContext& ctx) {
 	LoaderSettings scopeSettings {};
 	scopeSettings.gameDirectory = ctx.gameRoot;
@@ -111,30 +314,20 @@ struct ExtensionScopes {
 
 }
 
-void SyncExtensionsTabWidgets(const NativeUiWidgetBindings& b, void* tabContainer,
-                              const SettingsUiRuntimeContext& ctx) noexcept {
+void SyncExtensionsTabWidgets(const NativeUiWidgetBindings& b, void* tabContainer, const SettingsUiRuntimeContext& ctx,
+                              const PluginSettingsDraftState& pluginDrafts) noexcept {
 	if (tabContainer == nullptr) {
 		return;
 	}
 	try {
+		SyncPluginSettingsWidgets(b, tabContainer, pluginDrafts);
+
 		const ExtensionScopes scopes = ResolveExtensionScopes(ctx);
 
-		if (void* btn = FindChild(b, tabContainer, "ExtOpenModPluginsBtn"); btn != nullptr) {
-			SetWidgetVisible(b, btn, scopes.hasMod);
-			SetButtonEnabled(b, btn, scopes.hasMod);
-		}
-		if (void* btn = FindChild(b, tabContainer, "ExtOpenGlobalPluginsBtn"); btn != nullptr) {
-			SetWidgetVisible(b, btn, true);
-			SetButtonEnabled(b, btn, true);
-		}
-		if (void* btn = FindChild(b, tabContainer, "ExtOpenModPatchesBtn"); btn != nullptr) {
-			SetWidgetVisible(b, btn, scopes.hasMod);
-			SetButtonEnabled(b, btn, scopes.hasMod);
-		}
-		if (void* btn = FindChild(b, tabContainer, "ExtOpenGlobalPatchesBtn"); btn != nullptr) {
-			SetWidgetVisible(b, btn, true);
-			SetButtonEnabled(b, btn, true);
-		}
+		ShowButton(b, tabContainer, "ExtOpenModPluginsBtn", true, scopes.hasMod);
+		ShowButton(b, tabContainer, "ExtOpenGlobalPluginsBtn", true, true);
+		ShowButton(b, tabContainer, "ExtOpenModPatchesBtn", true, scopes.hasMod);
+		ShowButton(b, tabContainer, "ExtOpenGlobalPatchesBtn", true, true);
 
 		const auto plugins = ctx.core.LoadedPlugins();
 		if (void* emptyRow = FindChild(b, tabContainer, "ExtPluginsEmptyRow"); emptyRow != nullptr) {
@@ -220,7 +413,73 @@ void SyncExtensionsTabWidgets(const NativeUiWidgetBindings& b, void* tabContaine
 	}
 }
 
-bool HandleExtensionsAction(const SettingsUiRuntimeContext& ctx, std::string_view action) noexcept {
+bool HandleExtensionsToggle(PluginSettingsDraftState& pluginDrafts, std::string_view key) noexcept {
+	const std::optional<size_t> slot = ParseSlotKey(key, kPluginSettingKeyPrefix);
+	if (key != "PluginShowAdvanced" && !slot) {
+		return false;
+	}
+	try {
+		if (slot) {
+			(void)pluginDrafts.ToggleBool(*slot);
+		} else {
+			(void)pluginDrafts.ToggleShowAdvanced();
+		}
+	} catch (...) {
+	}
+	return true;
+}
+
+bool HandleExtensionsStep(PluginSettingsDraftState& pluginDrafts, std::string_view key, int delta) noexcept {
+	const std::optional<size_t> slot = ParseSlotKey(key, kPluginSettingKeyPrefix);
+	if (key != "PluginPage" && key != "PluginSection" && !slot) {
+		return false;
+	}
+	try {
+		if (slot) {
+			StepPluginSlot(pluginDrafts, *slot, delta);
+		} else if (key == "PluginPage") {
+			(void)pluginDrafts.StepSelectedPage(delta);
+		} else {
+			(void)pluginDrafts.StepPagination(delta);
+		}
+	} catch (...) {
+	}
+	return true;
+}
+
+bool HandleExtensionsSetPluginDraft(PluginSettingsDraftState& pluginDrafts, std::string_view slotAndValue) noexcept {
+	const size_t sep = slotAndValue.find(':');
+	if (sep == std::string_view::npos) {
+		return false;
+	}
+	const std::optional<size_t> slot = ParseSlotIndex(slotAndValue.substr(0, sep));
+	if (!slot) {
+		return false;
+	}
+	try {
+		const PluginSettingsPage*      page = pluginDrafts.ActivePage();
+		const PluginSettingDescriptor* desc = pluginDrafts.SlotSetting(*slot);
+		if (page == nullptr || desc == nullptr || desc->kind == OL_SETTING_HEADER) {
+			return false;
+		}
+		return pluginDrafts.SetDraftValueDirect(page->pageId, desc->key, std::string(slotAndValue.substr(sep + 1)));
+	} catch (...) {
+		return false;
+	}
+}
+
+bool HandleExtensionsAction(const SettingsUiRuntimeContext& ctx, PluginSettingsDraftState& pluginDrafts,
+                            std::string_view action) noexcept {
+	if (const std::optional<size_t> slot = ParseSlotKey(action, kEditPluginSettingAction)) {
+		try {
+			ToggleInlineEdit(pluginDrafts, *slot);
+		} catch (...) {
+		}
+		return true;
+	}
+	if (action.starts_with(kEditPluginSettingAction)) {
+		return true;
+	}
 	try {
 		if (action != "OpenModPlugins" && action != "OpenGlobalPlugins" && action != "OpenModPatches"
 		    && action != "OpenGlobalPatches") {

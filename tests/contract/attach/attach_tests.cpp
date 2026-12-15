@@ -111,6 +111,16 @@ void badInputsRefused() {
     withInfo([](ol_host_attach_info& i) { i.imageKey = nullptr; }, OL_ERR_INVALID_ARG, "null key");
     withInfo([](ol_host_attach_info& i) { i.imageKey = "bad key"; }, OL_ERR_INVALID_ARG, "key charset");
     withInfo([](ol_host_attach_info& i) { i.manifestPath = ""; }, OL_ERR_INVALID_ARG, "manifest path");
+    static const ol_host_manifest_buffer kBuffer{"boot.toml", "schema_version = 2", 18};
+    static const ol_host_manifest_buffer kTwice[] = {kBuffer, kBuffer};
+    static const ol_host_manifest_buffer kNoBytes{"boot.toml", nullptr, 18};
+    static const ol_host_manifest_buffer kTooLarge{"boot.toml", "x", openloader::internal::kMaxManifestSectionBytes + 1};
+    withInfo([](ol_host_attach_info& i) { i.manifestBuffers = &kBuffer; }, OL_ERR_INVALID_ARG, "buffers without count");
+    withInfo([](ol_host_attach_info& i) { i.manifestBufferCount = 1; }, OL_ERR_INVALID_ARG, "count without buffers");
+    withInfo([](ol_host_attach_info& i) { i.manifestBuffers = kTwice; i.manifestBufferCount = 2; }, OL_ERR_INVALID_ARG, "duplicate buffer");
+    withInfo([](ol_host_attach_info& i) { i.manifestBuffers = &kNoBytes; i.manifestBufferCount = 1; }, OL_ERR_INVALID_ARG, "buffer bytes");
+    withInfo([](ol_host_attach_info& i) { i.manifestBuffers = &kTooLarge; i.manifestBufferCount = 1; }, OL_ERR_INVALID_ARG, "oversized buffer");
+    withInfo([](ol_host_attach_info& i) { i.reserved1 = 1; }, OL_ERR_INVALID_ARG, "reserved1");
     withInfo([](ol_host_attach_info& i) { i.imageHash = "NOT-A-SHA256"; }, OL_ERR_INVALID_ARG, "hash shape");
     withInfo([](ol_host_attach_info& i) { i.imageHash = "ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789"; }, OL_ERR_INVALID_ARG, "upper-case hash");
 
@@ -159,8 +169,9 @@ void hostInfoExtension() {
 
     constexpr uint32_t kV1 = OL_HOST_ATTACH_INFO_V1_SIZE;
     constexpr uint32_t kPartial = static_cast<uint32_t>(offsetof(ol_host_attach_info, gameBuild) + sizeof(const char*));
+    constexpr uint32_t kPreBuffer = static_cast<uint32_t>(offsetof(ol_host_attach_info, manifestBuffers));
     constexpr uint32_t kFull = static_cast<uint32_t>(sizeof(ol_host_attach_info));
-    for (const uint32_t size : {kV1, kPartial, kFull}) {
+    for (const uint32_t size : {kV1, kPartial, kPreBuffer, kFull}) {
         FakeHost host;
         resetDoubles();
         host.refresh();
@@ -191,9 +202,11 @@ void hostInfoExtension() {
             CHECK(snapshot.gameVersion == nullptr);
             CHECK(snapshot.gameBuild == nullptr);
         }
-        CHECK_EQ(snapshot.dataBuildNumber, size == kFull ? 10001u : 0u);
-        CHECK_EQ(snapshot.launchPlatform, size == kFull ? 2u : 0u);
-        CHECK_EQ(snapshot.runtimeFlags, size == kFull ? 0x5u : 0u);
+        CHECK_EQ(snapshot.dataBuildNumber, size >= kPreBuffer ? 10001u : 0u);
+        CHECK_EQ(snapshot.launchPlatform, size >= kPreBuffer ? 2u : 0u);
+        CHECK_EQ(snapshot.runtimeFlags, size >= kPreBuffer ? 0x5u : 0u);
+        CHECK(snapshot.manifestBuffers.empty());
+        CHECK(snapshot.manifestPath == "manifest-dir");
         CHECK_EQ(ol_host_detach(), OL_OK);
     }
     CHECK(VirtualFree(pages, 0, MEM_RELEASE));
@@ -309,6 +322,27 @@ void stringsAreCopied() {
     CHECK_EQ(capturedRegistry()->capability(openloader::internal::Capability::ImageHash), openloader::internal::Availability::Available);
     capturedServices()->log(OL_LOG_ERROR, "test", "after-free");
     CHECK(events().find("log:after-free") >= 0);
+}
+
+void manifestBuffersAreCopied() {
+    FakeHost host;
+    host.refresh();
+    std::string name = "boot.toml";
+    std::string bytes = std::string("a\0b", 3) + "tail";
+    std::vector<ol_host_manifest_buffer> buffers{{name.c_str(), bytes.data(), 3}, {"core.toml", nullptr, 0}};
+    host.info.manifestPath = nullptr;
+    host.info.manifestBuffers = buffers.data();
+    host.info.manifestBufferCount = static_cast<uint32_t>(buffers.size());
+    CHECK_EQ(ol_host_attach(&host.info, &host.services, &host.callbacks), OL_OK);
+    name.assign(name.size(), 'x');
+    bytes.assign(bytes.size(), 'x');
+    buffers.assign(buffers.size(), ol_host_manifest_buffer{});
+    const auto& snapshot = *capturedSnapshot();
+    CHECK(snapshot.manifestPath.empty());
+    CHECK_EQ(snapshot.manifestBuffers.size(), 2u);
+    CHECK(snapshot.manifestBuffers[0].name == "boot.toml");
+    CHECK(snapshot.manifestBuffers[0].bytes == std::string("a\0b", 3));
+    CHECK(snapshot.manifestBuffers[1].name == "core.toml" && snapshot.manifestBuffers[1].bytes.empty());
 }
 
 void imageNeverRead() {
@@ -576,6 +610,7 @@ int main(int argc, char** argv) {
         {"host_info_extension", hostInfoExtension},
         {"null_services_are_unavailable", nullServicesAreUnavailable},
         {"strings_are_copied", stringsAreCopied},
+        {"manifest_buffers_are_copied", manifestBuffersAreCopied},
         {"game_symbol_resolver", gameSymbolResolver},
         {"game_event_callbacks", gameEventCallbacks},
         {"image_never_read", imageNeverRead},

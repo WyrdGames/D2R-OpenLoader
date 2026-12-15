@@ -58,6 +58,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace openloader::ui_ext {
@@ -127,6 +128,14 @@ public:
     // OL_OK, OL_ERR_NOT_FOUND when the key is unset.
     virtual ol_result get(uint64_t plugin, const std::string& key, ConfigValue& out) noexcept = 0;
     virtual ol_result set(uint64_t plugin, const std::string& key, const ConfigValue& value) noexcept = 0;
+    // Writes all entries or none where the store can; this default stops at the first failing set.
+    virtual ol_result setBatch(uint64_t owner, const std::vector<std::pair<std::string, ConfigValue>>& entries) noexcept {
+        for (const auto& [key, value] : entries) {
+            const ol_result rc = set(owner, key, value);
+            if (rc != OL_OK) return rc;
+        }
+        return OL_OK;
+    }
 };
 
 // Delivers OL_EVENT_SETTINGS_APPLIED, OL_EVENT_LAYOUT_PATCHED and
@@ -190,6 +199,8 @@ public:
     void SetObjects(UiExtObjects* objects) noexcept;
     void SetConfig(UiExtConfig* config) noexcept;
     void SetEvents(UiExtEvents* events) noexcept;
+    // Names the page of a plugin that gave no title; unset or an empty name passes the host a NULL title.
+    void SetOwnerNameResolver(std::function<std::string(uint64_t owner)> resolver) noexcept;
     // Once set, UI-thread calls elsewhere answer OL_ERR_WRONG_THREAD; post queues unload cleanup to that thread.
     void SetUiThread(std::thread::id id, std::function<void(std::function<void()>)> post);
     // The session phase (OL_PHASE_*; default OL_PHASE_RUNNING). During
@@ -206,10 +217,12 @@ public:
 
     // Call before the plugin's unload export (see "Unload" above).
     void QuiescePlugin(ol_plugin plugin) noexcept;
-    // For a plugin stopped after a fault: QuiescePlugin without the wait. No later listener or hover call of it
-    // starts and it registers nothing; PluginIdle says when the running ones are done.
+    // For a plugin stopped after a fault: QuiescePlugin without the wait. No later listener, hover or settings call of
+    // it starts and it registers nothing; PluginIdle says when the running ones are done.
     void ClosePlugin(ol_plugin plugin) noexcept;
     [[nodiscard]] bool PluginIdle(ol_plugin plugin) const noexcept;
+    // Takes the plugin's settings pages out of the host (posted to the UI thread when called off it); idempotent.
+    void RemovePluginPages(ol_plugin plugin) noexcept;
     // Told, on the leaving thread, when the last call of a closed plugin returns. Set before plugins register.
     void SetDrainedHook(std::function<void()> hook) { calls_.OnClosedIdle(std::move(hook)); }
     // Quiesces, then drops everything the plugin registered, newest first: listeners, hover
@@ -268,10 +281,8 @@ public:
     void OnWidgetEvent(const ol_ui_ext_be_widget_event* event) noexcept;
     uint32_t OnHoverText(const char* panelName, const char* path, uint64_t widgetId,
                          const ol_uix_text_sink* text) noexcept;
-    // APPLY with a key writes one setting (counted); APPLY with key NULL ends
-    // the apply and raises OL_EVENT_SETTINGS_APPLIED with the count. RESET
-    // writes the defaults (every setting for key NULL, else the one) and
-    // raises the event at once.
+    // APPLY with a key stages it (a refusal drops the batch), key NULL writes the batch and raises the event; RESET writes at once.
+    // Both answer OL_ERR_STALE_HANDLE for a closed plugin; its unload waits out a running one.
     ol_result OnSettingsAction(uint64_t pageId, uint32_t action, const char* key, const char* valueText) noexcept;
     ol_result OnSettingValue(uint64_t pageId, const char* key, const ol_uix_text_sink* valueText) noexcept;
 
@@ -339,7 +350,7 @@ private:
         std::string title;
         bool hasTitle = false;
         std::vector<SettingStore> settings;
-        uint32_t pendingChanged = 0;
+        std::vector<std::pair<std::string, ConfigValue>> pendingWrites; // applied, not yet written
         bool inHost = false; // addSettingsPage ran or is running
     };
     // Shared with every task posted to the UI thread. A running task holds the mutex, so teardown
@@ -359,6 +370,7 @@ private:
         UiExtObjects* objects = nullptr;
         UiExtConfig* config = nullptr;
         UiExtEvents* events = nullptr;
+        std::function<std::string(uint64_t)> ownerName;
     };
 
     [[nodiscard]] Snapshot Take() noexcept;
@@ -388,9 +400,18 @@ private:
     // Queues a task for the UI thread; dropped once the service is unbound.
     void PostToUi(std::function<void(UiExtService&)> task);
     void CleanUpHost(const std::vector<uint64_t>& pageIds, const std::vector<std::string>& layouts) noexcept;
+    // CleanUpHost now on the UI thread, else posted to it.
+    void CleanUpHostOnUi(const std::vector<uint64_t>& pageIds, const std::vector<std::string>& layouts);
+    // With mutex_ held: drops the owner's page records; returns the host removals now owed, newest first.
+    [[nodiscard]] std::vector<uint64_t> DropPages(uint64_t owner);
     void RaiseSettingsEvent(const Snapshot& s, uint64_t page, uint64_t owner, uint32_t action, uint32_t changed);
-    ol_result WriteSetting(const Snapshot& s, uint64_t owner, const SettingStore& setting, const char* valueText,
-                           bool& changed);
+    // Parses valueText for the setting and checks its range.
+    static ol_result ParseFor(const SettingStore& setting, const char* valueText, ConfigValue& out);
+    // Refuses a stored value of another type; differs says whether writing value would change the table.
+    static ol_result CompareStored(const Snapshot& s, uint64_t owner, const SettingStore& setting,
+                                   const ConfigValue& value, bool& differs);
+    // Checks one applied value and puts it in page.pendingWrites.
+    static ol_result StageSetting(const Snapshot& s, PageRecord& page, const char* key, const char* valueText);
 
     mutable std::mutex mutex_;
     bool bound_ = false;
@@ -402,6 +423,7 @@ private:
     UiExtObjects* objects_ = nullptr;
     UiExtConfig* config_ = nullptr;
     UiExtEvents* events_ = nullptr;
+    std::function<std::string(uint64_t)> ownerName_;
     std::thread::id uiThread_ {};
     std::function<void(std::function<void()>)> postToUi_;
     uint32_t phase_ = OL_PHASE_RUNNING;

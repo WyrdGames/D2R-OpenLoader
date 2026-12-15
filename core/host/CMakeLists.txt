@@ -46,6 +46,7 @@ add_library(ol_core STATIC
     src/plugin_api.cpp
     src/plugin_id.cpp
     src/plugin_order.cpp
+    src/plugin_settings_store.cpp
     src/plugin_host.cpp
     src/compose_host.cpp
     src/service_router.cpp

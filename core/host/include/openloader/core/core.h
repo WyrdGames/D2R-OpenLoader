@@ -27,6 +27,8 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <span>
+#include <string>
 #include <string_view>
 #include <thread>
 #include <unordered_map>
@@ -35,6 +37,10 @@
 
 namespace openloader::api {
 class OlSession;
+}
+
+namespace openloader::ui_ext {
+struct ConfigValue;
 }
 
 namespace openloader::core {
@@ -213,6 +219,10 @@ public:
 	// [RC-03] The [render] base aspect below every plugin override; null clears it.
 	ol_result SetUserAspect(const ol_aspect_override* aspect) noexcept;
 	void      SetRenderAudioUiThread(std::thread::id thread) noexcept;
+	// The UI thread once it is known: every UI service moves to it and keeps the bound UiThread's post.
+	void      SetUiThreadId(std::thread::id thread) noexcept;
+	// The bound UiThread's queue takes nothing more: UI-ext teardown neither posts to it nor waits for it.
+	void      ClearUiThreadPost() noexcept;
 
 	// Replaces CoreOptions::dependencies. Call before any plugin loads; the
 	// unload path reads it without synchronization.
@@ -286,6 +296,7 @@ public:
 	void PluginLog(PluginRuntime& runtime, LogLevel level, const char* message) noexcept;
 
 private:
+	class UiExtConfigTables; // the plugins' config tables as the UI-ext service reads and writes them
 	// What one plugin's runtime record is built from.
 	struct ActivationEnv {
 		std::string           activeMod;
@@ -322,6 +333,18 @@ private:
 	ol_result OpenConfigGetFloat(ol_plugin self, uint32_t scope, const char* key, double* outValue) const;
 	ol_result OpenConfigGetString(ol_plugin self, uint32_t scope, const char* key, char* buffer, size_t capacity,
 	                              size_t* outLength) const;
+	// The plugin's table: its own file, then its table in the host file. The caller holds runtime.configMutex.
+	ol_result LookupPluginConfig(const PluginRuntime& runtime, const char* key, ConfigDocument& outDoc) const;
+	ol_result OpenConfigSetBool(ol_plugin self, const char* key, int32_t value);
+	ol_result OpenConfigSetInt(ol_plugin self, const char* key, int64_t value);
+	ol_result OpenConfigSetFloat(ol_plugin self, const char* key, double value);
+	ol_result OpenConfigSetString(ol_plugin self, const char* key, const char* value);
+	// Writes the plugin's own file; a set key keeps its type, except that floatReplacesInt lets a float replace an integer.
+	ol_result WriteOpenConfig(ol_plugin self, const char* key, const ui_ext::ConfigValue& value, bool floatReplacesInt);
+	// The same rules for several keys: all are checked, then the file is written once, or not at all.
+	ol_result WriteOpenConfigEntries(ol_plugin self, std::span<const std::pair<std::string, ui_ext::ConfigValue>> entries,
+	                                 bool floatReplacesInt);
+	[[nodiscard]] std::string ResolveOpenPluginDisplayName(uint64_t owner) const;
 	size_t LoadEnabledScopes(const LoaderSettings& settings, const std::vector<D2RL::LoadScope>& scopes, LoadReport& report);
 	void TeardownOwner(PluginRuntime& runtime);
 	// During gameplay: logs the fault and takes the fatal path, returning true. Otherwise false and nothing is done.

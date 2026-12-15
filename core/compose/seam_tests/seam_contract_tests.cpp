@@ -104,7 +104,14 @@ void structSizeGrowth() {
     static_assert(offsetof(ol_host_attach_info, launchPlatform) == 84u);
     static_assert(offsetof(ol_host_attach_info, runtimeFlags) == 88u);
     static_assert(offsetof(ol_host_attach_info, reserved0) == 92u);
-    static_assert(sizeof(ol_host_attach_info) == 96u);
+    static_assert(offsetof(ol_host_attach_info, manifestBuffers) == 96u);
+    static_assert(offsetof(ol_host_attach_info, manifestBufferCount) == 104u);
+    static_assert(offsetof(ol_host_attach_info, reserved1) == 108u);
+    static_assert(sizeof(ol_host_attach_info) == 112u);
+    static_assert(offsetof(ol_host_manifest_buffer, name) == 0u);
+    static_assert(offsetof(ol_host_manifest_buffer, bytes) == 8u);
+    static_assert(offsetof(ol_host_manifest_buffer, byteLength) == 16u);
+    static_assert(sizeof(ol_host_manifest_buffer) == 24u);
 #endif
 
     HostInput ok;
@@ -123,12 +130,14 @@ void structSizeGrowth() {
 
     // Appended host-info fields are optional: v1, a partial tail and the full struct are all accepted.
     constexpr size_t kPartialInfo = offsetof(ol_host_attach_info, gameBuild) + sizeof(const char*);
-    for (const size_t size : {size_t{OL_HOST_ATTACH_INFO_V1_SIZE}, kPartialInfo, sizeof(ol_host_attach_info)}) {
+    constexpr size_t kPreBufferInfo = offsetof(ol_host_attach_info, manifestBuffers);
+    for (const size_t size : {size_t{OL_HOST_ATTACH_INFO_V1_SIZE}, kPartialInfo, kPreBufferInfo, sizeof(ol_host_attach_info)}) {
         HostInput input;
         input.info.structSize = static_cast<uint32_t>(size);
         CHECK(input.check() == OL_OK);
         CHECK(OL_STRUCT_HAS_FIELD(&input.info, ol_host_attach_info, gameVersion) == (size >= kPartialInfo));
-        CHECK(OL_STRUCT_HAS_FIELD(&input.info, ol_host_attach_info, dataBuildNumber) == (size == sizeof(ol_host_attach_info)));
+        CHECK(OL_STRUCT_HAS_FIELD(&input.info, ol_host_attach_info, dataBuildNumber) == (size >= kPreBufferInfo));
+        CHECK(OL_STRUCT_HAS_FIELD(&input.info, ol_host_attach_info, manifestBuffers) == (size == sizeof(ol_host_attach_info)));
     }
 
     // reserved0 must be 0 when included in structSize, and ignored when structSize stops before it.
@@ -442,6 +451,61 @@ void attachInputRules() {
                   OL_ERR_UNAVAILABLE == -9);
     static_assert(OL_HOST_ATTACH_INTERFACE_VERSION == 1u);
     static_assert(OL_HOST_STATS_V1_SIZE <= sizeof(ol_host_stats));
+}
+
+// ---- Host manifest buffers ------------------------------------------------------
+
+void manifestBufferRules() {
+    const char text[] = "schema_version = 2\n";
+    const ol_host_manifest_buffer good[] = {{"boot.toml", text, sizeof(text) - 1}, {"core.toml", nullptr, 0}};
+    const auto with = [](const ol_host_manifest_buffer* buffers, uint32_t count, const char* path) {
+        HostInput in;
+        in.info.structSize = sizeof(ol_host_attach_info);
+        in.info.manifestPath = path;
+        in.info.manifestBuffers = buffers;
+        in.info.manifestBufferCount = count;
+        return in.check();
+    };
+    CHECK(with(good, 2, nullptr) == OL_OK);
+    CHECK(with(good, 2, "") == OL_OK);
+    CHECK(with(good, 2, "diagnostic/only") == OL_OK);
+    CHECK(with(nullptr, 0, "manifests/fakegame") == OL_OK);
+    CHECK(with(nullptr, 0, nullptr) == OL_ERR_INVALID_ARG);
+    CHECK(with(good, 0, "manifests/fakegame") == OL_ERR_INVALID_ARG);
+    CHECK(with(nullptr, 2, "manifests/fakegame") == OL_ERR_INVALID_ARG);
+
+    const ol_host_manifest_buffer bad[][2] = {
+        {good[0], {nullptr, text, 1}},
+        {good[0], {"", text, 1}},
+        {good[0], {"core.toml", nullptr, 1}},
+        {good[0], {"boot.toml", nullptr, 0}},
+    };
+    for (const auto& buffers : bad) {
+        CHECK(with(buffers, 2, "manifests/fakegame") == OL_ERR_INVALID_ARG);
+    }
+
+    HostInput reserved;
+    reserved.info.structSize = sizeof(ol_host_attach_info);
+    reserved.info.reserved1 = 1u;
+    CHECK(reserved.check() == OL_ERR_INVALID_ARG);
+    reserved.info.structSize = static_cast<uint32_t>(offsetof(ol_host_attach_info, reserved1));
+    CHECK(reserved.check() == OL_OK);
+
+    // A struct that stops before the fields ignores them: the path rule is unchanged.
+    HostInput older;
+    older.info.structSize = static_cast<uint32_t>(offsetof(ol_host_attach_info, manifestBuffers));
+    older.info.manifestBufferCount = 7u;
+    CHECK(older.check() == OL_OK);
+    older.info.manifestPath = nullptr;
+    older.info.manifestBuffers = good;
+    CHECK(older.check() == OL_ERR_INVALID_ARG);
+
+    // A struct that cuts the pair never falls back to the path.
+    HostInput cut;
+    cut.info.structSize = static_cast<uint32_t>(offsetof(ol_host_attach_info, manifestBufferCount));
+    cut.info.manifestBuffers = good;
+    cut.info.manifestBufferCount = 2u;
+    CHECK(cut.check() == OL_ERR_INVALID_ARG);
 }
 
 // ---- Schema v2 entry rules ----------------------------------------------------
@@ -992,6 +1056,7 @@ int main() {
         {"freeze-3 no PE header required", &noPeHeaderRequired},
         {"freeze-4 [LH-22] image identity", &imageIdentityLh22},
         {"attach input rules", &attachInputRules},
+        {"host manifest buffer rules", &manifestBufferRules},
         {"schema-v2 entry rules", &manifestEntryRules},
         {"[LH-01][LH-02] chain order and admission", &chainOrderLh01Lh02},
         {"[LH-03] chain query shape", &chainQueryShapeLh03},

@@ -21,6 +21,10 @@ class ServiceTables;
 struct GameSymbols;
 struct HostSettings;
 
+namespace settings_ui {
+class PluginSettingsStore;
+}
+
 // What a service family may touch while it registers.
 struct ServiceFamilyContext {
 	Core&                core;
@@ -33,6 +37,7 @@ struct ServiceFamilyContext {
 	internal::ThreadQueues& threads;
 	internal::LifecycleHub& lifecycleHub; // a family removes its own sinks in its destructor
 	const HostSettings*  settings = nullptr;
+	settings_ui::PluginSettingsStore* pluginSettings = nullptr;
 };
 
 // A family owns its providers and game adapters. Its destructor must Disable and Reset

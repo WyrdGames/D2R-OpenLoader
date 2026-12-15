@@ -18,7 +18,7 @@
 // Manifest rules (docs/design/manifest-schema.md):
 //  - The host's manifestPath is a section file or a directory of section files
 //    (*.toml, non-recursive, merged in byte order of file name). Each file is
-//    one section named by its stem.
+//    one section named by its stem. Host manifest buffers, when supplied, are the sections instead.
 //  - Every section carries the same [image] key (== host imageKey) and, when
 //    present, the same [image] sha256 (== host imageHash).
 //  - Each [[entry]]: name, side, kind, rva, length, optional mask, sha256.

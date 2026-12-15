@@ -14,11 +14,11 @@ thread_local int t_fireDepth = 0;
 EventDispatch::EventDispatch() = default;
 EventDispatch::~EventDispatch() = default;
 
-std::vector<EventDispatch::SubscriberPtr> EventDispatch::GetSubscribers(uint32_t eventId) const {
+std::vector<EventDispatch::SubscriberPtr> EventDispatch::GetSubscribers(uint32_t eventId, ol_plugin owner) const {
 	std::lock_guard lock(mutex_);
 	std::vector<SubscriberPtr> result;
 	for (const auto& sub : subscribers_) {
-		if (sub->eventId == eventId && !sub->removed) {
+		if (sub->eventId == eventId && !sub->removed && (OL_HANDLE_IS_NULL(owner) || sub->owner.value == owner.value)) {
 			result.push_back(sub);
 		}
 	}
@@ -153,6 +153,17 @@ void EventDispatch::SetIdleHook(std::function<void()> hook) {
 }
 
 void EventDispatch::Fire(const ol_event* event) {
+	Deliver(event, ol_plugin {0});
+}
+
+void EventDispatch::FireTo(ol_plugin target, const ol_event& event) noexcept {
+	if (OL_HANDLE_IS_NULL(target)) return;
+	try {
+		Deliver(&event, target);
+	} catch (...) {}
+}
+
+void EventDispatch::Deliver(const ol_event* event, ol_plugin owner) {
 	struct DepthGuard {
 		explicit DepthGuard(const EventDispatch& owner) : owner_(owner) { ++t_fireDepth; }
 		~DepthGuard() {
@@ -164,7 +175,7 @@ void EventDispatch::Fire(const ol_event* event) {
 		}
 		const EventDispatch& owner_;
 	} depth(*this);
-	const auto subs = GetSubscribers(event->eventId);
+	const auto subs = GetSubscribers(event->eventId, owner);
 	const auto self = std::this_thread::get_id();
 	// One capture for the whole firing: a guard fills it only when its callback faults, and the fault handler below
 	// reads it before the next callback runs.

@@ -42,18 +42,21 @@ std::string entry(const char* name, size_t rva, const std::string& sha) {
            "\nlength = 24\nsha256 = \"" + sha + "\"\n\n";
 }
 
+std::string manifestText(const std::string& imageKey, const std::string& imagePin, bool corruptAddHash) {
+    std::string addHash = hexOf(kAdd);
+    if (corruptAddHash) addHash[0] = addHash[0] == '0' ? '1' : '0';
+    std::string text = "schema_version = 2\n\n[image]\nkey = \"" + imageKey + "\"\n";
+    if (!imagePin.empty()) text += "sha256 = \"" + imagePin + "\"\n";
+    return text + "\n" + entry("fn_add", kAddOffset, addHash) + entry("fn_dialog", kDialogOffset, hexOf(kDialog));
+}
+
 // Writes a one-section manifest directory and returns its path.
 std::string manifestDir(const std::string& tag, const std::string& imageKey, const std::string& imagePin, bool corruptAddHash) {
     char dir[MAX_PATH]{};
     GetTempPathA(MAX_PATH, dir);
     const std::string path = std::string(dir) + "ol-e2e-" + std::to_string(GetCurrentProcessId()) + "-" + tag;
     CreateDirectoryA(path.c_str(), nullptr);
-    std::string addHash = hexOf(kAdd);
-    if (corruptAddHash) addHash[0] = addHash[0] == '0' ? '1' : '0';
-    std::string text = "schema_version = 2\n\n[image]\nkey = \"" + imageKey + "\"\n";
-    if (!imagePin.empty()) text += "sha256 = \"" + imagePin + "\"\n";
-    text += "\n" + entry("fn_add", kAddOffset, addHash) + entry("fn_dialog", kDialogOffset, hexOf(kDialog));
-    std::ofstream(path + "\\boot.toml", std::ios::binary) << text;
+    std::ofstream(path + "\\boot.toml", std::ios::binary) << manifestText(imageKey, imagePin, corruptAddHash);
     return path;
 }
 
@@ -131,6 +134,68 @@ void imagePinMismatchRefused() {
     refusedManifestPatchesNothing(manifestDir("badpin", "e2e-image", std::string(64, 'b'), false), "e2e-image", std::string(64, 'a'), "reason=image-hash-mismatch");
 }
 
+// Attach with in-memory sections while the path names `diskPath` (null = no path at all).
+int32_t attachBuffers(FakeHost& host, const std::vector<std::pair<const char*, std::string>>& sections, const char* diskPath) {
+    std::vector<ol_host_manifest_buffer> buffers;
+    for (const auto& [name, text] : sections) buffers.push_back({name, text.data(), text.size()});
+    host.refresh();
+    host.info.manifestPath = diskPath;
+    host.info.manifestBuffers = buffers.data();
+    host.info.manifestBufferCount = static_cast<uint32_t>(buffers.size());
+    return ol_host_attach(&host.info, &host.services, &host.callbacks);
+}
+
+void manifestBuffersNeverReadDisk() {
+    const std::string good = manifestText("e2e-image", "", false);
+    const std::string tampered = manifestDir("disk-tampered", "e2e-image", "", true);
+    const std::string deleted = manifestDir("disk-deleted", "e2e-image", "", false);
+    CHECK(DeleteFileA((deleted + "\\boot.toml").c_str()));
+    CHECK(RemoveDirectoryA(deleted.c_str()));
+    for (const char* diskPath : {static_cast<const char*>(nullptr), tampered.c_str(), deleted.c_str()}) {
+        events().clear();
+        Image image;
+        FakeHost host;
+        prepare(host, image, "unused", "[boot]\nattach_hooks = [\"fn_add\"]\n");
+        Release release{host};
+        CHECK_EQ(attachBuffers(host, {{"boot.toml", good}}, diskPath), OL_OK);
+        CHECK_EQ(readStats().manifestVerified, 1u);
+        CHECK_EQ(events().count("log:OL-MANIFEST state=verified sites=2"), 1);
+        CHECK_EQ(image.call(kAddOffset, 1, 2), 4ull);
+        CHECK_EQ(readStats().hookHitCount, 1ull);
+    }
+}
+
+void disagreeingBuffersRefused() {
+    Image image;
+    FakeHost host;
+    prepare(host, image, "unused", "[boot]\nattach_hooks = [\"fn_add\"]\n");
+    Release release{host};
+    uint8_t before[kLength];
+    std::memcpy(before, image.base + kAddOffset, kLength);
+    const std::string other = "schema_version = 2\n\n[image]\nkey = \"other-image\"\n";
+    CHECK_EQ(attachBuffers(host, {{"boot.toml", manifestText("e2e-image", "", false)}, {"core.toml", other}}, nullptr), OL_OK);
+    CHECK(std::memcmp(before, image.base + kAddOffset, kLength) == 0);
+    CHECK_EQ(readStats().manifestVerified, 0u);
+    CHECK_EQ(readStats().hooksInstalled, 0u);
+    CHECK_EQ(events().count("log:OL-MANIFEST state=refused"), 1);
+}
+
+// A host built before the buffer fields: its path loads as before and bytes past structSize are ignored.
+void olderStructSizeLoadsPath() {
+    Image image;
+    FakeHost host;
+    prepare(host, image, manifestDir("older", "e2e-image", "", false), "[boot]\nattach_hooks = [\"fn_add\"]\n");
+    Release release{host};
+    host.refresh();
+    host.info.structSize = static_cast<uint32_t>(offsetof(ol_host_attach_info, manifestBuffers));
+    host.info.manifestBufferCount = 3;
+    host.info.reserved1 = 1;
+    CHECK_EQ(ol_host_attach(&host.info, &host.services, &host.callbacks), OL_OK);
+    CHECK_EQ(readStats().manifestVerified, 1u);
+    CHECK_EQ(image.call(kAddOffset, 1, 2), 4ull);
+    CHECK_EQ(readStats().hookHitCount, 1ull);
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -140,6 +205,9 @@ int main(int argc, char** argv) {
         {"bad_entry_hash_refused", badEntryHashRefused},
         {"key_mismatch_refused", keyMismatchRefused},
         {"image_pin_mismatch_refused", imagePinMismatchRefused},
+        {"manifest_buffers_never_read_disk", manifestBuffersNeverReadDisk},
+        {"disagreeing_buffers_refused", disagreeingBuffersRefused},
+        {"older_struct_size_loads_path", olderStructSizeLoadsPath},
     };
     return runAll(cases, argc, argv, [] { events().clear(); });
 }

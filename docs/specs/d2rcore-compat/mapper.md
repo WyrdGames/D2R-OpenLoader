@@ -144,8 +144,8 @@ From the parsed PE headers, extract:
 
 ### 5.3 Manifest validation
 
-1. Load the manifest file (or merge the `*.toml` section files in the manifest directory).
-2. Parse the manifest as schema-v2 TOML.
+1. Load the manifest file, or every `*.toml` section file directly inside the manifest directory, in byte order of file name. A directory with no section file, or a `*.toml` name that is not a regular file, is refused.
+2. Parse each section as schema-v2 TOML. An unknown top-level or `[image]` key, a `schema_version` other than 2, a missing `[image] key`, a malformed `sha256` or `[build]`, or an entry name used twice refuses the whole manifest with exit code 12. Every section that states `[image] key`, `[image] sha256` or `[build]` MUST state the same value; a disagreement also exits 12. Entry contents are verified by the core at attach.
 3. The manifest's `[image] key` MUST match the handoff profile's `imageKey`.
 4. If the manifest contains `[image] sha256`:
    - It MUST be exactly 64 lowercase hexadecimal characters.

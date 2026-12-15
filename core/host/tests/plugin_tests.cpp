@@ -489,7 +489,8 @@ void ScopeDisabled() {
 			if (event.kind == LoadEventKind::ScopeDisabled) disabled = &event;
 		}
 		CHECK(disabled != nullptr && disabled->scope == LoadScope::Mod);
-		CHECK_EQ(disabled->detail, std::string("mod plugins and patches are disabled in OpenLoader settings"));
+		CHECK_EQ(disabled->detail, std::string(DescribeScopeGate(ScopeGate::DisabledBySettings, LoadScope::Mod)));
+		CHECK(disabled->detail.find("d2rloader/config/d2rloader.toml") != std::string::npos);
 		CHECK((LoadSequence() == std::vector<std::string> {"order.b"}));
 	}
 	openloader::test::ClearRecords();
@@ -1262,8 +1263,11 @@ struct FakeMenu {
 } g_openMenu;
 
 void OpenApiHooksWithdrawn() {
+	Game game("open_api_hooks_withdrawn");
+	game.Put(FIXTURE_DLL_open_good, LoadScope::Mod, L"good.dll");
 	UiQueue ui;
 	Host host;
+	CHECK_EQ(host.core->LoadStartupPlugins(game.settings).Count(LoadEventKind::Loaded), size_t {1});
 	ol_ui_ext_backend backend {};
 	backend.structSize = sizeof(backend);
 	backend.bindCore   = [](const ol_ui_ext_core_hooks* hooks, void* context, void*) OL_NOEXCEPT -> int32_t {

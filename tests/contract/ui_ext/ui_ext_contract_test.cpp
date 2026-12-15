@@ -109,6 +109,7 @@ struct FakeHost {
     std::map<uint64_t, std::string> pageTitles;
     std::map<uint64_t, std::vector<HostSetting>> pages;
     uint64_t openedPage = 0;
+    int pageRemovals = 0;
     int drawCalls = 0;
 };
 
@@ -247,7 +248,10 @@ int32_t OL_CALL hAddPage(uint64_t id, const ol_uix_settings_page_desc* d, void*)
     }
     return OL_OK;
 }
-int32_t OL_CALL hRemovePage(uint64_t id, void*) noexcept { return g_host.pages.erase(id) != 0 ? OL_OK : OL_ERR_NOT_FOUND; }
+int32_t OL_CALL hRemovePage(uint64_t id, void*) noexcept {
+    ++g_host.pageRemovals;
+    return g_host.pages.erase(id) != 0 ? OL_OK : OL_ERR_NOT_FOUND;
+}
 int32_t OL_CALL hOpenPage(uint64_t id, void*) noexcept { g_host.openedPage = id; return OL_OK; }
 
 ol_ui_ext_backend fullBackend() {
@@ -354,17 +358,28 @@ struct Objects : UiExtObjects {
 struct Config : UiExtConfig {
     std::map<std::pair<uint64_t, std::string>, ConfigValue> values;
     int sets = 0;
+    std::vector<std::vector<std::string>> batches; // the keys of each setBatch
+    ol_result batchResult = OL_OK;
+    std::function<void()> probe; // runs inside get and set
     ConfigValue& at(ol_plugin p, const char* key) { return values[{p.value, key}]; }
     ol_result get(uint64_t plugin, const std::string& key, ConfigValue& out) noexcept override {
+        if (probe) probe();
         auto it = values.find({plugin, key});
         if (it == values.end()) return OL_ERR_NOT_FOUND;
         out = it->second;
         return OL_OK;
     }
     ol_result set(uint64_t plugin, const std::string& key, const ConfigValue& v) noexcept override {
+        if (probe) probe();
         values[{plugin, key}] = v;
         ++sets;
         return OL_OK;
+    }
+    ol_result setBatch(uint64_t owner, const std::vector<std::pair<std::string, ConfigValue>>& entries) noexcept override {
+        std::vector<std::string> keys;
+        for (const auto& entry : entries) keys.push_back(entry.first);
+        batches.push_back(keys);
+        return batchResult != OL_OK ? batchResult : UiExtConfig::setBatch(owner, entries);
     }
 };
 
@@ -1488,9 +1503,169 @@ void test_ui09_settings_apply_reset() {
     CHECK(hooks->settingsAction(page.value, OL_SETTINGS_RESET, "locked", nullptr, core) == OL_ERR_DENIED);
     CHECK(hooks->settingsAction(page.value, OL_SETTINGS_RESET, "nope", nullptr, core) == OL_ERR_NOT_FOUND);
 
+    // A refused value drops the whole batch: nothing is written and no event fires.
+    const size_t events = r.events.settings.size();
+    size_t batches = r.config.batches.size();
+    const int sets = r.config.sets;
+    const auto apply = [&](const char* key, const char* value) {
+        return hooks->settingsAction(page.value, OL_SETTINGS_APPLY, key, value, core);
+    };
+    CHECK(apply("size", "8") == OL_OK);
+    CHECK(apply("alpha", "9") == OL_ERR_INVALID_ARG);
+    CHECK(r.config.sets == sets && r.config.batches.size() == batches && r.events.settings.size() == events);
+    CHECK(apply(nullptr, nullptr) == OL_OK);
+    CHECK(r.events.settings.back().changed == 0 && r.config.at(kPluginA, "size").i == 3);
+
+    // Accepted values are written by one setBatch: the last of a repeated key, unchanged ones left out.
+    CHECK(apply("size", "8") == OL_OK && apply("alpha", "0.5") == OL_OK && apply("enabled", "false") == OL_OK);
+    CHECK(apply("size", "9") == OL_OK);
+    CHECK(r.config.sets == sets && r.config.at(kPluginA, "size").i == 3);
+    CHECK(apply(nullptr, nullptr) == OL_OK);
+    CHECK(r.config.batches.size() == batches + 1);
+    CHECK((r.config.batches.back() == std::vector<std::string> {"size", "enabled"}));
+    CHECK(r.config.at(kPluginA, "size").i == 9 && !r.config.at(kPluginA, "enabled").b);
+    CHECK(r.events.settings.back().changed == 2);
+
+    // A failed write is reported, raises nothing and is not retried by the next apply.
+    const size_t raised = r.events.settings.size();
+    r.config.batchResult = OL_ERR_INTERNAL;
+    CHECK(apply("size", "2") == OL_OK);
+    CHECK(apply(nullptr, nullptr) == OL_ERR_INTERNAL);
+    CHECK(r.events.settings.size() == raised && r.config.at(kPluginA, "size").i == 9);
+    r.config.batchResult = OL_OK;
+    CHECK(apply(nullptr, nullptr) == OL_OK && r.events.settings.back().changed == 0);
+
+    // A reset supersedes what was staged for its key only.
+    CHECK(apply("size", "4") == OL_OK && apply("enabled", "true") == OL_OK);
+    CHECK(hooks->settingsAction(page.value, OL_SETTINGS_RESET, "size", nullptr, core) == OL_OK);
+    CHECK(apply(nullptr, nullptr) == OL_OK);
+    CHECK(r.config.at(kPluginA, "size").i == 3 && r.config.at(kPluginA, "enabled").b);
+    CHECK((r.config.batches.back() == std::vector<std::string> {"enabled"}));
+
     // No config store: apply cannot write.
     r.svc.SetConfig(nullptr);
     CHECK(hooks->settingsAction(page.value, OL_SETTINGS_APPLY, "size", "2", core) == OL_ERR_UNAVAILABLE);
+}
+
+void test_ui09_settings_owner_name() {
+    Rig r;
+    std::vector<uint64_t> asked;
+    r.svc.SetOwnerNameResolver([&](uint64_t owner) {
+        asked.push_back(owner);
+        return owner == kPluginA.value ? std::string("Plugin A") : std::string();
+    });
+    ol_uix_setting_desc s[1] = {setting(OL_SETTING_BOOL, "x", "X", "true")};
+    ol_uix_settings_page_desc untitled = pageDesc(s, 1, nullptr);
+    ol_uix_settings_page_desc titled = pageDesc(s, 1, "Own title");
+    ol_settings_page named {}, own {}, nameless {};
+    CHECK(r.t->registerSettingsPage(kPluginA, &untitled, &named) == OL_OK);
+    CHECK(g_host.pageTitles[named.value] == "Plugin A");
+    CHECK(r.t->registerSettingsPage(kPluginA, &titled, &own) == OL_OK);
+    CHECK(g_host.pageTitles[own.value] == "Own title");
+    CHECK(r.t->registerSettingsPage(kPluginB, &untitled, &nameless) == OL_OK);
+    CHECK(g_host.pageTitles[nameless.value] == "<plugin>"); // no name known: still NULL
+    CHECK((asked == std::vector<uint64_t> {kPluginA.value, kPluginB.value}));
+
+    // Off the UI thread the name is asked when the host gets the page.
+    std::vector<std::function<void()>> tasks;
+    r.svc.SetUiThread(std::this_thread::get_id(), [&](std::function<void()> task) { tasks.push_back(std::move(task)); });
+    asked.clear();
+    ol_settings_page queued {};
+    std::thread([&] { CHECK(r.t->registerSettingsPage(kPluginA, &untitled, &queued) == OL_OK); }).join();
+    CHECK(asked.empty() && tasks.size() == 1);
+    for (auto& task : tasks) task();
+    CHECK(g_host.pageTitles[queued.value] == "Plugin A");
+
+    r.svc.SetOwnerNameResolver({});
+    ol_settings_page unset {};
+    CHECK(r.t->registerSettingsPage(kPluginA, &untitled, &unset) == OL_OK);
+    CHECK(g_host.pageTitles[unset.value] == "<plugin>");
+}
+
+void test_ui09_settings_closed_plugin() {
+    Rig r;
+    ol_uix_setting_desc s[1] = {setting(OL_SETTING_INT, "size", "Size", "3")};
+    s[0].maxValue = 10;
+    ol_uix_settings_page_desc sd = pageDesc(s, 1);
+    ol_settings_page a {}, b {};
+    CHECK(r.t->registerSettingsPage(kPluginA, &sd, &a) == OL_OK);
+    CHECK(r.t->registerSettingsPage(kPluginB, &sd, &b) == OL_OK);
+    const auto* hooks = g_host.hooks;
+    void* core = g_host.core;
+
+    // A running settings call counts as a call of the plugin, so its unload waits for it.
+    int busy = 0;
+    r.config.probe = [&] { busy += r.svc.PluginIdle(kPluginA) ? 0 : 1; };
+    CHECK(hooks->settingsAction(a.value, OL_SETTINGS_APPLY, "size", "7", core) == OL_OK);
+    CHECK(busy == 1); // get
+    CHECK(hooks->settingsAction(a.value, OL_SETTINGS_APPLY, nullptr, nullptr, core) == OL_OK);
+    CHECK(busy == 3); // get, set
+    StringSink v;
+    CHECK(hooks->settingValue(a.value, "size", &v.sink, core) == OL_OK && v.text == "7");
+    CHECK(busy == 4 && r.svc.PluginIdle(kPluginA));
+    r.config.probe = {};
+    r.events.settings.clear();
+
+    r.svc.ClosePlugin(kPluginA);
+    const int sets = r.config.sets;
+    v.text.clear();
+    CHECK(hooks->settingsAction(a.value, OL_SETTINGS_APPLY, "size", "2", core) == OL_ERR_STALE_HANDLE);
+    CHECK(hooks->settingsAction(a.value, OL_SETTINGS_APPLY, nullptr, nullptr, core) == OL_ERR_STALE_HANDLE);
+    CHECK(hooks->settingsAction(a.value, OL_SETTINGS_RESET, "size", nullptr, core) == OL_ERR_STALE_HANDLE);
+    CHECK(hooks->settingsAction(a.value, OL_SETTINGS_RESET, nullptr, nullptr, core) == OL_ERR_STALE_HANDLE);
+    CHECK(hooks->settingValue(a.value, "size", &v.sink, core) == OL_ERR_STALE_HANDLE && v.text.empty());
+    CHECK(r.config.sets == sets && r.config.at(kPluginA, "size").i == 7);
+    CHECK(r.events.settings.empty());
+
+    // The other plugin's page works as before.
+    CHECK(hooks->settingsAction(b.value, OL_SETTINGS_APPLY, "size", "2", core) == OL_OK);
+    CHECK(hooks->settingsAction(b.value, OL_SETTINGS_APPLY, nullptr, nullptr, core) == OL_OK);
+    CHECK(r.events.settings.size() == 1 && r.events.settings[0].changed == 1);
+}
+
+void test_ui09_settings_remove_plugin_pages() {
+    Rig r;
+    ol_uix_setting_desc s[1] = {setting(OL_SETTING_BOOL, "x", "X", "true")};
+    ol_uix_settings_page_desc sd = pageDesc(s, 1);
+    ol_settings_page a1 {}, a2 {}, b {};
+    CHECK(r.t->registerSettingsPage(kPluginA, &sd, &a1) == OL_OK);
+    CHECK(r.t->registerSettingsPage(kPluginA, &sd, &a2) == OL_OK);
+    CHECK(r.t->registerSettingsPage(kPluginB, &sd, &b) == OL_OK);
+
+    r.svc.ClosePlugin(kPluginA);
+    r.svc.RemovePluginPages(kPluginA);
+    CHECK(g_host.pages.size() == 1 && g_host.pages.count(b.value) == 1);
+    CHECK(g_host.pageRemovals == 2 && r.svc.SettingsPageCount() == 1);
+    CHECK(g_host.hooks->settingsAction(a1.value, OL_SETTINGS_RESET, nullptr, nullptr, g_host.core) ==
+          OL_ERR_STALE_HANDLE);
+    r.svc.RemovePluginPages(kPluginA);
+    r.svc.OnPluginUnload(kPluginA);
+    CHECK(g_host.pageRemovals == 2 && r.svc.SettingsPageCount() == 1);
+
+    // Off the UI thread the host removal is posted, and an unload before it runs does not repeat it.
+    std::vector<std::function<void()>> tasks;
+    r.svc.SetUiThread(std::this_thread::get_id(), [&](std::function<void()> task) { tasks.push_back(std::move(task)); });
+    std::thread([&] {
+        r.svc.RemovePluginPages(kPluginB);
+        r.svc.OnPluginUnload(kPluginB);
+    }).join();
+    CHECK(r.svc.SettingsPageCount() == 0 && g_host.pageRemovals == 2 && g_host.pages.size() == 1);
+    for (auto& task : tasks) task();
+    CHECK(g_host.pageRemovals == 3 && g_host.pages.empty());
+}
+
+// A plugin closed and swept while its registration is under way leaves no page behind.
+void test_ui09_settings_close_during_register() {
+    Rig r;
+    ol_uix_setting_desc s[1] = {setting(OL_SETTING_BOOL, "x", "X", "true")};
+    ol_uix_settings_page_desc sd = pageDesc(s, 1);
+    r.config.probe = [&] {
+        r.svc.ClosePlugin(kPluginA);
+        r.svc.RemovePluginPages(kPluginA);
+    };
+    ol_settings_page page {};
+    CHECK(r.t->registerSettingsPage(kPluginA, &sd, &page) == OL_ERR_STALE_HANDLE);
+    CHECK(page.value == 0 && g_host.pages.empty() && r.svc.SettingsPageCount() == 0);
 }
 
 void test_wrong_thread() {
@@ -2544,6 +2719,10 @@ const Case kCases[] = {
     {"ui09_settings_register", test_ui09_settings_register},
     {"ui09_settings_apply_reset", test_ui09_settings_apply_reset},
     {"ui09_settings_off_ui_thread", test_ui09_settings_off_ui_thread},
+    {"ui09_settings_owner_name", test_ui09_settings_owner_name},
+    {"ui09_settings_closed_plugin", test_ui09_settings_closed_plugin},
+    {"ui09_settings_remove_plugin_pages", test_ui09_settings_remove_plugin_pages},
+    {"ui09_settings_close_during_register", test_ui09_settings_close_during_register},
     {"wrong_thread", test_wrong_thread},
     {"unload_cleanup", test_unload_cleanup},
     {"unload_drains_listeners", test_unload_drains_listeners},

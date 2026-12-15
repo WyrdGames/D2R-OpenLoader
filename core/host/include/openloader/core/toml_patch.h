@@ -9,7 +9,7 @@
 
 namespace openloader::core {
 
-using TomlPatchValue = std::variant<bool, int64_t, std::string>;
+using TomlPatchValue = std::variant<bool, int64_t, double, std::string>;
 
 struct TomlPatchEntry {
 	std::string    section;

@@ -24,6 +24,7 @@ public:
     [[nodiscard]] bool hasVfsRead() const noexcept override { return services_.vfsRead != nullptr; }
     [[nodiscard]] bool hasGameSymbols() const noexcept override { return services_.resolveGameSymbol != nullptr; }
     [[nodiscard]] const ol_render_audio_backend* renderAudio() const noexcept override { return services_.renderAudio; }
+    [[nodiscard]] const ol_ui_ext_backend* uiExt() const noexcept override { return services_.uiExt; }
     [[nodiscard]] void* hostUserData() const noexcept override { return services_.userData; }
 
     void log(ol_log_level_t level, const char* subsystem, const char* message) noexcept override;

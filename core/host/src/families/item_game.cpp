@@ -549,7 +549,7 @@ public:
 	bool ItemSize(void* item, uint8_t& width, uint8_t& height) noexcept override {
 		width  = 0;
 		height = 0;
-		return item != nullptr && CallVoid(itemSize_, item, &width, &height, __FILE__, __LINE__);
+		return item != nullptr && CallVoid(itemSize_, item, &width, &height, "core/host/src/families/item_game.cpp", __LINE__);
 	}
 
 	uint32_t ItemType(void* item) noexcept override { return item != nullptr ? static_cast<uint32_t>(Call(itemType_, 0, item)) : 0; }
@@ -976,7 +976,7 @@ private:
 		if (unit == nullptr) {
 			return nullptr;
 		}
-		void* inventory = Call(unitInventory_, nullptr, unit, __FILE__, __LINE__);
+		void* inventory = Call(unitInventory_, nullptr, unit, "core/host/src/families/item_game.cpp", __LINE__);
 		if (inventory == nullptr) {
 			return nullptr;
 		}

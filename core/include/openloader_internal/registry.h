@@ -25,6 +25,7 @@
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
+#include <span>
 #include <string_view>
 
 namespace openloader::internal {
@@ -71,6 +72,12 @@ enum class Capability : uint16_t {
     // 256.. reserved for per-area host backends (S1B, additive).
 };
 
+// One ol_host_manifest_buffer, copied into core-owned storage.
+struct ManifestBuffer {
+    std::string_view name;
+    std::string_view bytes;
+};
+
 // Strings the core copied out of ol_host_attach_info at attach. The views
 // point into core-owned storage that lives for the whole session. An absent
 // optional string is an empty view.
@@ -83,6 +90,7 @@ struct AttachSnapshot {
     std::string_view imageKey;
     std::string_view imageHash; // empty or 64 lowercase hex digits
     std::string_view manifestPath;
+    std::span<const ManifestBuffer> manifestBuffers; // non-empty = the manifest; manifestPath is then never read
     std::string_view configPath;
     std::string_view pluginDir;
     const char* gameVersion = nullptr; // null when the host gave none
@@ -119,6 +127,8 @@ public:
     virtual int32_t resolveGameSymbol(const char* name, ol_symbol_kind_t kind, uint64_t* outValue) noexcept = 0;
     // The host's render/audio backend (ol_host_services.renderAudio), or null when it supplied none.
     [[nodiscard]] virtual const ol_render_audio_backend* renderAudio() const noexcept { return nullptr; }
+    // The host's UI extension backend (ol_host_services.uiExt), or null when it supplied none.
+    [[nodiscard]] virtual const ol_ui_ext_backend* uiExt() const noexcept { return nullptr; }
     // ol_host_services.userData, which every host service and backend above receives unchanged.
     [[nodiscard]] virtual void* hostUserData() const noexcept { return nullptr; }
 };

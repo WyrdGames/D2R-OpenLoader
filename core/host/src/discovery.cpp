@@ -43,8 +43,10 @@ const char* DescribeScopeGate(ScopeGate gate, D2RL::LoadScope scope) noexcept {
 	case ScopeGate::NoActiveMod:
 		return "no mod is active";
 	case ScopeGate::DisabledBySettings:
-		return scope == D2RL::LoadScope::Mod ? "mod plugins and patches are disabled in OpenLoader settings"
-		                                     : "global plugins and patches are disabled in OpenLoader settings";
+		return scope == D2RL::LoadScope::Mod
+		           ? "mod plugins and patches are disabled by allow_mod_extensions = false; enable it in OpenLoader.toml [plugins], "
+		             "or, if that file does not set it, in d2rloader/config/d2rloader.toml [d2rloader.advanced]"
+		           : "global plugins and patches are disabled in OpenLoader settings";
 	case ScopeGate::DisabledByMod:
 		return "the active mod disables global plugins and patches";
 	}

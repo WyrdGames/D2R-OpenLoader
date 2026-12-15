@@ -32,6 +32,7 @@ add_library(ol_mapper_core STATIC
   src/sha256.cpp
   src/cli.cpp
   src/game_data.cpp
+  src/preflight.cpp
   src/handoff.cpp
   src/log.cpp
 )
@@ -128,6 +129,7 @@ if(OPENLOADER_BUILD_TESTS)
     tests/test_core_loader.cpp
     launch/core_loader.cpp
     tests/test_game_data.cpp
+    tests/test_preflight.cpp
     tests/test_imports.cpp
     tests/test_mapping.cpp
     tests/test_image_view.cpp
@@ -195,4 +197,27 @@ if(OPENLOADER_BUILD_TESTS)
 
   add_test(NAME ol_mapper_exit_hook_tests COMMAND ol_mapper_exit_hook_tests)
   set_tests_properties(ol_mapper_exit_hook_tests PROPERTIES LABELS "MAPPER")
+
+  if(WIN32)
+    add_executable(ol_mapper_first_run_e2e_tests
+      tests/test_first_run_e2e.cpp
+      tests/pe_fixture.cpp
+    )
+
+    target_link_libraries(ol_mapper_first_run_e2e_tests PRIVATE ol_mapper_core)
+    add_dependencies(ol_mapper_first_run_e2e_tests ol_mapper_launch)
+    target_include_directories(ol_mapper_first_run_e2e_tests PRIVATE
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests"
+    )
+    target_compile_features(ol_mapper_first_run_e2e_tests PRIVATE cxx_std_20)
+
+    if(MSVC)
+      target_compile_options(ol_mapper_first_run_e2e_tests PRIVATE /W4 /WX /permissive- /EHsc /utf-8 /Zc:__cplusplus)
+      target_compile_definitions(ol_mapper_first_run_e2e_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+    endif()
+
+    add_test(NAME ol_mapper_first_run_e2e_tests
+      COMMAND ol_mapper_first_run_e2e_tests $<TARGET_FILE:ol_mapper_launch> ${OL_REPO_ROOT}/tools/release)
+    set_tests_properties(ol_mapper_first_run_e2e_tests PROPERTIES LABELS "MAPPER" TIMEOUT 900)
+  endif()
 endif()

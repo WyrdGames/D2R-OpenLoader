@@ -285,7 +285,7 @@ private:
 		if (unit == nullptr) {
 			return nullptr;
 		}
-		void*    inventory = Call(unitInventory_, nullptr, unit, __FILE__, __LINE__);
+		void*    inventory = Call(unitInventory_, nullptr, unit, "core/host/src/families/units_inventory_game.cpp", __LINE__);
 		uint32_t tag       = 0;
 		return inventory != nullptr && TryRead(inventory, inventoryTag_, tag) && tag == inventoryTagValue_ ? inventory : nullptr;
 	}
@@ -644,7 +644,7 @@ public:
 		if (unit == nullptr) {
 			return nullptr;
 		}
-		void* inventory = Call(unitInventory_, nullptr, unit, __FILE__, __LINE__);
+		void* inventory = Call(unitInventory_, nullptr, unit, "core/host/src/families/units_inventory_game.cpp", __LINE__);
 		return inventory != nullptr && Read<uint32_t>(inventory, inventoryTag_) == inventoryTagValue_ ? inventory : nullptr;
 	}
 
@@ -840,7 +840,7 @@ public:
 		if ((Read<uint32_t>(player, unitFlags2_) & flagDead_) != 0 || Call(hasState_, 0, player, stateRelocationBlocked_) != 0) {
 			return Result::Unsupported;
 		}
-		void* inventory = Call(unitInventory_, nullptr, player, __FILE__, __LINE__);
+		void* inventory = Call(unitInventory_, nullptr, player, "core/host/src/families/units_inventory_game.cpp", __LINE__);
 		if (inventory == nullptr || Read<uint32_t>(inventory, inventoryTag_) != inventoryTagValue_ ||
 		    Read<void*>(inventory, inventoryOwner_) != player) {
 			return Result::Unavailable;
@@ -881,7 +881,7 @@ public:
 		}
 		uint8_t        w   = 0;
 		uint8_t        h   = 0;
-		if (!CallVoidOk(itemSize_, item, &w, &h, __FILE__, __LINE__)) {
+		if (!CallVoidOk(itemSize_, item, &w, &h, "core/host/src/families/units_inventory_game.cpp", __LINE__)) {
 			return false;
 		}
 		page   = loc.page;
@@ -1334,7 +1334,7 @@ private:
 		}
 		uint8_t w = 0;
 		uint8_t h = 0;
-		if (!CallVoidOk(itemSize_, item, &w, &h, __FILE__, __LINE__) || w == 0 || h == 0) {
+		if (!CallVoidOk(itemSize_, item, &w, &h, "core/host/src/families/units_inventory_game.cpp", __LINE__) || w == 0 || h == 0) {
 			return Result::Unavailable;
 		}
 		if (w > use.width - x || h > use.height - y) {
@@ -1531,7 +1531,7 @@ private:
 		}
 		uint8_t w = 0;
 		uint8_t h = 0;
-		if (!CallVoidOk(itemSize_, item, &w, &h, __FILE__, __LINE__) || w == 0 || h == 0) {
+		if (!CallVoidOk(itemSize_, item, &w, &h, "core/host/src/families/units_inventory_game.cpp", __LINE__) || w == 0 || h == 0) {
 			return Result::Unavailable;
 		}
 		int32_t  stockGrid = -1;
@@ -1624,7 +1624,7 @@ private:
 		}
 		uint8_t w = 0;
 		uint8_t h = 0;
-		if (!CallVoidOk(itemSize_, item, &w, &h, __FILE__, __LINE__) || w == 0 || h == 0) {
+		if (!CallVoidOk(itemSize_, item, &w, &h, "core/host/src/families/units_inventory_game.cpp", __LINE__) || w == 0 || h == 0) {
 			return Result::Unavailable;
 		}
 		D2RL::Inventory::ItemPolicyDecision dec = D2RL::Inventory::ItemPolicyDecision::Unknown;
@@ -1668,7 +1668,7 @@ private:
 		if (loc.page != stockPage) {
 			return Result::Conflict;
 		}
-		if (!CallVoidOk(itemSize_, item, &w, &h, __FILE__, __LINE__) || w == 0 || h == 0) {
+		if (!CallVoidOk(itemSize_, item, &w, &h, "core/host/src/families/units_inventory_game.cpp", __LINE__) || w == 0 || h == 0) {
 			return Result::Unavailable;
 		}
 		uint8_t      cGridW      = 0;

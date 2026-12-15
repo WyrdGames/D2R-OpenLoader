@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include "ol_mapper/game_data.h"
 #include "ol_mapper/mapper.h"
+#include "ol_mapper/utf8_path.h"
 
 #include <cctype>
 #include <filesystem>
@@ -273,7 +274,7 @@ DataPolicy parseDataPolicyText(std::string_view text, std::string& errOut) {
 
 DataPolicy parseDataPolicy(const std::string& path, std::string& errOut) {
     std::string text;
-    if (!readFile(path, text)) {
+    if (!readFile(pathFromUtf8(path), text)) {
         errOut = "data policy: cannot read " + path;
         return {};
     }
@@ -304,14 +305,14 @@ GameDataReport checkGameData(const std::string& gameDirIn, const GameDataOptions
     };
 
     std::error_code ec;
-    fs::path gameDir(gameDirIn);
+    const fs::path gameDir = pathFromUtf8(gameDirIn);
     if (gameDirIn.empty() || !fs::is_directory(gameDir, ec))
         return fail(kExitGameData, "game dir is not a directory: " + gameDirIn);
 
-    fs::path biPath = gameDir / ".build.info";
+    const fs::path biPath = gameDir / ".build.info";
     std::string biText;
     if (!readFile(biPath, biText))
-        return fail(kExitGameData, "no .build.info in " + gameDirIn +
+        return fail(kExitGameData, "no .build.info at " + pathToUtf8(biPath) +
                                        " (--game-dir must be the install root that holds .build.info and Data/)");
 
     auto bi = parseBuildInfo(biText);
@@ -329,7 +330,7 @@ GameDataReport checkGameData(const std::string& gameDirIn, const GameDataOptions
     fs::path data = dataDir(gameDir);
     for (const char* sub : {"data", "indices", "config"}) {
         if (!fs::is_directory(data / sub, ec))
-            return fail(kExitGameData, "no CASC storage: " + (data / sub).string() + " is missing");
+            return fail(kExitGameData, "no CASC storage: " + pathToUtf8(data / sub) + " is missing");
     }
 
     fs::path cfg = data / "config" / r.buildKey.substr(0, 2) / r.buildKey.substr(2, 2) / r.buildKey;

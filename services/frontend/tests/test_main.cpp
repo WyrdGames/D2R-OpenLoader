@@ -1,5 +1,9 @@
 #include "frontend_test.h"
 
+#define NOMINMAX
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+
 #include <cstdio>
 #include <exception>
 #include <mutex>
@@ -79,7 +83,10 @@ std::filesystem::path Game::Put(const wchar_t* fixture, D2RL::LoadScope scope, c
 	const auto directory = core::ResolveScope(settings, scope).pluginDirectory;
 	std::filesystem::create_directories(directory);
 	const auto target = directory / fileName;
-	std::filesystem::copy_file(fixture, target, std::filesystem::copy_options::overwrite_existing);
+	// Wine 9 lacks CopyFile2 (used by MSVC std::filesystem::copy_file); use CopyFileW directly.
+	if (!CopyFileW(fixture, target.c_str(), FALSE)) {
+		openloader::test::Fail(__FILE__, __LINE__, "CopyFileW failed: " + target.string());
+	}
 	return target;
 }
 
