@@ -6,6 +6,45 @@ endif()
 
 project(OpenLoader VERSION 0.1.0 LANGUAGES C CXX)
 
+if(WIN32)
+  if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND (MSVC OR CMAKE_CXX_SIMULATE_ID STREQUAL "MSVC"))
+    # Reproducible Windows PE output with no local filesystem paths in macros, debug info, or RSDS PDB records.
+    add_compile_options(
+      $<$<COMPILE_LANGUAGE:C,CXX>:/Brepro>
+      "$<$<COMPILE_LANGUAGE:C,CXX>:/clang:-ffile-prefix-map=${CMAKE_BINARY_DIR}=build>"
+      "$<$<COMPILE_LANGUAGE:C,CXX>:/clang:-ffile-prefix-map=${CMAKE_SOURCE_DIR}=.>"
+      "$<$<COMPILE_LANGUAGE:C,CXX>:/clang:-fmacro-prefix-map=${CMAKE_BINARY_DIR}=build>"
+      "$<$<COMPILE_LANGUAGE:C,CXX>:/clang:-fmacro-prefix-map=${CMAKE_SOURCE_DIR}=.>"
+      "$<$<COMPILE_LANGUAGE:C,CXX>:/clang:-fdebug-prefix-map=${CMAKE_BINARY_DIR}=build>"
+      "$<$<COMPILE_LANGUAGE:C,CXX>:/clang:-fdebug-prefix-map=${CMAKE_SOURCE_DIR}=.>"
+      "$<$<COMPILE_LANGUAGE:C,CXX>:/clang:-ffile-compilation-dir=.>"
+    )
+    set(_ol_xwin_prefix_dir "${OPENLOADER_XWIN_DIR}")
+    if(NOT _ol_xwin_prefix_dir)
+      set(_ol_xwin_prefix_dir "$ENV{OPENLOADER_XWIN_DIR}")
+    endif()
+    if(_ol_xwin_prefix_dir)
+      add_compile_options(
+        "$<$<COMPILE_LANGUAGE:C,CXX>:/clang:-ffile-prefix-map=${_ol_xwin_prefix_dir}=xwin>"
+        "$<$<COMPILE_LANGUAGE:C,CXX>:/clang:-fdebug-prefix-map=${_ol_xwin_prefix_dir}=xwin>"
+      )
+    endif()
+    add_link_options(/Brepro /PDBALTPATH:%_PDB%)
+  elseif(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
+    # Reproducible Windows PE output with no local filesystem paths in macros, debug info, or RSDS PDB records.
+    add_compile_options(
+      $<$<COMPILE_LANGUAGE:C,CXX>:/Brepro>
+      $<$<COMPILE_LANGUAGE:C,CXX>:/experimental:deterministic>
+      "$<$<COMPILE_LANGUAGE:C,CXX>:/pathmap:${CMAKE_BINARY_DIR}=build>"
+      "$<$<COMPILE_LANGUAGE:C,CXX>:/pathmap:${CMAKE_SOURCE_DIR}=.>"
+    )
+    if(DEFINED ENV{OPENLOADER_MSVC_WINE_ROOT} AND NOT "$ENV{OPENLOADER_MSVC_WINE_ROOT}" STREQUAL "")
+      add_compile_options("$<$<COMPILE_LANGUAGE:C,CXX>:/pathmap:$ENV{OPENLOADER_MSVC_WINE_ROOT}=msvc>")
+    endif()
+    add_link_options(/Brepro /PDBALTPATH:%_PDB%)
+  endif()
+endif()
+
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_STANDARD 20)

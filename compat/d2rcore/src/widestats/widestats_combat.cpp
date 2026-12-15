@@ -43,7 +43,7 @@ static void log_line(const char* line) {
     rb[pos][1023] = '\0';
     for (int i = 0; rb[pos][i]; ++i)
         if (rb[pos][i] == '\r' || rb[pos][i] == '\n') rb[pos][i] = ' ';
-    g_ws.fn_Log("Combat", 2, __FILE__, __LINE__, "%s", rb[pos]);
+    g_ws.fn_Log("Combat", 2, "compat/d2rcore/src/widestats/widestats_combat.cpp", __LINE__, "%s", rb[pos]);
     g_ws.ringPos = (pos + 1) % 128;
 }
 

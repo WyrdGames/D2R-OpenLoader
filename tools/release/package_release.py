@@ -105,6 +105,62 @@ DENY_SUFFIXES = (".pdb", ".exp", ".lib", ".ilk", ".obj", ".idb", ".i64", ".dmp",
 PACKER_SECTION_RULES = tuple(r for r in scrub.PUBLIC_RULES if r.id == "PACKER-SECTION")
 SUMS_LINE = re.compile(r"([0-9a-f]{64})  (\S+)")
 
+IMAGE_DIRECTORY_ENTRY_DEBUG = 6
+IMAGE_DEBUG_TYPE_CODEVIEW = 2
+RAW_CV_MAX_PATH_LEN = 512
+UTF16LE_MAX_HALF_SPAN = 2048
+UTF8_STRINGS_RE = re.compile(
+    rb"(?:[\x20-\x7e]"
+    rb"|\xc2[\xa0-\xbf]|[\xc3-\xdf][\x80-\xbf]"
+    rb"|\xe0[\xa0-\xbf][\x80-\xbf]|[\xe1-\xec\xee][\x80-\xbf]{2}|\xed[\x80-\x9f][\x80-\xbf]"
+    rb"|\xef[\x80-\xbe][\x80-\xbf]|\xef\xbf[\x80-\xbd]"
+    rb"|\xf0[\x90-\xbf][\x80-\xbf]{2}|[\xf1-\xf3][\x80-\xbf]{3}|\xf4[\x80-\x8f][\x80-\xbf]{2}){4,}"
+)
+UTF16LE_ANCHOR_RE = re.compile(rb"[A-Za-z]\x00:\x00[/\\]\x00|\\\x00\\\x00|/\x00")
+_WIN_CHAR = r"[^\s\"'<>|?*;,/\\]"
+_WIN_SEG = rf"{_WIN_CHAR}+"
+_UNC_HOST = r"(?![.?](?:[/\\]|$))[^\s\"'<>|?*;,/\\:]+"
+_POSIX_CHAR = r"(?:[A-Za-z0-9._+@~-]|[^\x00-\x7f\s])"
+_POSIX_SEG = rf"{_POSIX_CHAR}+"
+# Allow spaces inside directory segments (followed by a separator) without swallowing trailing prose.
+WIN_PATH_RE = re.compile(
+    rf"(?:(?:\\\\|//)\?[/\\](?=[A-Za-z]:[/\\])|(?<![A-Za-z0-9_]))"
+    rf"[A-Za-z]:[/\\]+(?:{_WIN_SEG}(?:[ ]{_WIN_SEG}){{0,3}}[/\\]+)*{_WIN_CHAR}*"
+)
+UNC_PATH_RE = re.compile(
+    rf"(?<![:/\\A-Za-z0-9_])("
+    rf"(?:(?:\\\\\?\\[Uu][Nn][Cc]\\|//\?/[Uu][Nn][Cc]/)|(?:\\\\|//))"
+    rf"{_UNC_HOST}[/\\]+(?:{_WIN_SEG}(?:[ ]{_WIN_SEG}){{0,3}}[/\\]+)*{_WIN_SEG}"
+    rf")"
+)
+POSIX_PATH_RE = re.compile(
+    rf"(?:^|[\s\"'=(])(/(?!/)(?:{_POSIX_SEG}(?:[ ]{_POSIX_SEG}){{0,3}}/)+{_POSIX_CHAR}*)"
+)
+LINE_SUFFIX_RE = re.compile(r":\d+$")
+LEAK_SUFFIXES_SHORT = (".c", ".h", ".cc", ".hh")
+LEAK_SUFFIXES_LONG = (
+    ".pdb", ".cpp", ".cxx", ".hpp", ".hxx", ".inl", ".asm", ".obj", ".lib", ".ilk", ".exp", ".idb", ".i64",
+)
+WIN_SYSTEM_ROOTS = frozenset({
+    "windows", "winnt", "program files", "program files (x86)", "programdata", "system32", "syswow64",
+})
+WIN_LEAK_ROOTS = frozenset({
+    "users", "documents and settings", "runner", "actions-runner", "workspaces", "workspace", "worktrees", "wt",
+    "builds", "build", "src", "source", "sources", "repos", "repo", "projects", "project", "dev", "code",
+    "msys64", "cygwin64", "mingw64", "home", "root", "mnt", "srv", "opt", "var", "tmp", "storage", "work",
+})
+POSIX_LEAK_ROOTS = frozenset({
+    "users", "home", "root", "mnt", "srv", "opt", "var", "tmp", "storage", "workspaces", "workspace",
+    "runner", "work", "builds", "build", "worktrees", "wt", "media", "run", "private", "usr", "etc",
+})
+LEAK_ANY_SEGMENTS = frozenset({
+    "worktrees", "wt", "msvc-wine", "openloader", "d2r-openloader", "actions-runner", "cmakefiles", "_deps",
+})
+LEAK_DIR_SEGMENTS = frozenset({
+    "core", "compat", "sdk", "services", "plugins", "third_party", "tests", "build", "tools", "backend",
+    "src", "include",
+})
+
 
 def binaries_for(archive: str) -> tuple:
     return tuple(b for b in BINARIES if b.archive == archive)
@@ -115,6 +171,315 @@ def is_pe_image(data: bytes) -> bool:
         return False
     (pe_offset,) = struct.unpack_from("<I", data, 0x3C)
     return data[pe_offset:pe_offset + 4] == b"PE\0\0"
+
+
+def _strip_path_punctuation(candidate: str) -> str:
+    cleaned = candidate.rstrip(".,;)]'\"")
+    cleaned = LINE_SUFFIX_RE.sub("", cleaned)
+    return cleaned.rstrip(".,;)]'\"")
+
+
+def _has_leak_suffix(leaf: str, segment_count: int) -> bool:
+    if leaf.endswith(LEAK_SUFFIXES_LONG):
+        return True
+    return segment_count >= 2 and leaf.endswith(LEAK_SUFFIXES_SHORT)
+
+
+def _is_leaked_windows_path(path: str) -> bool:
+    norm = path.replace("\\", "/")
+    if norm.startswith("//?/"):
+        norm = norm[4:]
+    parts = [seg for seg in norm[3:].split("/") if seg]
+    if not parts:
+        return False
+    lower_parts = [seg.lower() for seg in parts]
+    first, leaf, dirs = lower_parts[0], lower_parts[-1], lower_parts[:-1]
+    if _has_leak_suffix(leaf, len(parts)):
+        return True
+    if first in WIN_SYSTEM_ROOTS:
+        return False
+    if len(parts) >= 2 and first in WIN_LEAK_ROOTS:
+        return True
+    if len(parts) >= 3 and first == "a":
+        return True
+    if len(parts) >= 2 and any(seg in LEAK_ANY_SEGMENTS for seg in lower_parts):
+        return True
+    return len(parts) >= 2 and any(seg in LEAK_DIR_SEGMENTS for seg in dirs)
+
+
+def _is_leaked_unc_path(path: str) -> bool:
+    norm = path.replace("\\", "/")
+    if norm.lower().startswith("//?/unc/"):
+        rest = norm[8:]
+    elif norm.startswith("//"):
+        rest = norm[2:]
+    else:
+        return False
+    parts = [seg for seg in rest.split("/") if seg]
+    if len(parts) < 2 or parts[0] in (".", "?"):
+        return False
+    after_host = [seg.lower() for seg in parts[1:]]
+    leaf, dirs = after_host[-1], after_host[:-1]
+    if _has_leak_suffix(leaf, len(after_host)):
+        return True
+    if any(seg in LEAK_ANY_SEGMENTS for seg in after_host):
+        return True
+    return len(after_host) >= 2 and any(
+        seg in WIN_LEAK_ROOTS or seg in LEAK_DIR_SEGMENTS for seg in dirs
+    )
+
+
+def _is_leaked_posix_path(path: str) -> bool:
+    parts = [seg for seg in path.split("/") if seg]
+    if len(parts) < 2:
+        return False
+    lower_parts = [seg.lower() for seg in parts]
+    first, leaf, dirs = lower_parts[0], lower_parts[-1], lower_parts[:-1]
+    if _has_leak_suffix(leaf, len(parts)):
+        return True
+    if first in POSIX_LEAK_ROOTS:
+        return True
+    if any(seg in LEAK_ANY_SEGMENTS for seg in lower_parts):
+        return True
+    return any(seg in LEAK_DIR_SEGMENTS for seg in dirs)
+
+
+def _is_printable_bmp_code_unit(cu: int) -> bool:
+    return not (cu < 0x0020 or 0x007F <= cu <= 0x009F or 0xD800 <= cu <= 0xDFFF or cu >= 0xFFFE)
+
+
+def _utf8_strings(data: bytes) -> Iterable[str]:
+    for m in UTF8_STRINGS_RE.finditer(data):
+        yield m.group(0).decode("utf-8")
+
+
+def _utf16le_strings(data: bytes) -> Iterable[str]:
+    # Expand around ASCII UTF-16LE path delimiters so printable BMP runs stay fast on multi-MB PEs.
+    n = len(data)
+    last_end = [0, 0]
+    for m in UTF16LE_ANCHOR_RE.finditer(data):
+        start = m.start()
+        parity = start & 1
+        if start < last_end[parity]:
+            continue
+        left = start
+        min_left = max(parity, start - UTF16LE_MAX_HALF_SPAN)
+        while left - 2 >= min_left:
+            cu = data[left - 2] | (data[left - 1] << 8)
+            if not _is_printable_bmp_code_unit(cu):
+                break
+            left -= 2
+        right = m.end()
+        max_right = min(n, right + UTF16LE_MAX_HALF_SPAN)
+        while right + 2 <= max_right:
+            cu = data[right] | (data[right + 1] << 8)
+            if not _is_printable_bmp_code_unit(cu):
+                break
+            right += 2
+        last_end[parity] = right
+        if right - left >= 8:
+            yield data[left:right].decode("utf-16-le")
+
+
+def _leading_printable_utf8(buf: bytes) -> str:
+    end = len(buf)
+    for i, b in enumerate(buf):
+        if b < 0x20 or b == 0x7F:
+            end = i
+            break
+    chunk = buf[:end]
+    try:
+        text = chunk.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        text = chunk[:exc.start].decode("utf-8")
+    out = []
+    for ch in text:
+        if not ch.isprintable():
+            break
+        out.append(ch)
+    return "".join(out)
+
+
+def _pe_codeview_scan(data: bytes) -> tuple[list[str], list[str]]:
+    paths: list[str] = []
+    problems: list[str] = []
+    seen_offsets: set[int] = set()
+    (pe_offset,) = struct.unpack_from("<I", data, 0x3C)
+    if pe_offset + 24 <= len(data):
+        _, num_sections, _, _, _, opt_size, _ = struct.unpack_from("<HHIIIHH", data, pe_offset + 4)
+        opt_off = pe_offset + 24
+        if opt_size >= 2 and opt_off + opt_size <= len(data):
+            (magic,) = struct.unpack_from("<H", data, opt_off)
+            if magic == 0x10B:
+                num_rva_off, dd_off = opt_off + 92, opt_off + 96
+            elif magic == 0x20B:
+                num_rva_off, dd_off = opt_off + 108, opt_off + 112
+            else:
+                num_rva_off = dd_off = None
+            if dd_off is not None and dd_off + (IMAGE_DIRECTORY_ENTRY_DEBUG + 1) * 8 <= opt_off + opt_size:
+                (num_rva,) = struct.unpack_from("<I", data, num_rva_off)
+                if num_rva > IMAGE_DIRECTORY_ENTRY_DEBUG:
+                    dbg_rva, dbg_size = struct.unpack_from("<II", data, dd_off + IMAGE_DIRECTORY_ENTRY_DEBUG * 8)
+                    sec_off = opt_off + opt_size
+                    sections = []
+                    for i in range(num_sections):
+                        entry_off = sec_off + i * 40
+                        if entry_off + 40 > len(data):
+                            break
+                        vsize, vrva, rawsize, rawptr = struct.unpack_from("<IIII", data, entry_off + 8)
+                        sections.append((vrva, vsize, rawptr, rawsize))
+
+                    def rva_to_offset(rva: int) -> Optional[int]:
+                        for vrva, vsize, rawptr, rawsize in sections:
+                            span = max(vsize, rawsize)
+                            if rawsize > 0 and vrva <= rva < vrva + span:
+                                delta = rva - vrva
+                                if delta < rawsize and rawptr + delta < len(data):
+                                    return rawptr + delta
+                        return None
+
+                    if dbg_rva != 0 or dbg_size != 0:
+                        dbg_off = rva_to_offset(dbg_rva) if dbg_rva else None
+                        if dbg_off is None or dbg_size < 28 or dbg_off + dbg_size > len(data):
+                            problems.append(
+                                f"PE Debug Directory is malformed or out of bounds (rva={dbg_rva:#x}, size={dbg_size})"
+                            )
+                        else:
+                            for pos in range(dbg_off, dbg_off + dbg_size - 27, 28):
+                                _, _, _, _, dtype, size_of_data, addr_raw, ptr_raw = struct.unpack_from(
+                                    "<IIHHIIII", data, pos
+                                )
+                                if dtype != IMAGE_DEBUG_TYPE_CODEVIEW:
+                                    continue
+                                if ptr_raw != 0:
+                                    cv_off = ptr_raw
+                                elif addr_raw != 0:
+                                    cv_off = rva_to_offset(addr_raw)
+                                else:
+                                    cv_off = None
+                                if cv_off is None or size_of_data < 4 or cv_off + size_of_data > len(data):
+                                    problems.append(
+                                        f"PE CodeView debug record is malformed or out of bounds (offset={cv_off}, size={size_of_data})"
+                                    )
+                                    continue
+                                cv = data[cv_off:cv_off + size_of_data]
+                                sig = cv[:4]
+                                if sig == b"RSDS":
+                                    header_len = 24
+                                elif sig == b"NB10":
+                                    header_len = 16
+                                else:
+                                    problems.append(f"PE CodeView debug record has unsupported signature: {sig!r}")
+                                    continue
+                                sig_name = sig.decode("ascii")
+                                if size_of_data <= header_len:
+                                    problems.append(
+                                        f"PE CodeView {sig_name} debug record is truncated (size={size_of_data})"
+                                    )
+                                    continue
+                                path_slice = cv[header_len:]
+                                nul = path_slice.find(b"\0")
+                                if nul == -1:
+                                    problems.append(
+                                        f"PE CodeView {sig_name} PDB path is unterminated within debug record (size={size_of_data})"
+                                    )
+                                    continue
+                                if nul == 0:
+                                    problems.append(f"PE CodeView {sig_name} PDB path is empty")
+                                    continue
+                                try:
+                                    pdb_path = path_slice[:nul].decode("utf-8")
+                                except UnicodeDecodeError:
+                                    problems.append(f"PE CodeView {sig_name} PDB path is not valid UTF-8")
+                                    continue
+                                if not all(ch.isprintable() for ch in pdb_path):
+                                    problems.append(f"PE CodeView {sig_name} PDB path contains non-printable characters")
+                                    continue
+                                # Mark seen only after full validation so raw fallback still inspects malformed records.
+                                seen_offsets.add(cv_off)
+                                paths.append(pdb_path)
+
+    # Raw fallback catches CodeView records in overlays or images with unmapped/malformed debug entries.
+    for sig, header_len, require_pdb_ext in ((b"RSDS", 24, False), (b"NB10", 16, True)):
+        sig_name = sig.decode("ascii")
+        pos = 0
+        while True:
+            idx = data.find(sig, pos)
+            if idx == -1:
+                break
+            pos = idx + 4
+            if idx in seen_offsets or idx + header_len >= len(data):
+                continue
+            path_start = idx + header_len
+            scan_end = min(path_start + RAW_CV_MAX_PATH_LEN, len(data))
+            nul = data.find(b"\0", path_start, scan_end)
+            if nul == -1:
+                age_off = idx + (20 if sig == b"RSDS" else 12)
+                (age,) = struct.unpack_from("<I", data, age_off)
+                plausible_hdr = age <= 0xFFFF and (sig == b"RSDS" or struct.unpack_from("<I", data, idx + 4)[0] == 0)
+                if plausible_hdr:
+                    prefix = _leading_printable_utf8(data[path_start:scan_end])
+                    has_sep = any(sep in prefix for sep in ("/", "\\", ":"))
+                    has_pdb = ".pdb" in prefix.lower()
+                    if len(prefix) >= 4 and (has_pdb or (not require_pdb_ext and has_sep)):
+                        problems.append(
+                            f"PE raw CodeView {sig_name} PDB path is truncated or unterminated: {prefix[:128]}"
+                        )
+                        if has_sep:
+                            paths.append(prefix)
+                continue
+            if nul == path_start:
+                continue
+            try:
+                text = data[path_start:nul].decode("utf-8")
+            except UnicodeDecodeError:
+                continue
+            if not all(ch.isprintable() for ch in text):
+                continue
+            if require_pdb_ext and not text.lower().endswith(".pdb"):
+                continue
+            paths.append(text)
+    return paths, problems
+
+
+def pe_path_leak_problems(data: bytes) -> list[str]:
+    """Check a PE binary's CodeView PDB path and embedded UTF-8/UTF-16LE strings for leaked local paths."""
+    pdb_paths, problems = _pe_codeview_scan(data)
+    seen_paths: set[str] = set()
+
+    for pdb_path in pdb_paths:
+        if any(sep in pdb_path for sep in ("/", "\\", ":")):
+            if pdb_path not in seen_paths:
+                seen_paths.add(pdb_path)
+                problems.append(f"PE CodeView PDB path leaks directory or drive: {pdb_path}")
+
+    def scan_text(text: str, default_encoding: str) -> None:
+        def label(candidate: str) -> str:
+            if default_encoding == "UTF-8" and candidate.isascii():
+                return "ASCII"
+            return default_encoding
+
+        for m in WIN_PATH_RE.finditer(text):
+            candidate = _strip_path_punctuation(m.group(0))
+            if candidate and candidate not in seen_paths and _is_leaked_windows_path(candidate):
+                seen_paths.add(candidate)
+                problems.append(f"PE embeds leaked {label(candidate)} Windows path: {candidate}")
+        for m in UNC_PATH_RE.finditer(text):
+            candidate = _strip_path_punctuation(m.group(1))
+            if candidate and candidate not in seen_paths and _is_leaked_unc_path(candidate):
+                seen_paths.add(candidate)
+                problems.append(f"PE embeds leaked {label(candidate)} UNC path: {candidate}")
+        for m in POSIX_PATH_RE.finditer(text):
+            candidate = _strip_path_punctuation(m.group(1))
+            if candidate and candidate not in seen_paths and _is_leaked_posix_path(candidate):
+                seen_paths.add(candidate)
+                problems.append(f"PE embeds leaked {label(candidate)} POSIX path: {candidate}")
+
+    for text in _utf8_strings(data):
+        scan_text(text, "UTF-8")
+    for text in _utf16le_strings(data):
+        scan_text(text, "UTF-16LE")
+    return problems
 
 
 def denylist_problem(name: str) -> Optional[str]:
@@ -162,6 +527,8 @@ def member_problems(archive: str, name: str, data: bytes, scrubber: "scrub.Scrub
     if name in binary_members:
         if not is_pe_image(data):
             out.append(f"{where}: not a PE image")
+        else:
+            out += [f"{where}: {leak}" for leak in pe_path_leak_problems(data)]
         hits = scrubber.check_path(name) + scrubber.scan_text(data.decode("latin-1"), PACKER_SECTION_RULES, name, name)
         out += [f"{where}: {v.rule}: {v.message}" for v in hits if v.rule != "EXT-BANNED"]
         return out
