@@ -137,8 +137,14 @@ Result ParseHttpsUrl(const char* url, HttpTransportRequest& request) {
 		request.path.assign(parts.lpszUrlPath, parts.dwUrlPathLength);
 	}
 	if (parts.dwExtraInfoLength != 0 && parts.lpszExtraInfo != nullptr) {
-		const std::wstring_view extra(parts.lpszExtraInfo, parts.dwExtraInfoLength);
-		request.path.append(extra.substr(0, extra.find(L'#')));
+		request.path.append(parts.lpszExtraInfo, parts.dwExtraInfoLength);
+	}
+	// Wine 9 leaves #fragment in lpszUrlPath instead of lpszExtraInfo; strip from the combined path.
+	if (const size_t hash = request.path.find(L'#'); hash != std::wstring::npos) {
+		request.path.resize(hash);
+	}
+	if (request.path.empty()) {
+		request.path = L"/";
 	}
 	if (request.host.empty() || request.path.empty() || request.port == 0) {
 		return Result::Unsupported;

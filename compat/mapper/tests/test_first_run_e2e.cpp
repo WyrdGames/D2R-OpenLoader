@@ -313,7 +313,7 @@ void e2e03_first_run_preflight(const Workspace& ws, const Install& s) {
 
     const std::string exe = readBytes(image);
     const fs::path manifest = ws.root / L"manifest café (テスト).toml";
-    writeBytes(manifest, "[image]\nkey = \"e2e-fixture\"\nsha256 = \"" + sha256Hex(exe.data(), exe.size()) + "\"\n");
+    writeBytes(manifest, "schema_version = 2\n[image]\nkey = \"e2e-fixture\"\nsha256 = \"" + sha256Hex(exe.data(), exe.size()) + "\"\n");
     const fs::path log = ws.root / L"logs (テスト)" / L"first run café.log";
     r = run(base + game + L" --manifest " + quoted(manifest) + L" -mod SampleMod --log " + quoted(log), ws.root);
     E2E_EXIT(r, kExitOk);
