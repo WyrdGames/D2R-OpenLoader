@@ -52,6 +52,41 @@ def fake_pe(tag: str) -> bytes:
     return b"MZ" + bytes(0x3A) + struct.pack("<I", 0x40) + b"PE\0\0" + tag.encode()
 
 
+def fake_pe_with_debug(
+    pdb_path: bytes = b"OpenLoaderCore.pdb",
+    *,
+    cv_magic: bytes = b"RSDS",
+    payload: bytes = b"",
+    pe32: bool = False,
+    size_of_data: int | None = None,
+    nul_terminate_pdb: bool = True,
+    ptr_raw_override: int | None = None,
+) -> bytes:
+    """Minimal PE32/PE32+ image with a mapped CodeView Debug Directory entry and optional payload."""
+    pe_offset = 0x40
+    opt_size = 224 if pe32 else 240
+    sec_raw_ptr = 0x200
+    sec_rva = 0x1000
+    cv_header = cv_magic + (bytes(20) if cv_magic == b"RSDS" else bytes(12))
+    cv_record = cv_header + pdb_path + (b"\0" if nul_terminate_pdb else b"")
+    advertised_size = len(cv_record) if size_of_data is None else size_of_data
+    raw_ptr = (sec_raw_ptr + 28) if ptr_raw_override is None else ptr_raw_override
+    dbg_entry = struct.pack(
+        "<IIHHIIII", 0, 0, 0, 0, pr.IMAGE_DEBUG_TYPE_CODEVIEW, advertised_size, sec_rva + 28, raw_ptr,
+    )
+    rdata = dbg_entry + cv_record + (b"\0" + payload + b"\0" if payload else (b"\0\0" if nul_terminate_pdb else b""))
+    dos = b"MZ" + bytes(0x3A) + struct.pack("<I", pe_offset)
+    coff = b"PE\0\0" + struct.pack("<HHIIIHH", 0x14C if pe32 else 0x8664, 1, 0, 0, 0, opt_size, 0x2002)
+    opt = bytearray(opt_size)
+    struct.pack_into("<H", opt, 0, 0x10B if pe32 else 0x20B)
+    num_rva_off, dd_off = (92, 96) if pe32 else (108, 112)
+    struct.pack_into("<I", opt, num_rva_off, 16)
+    struct.pack_into("<II", opt, dd_off + pr.IMAGE_DIRECTORY_ENTRY_DEBUG * 8, sec_rva, 28)
+    section = b".rdata\0\0" + struct.pack("<IIIIIIHHI", len(rdata), sec_rva, len(rdata), sec_raw_ptr, 0, 0, 0, 0, 0x40000040)
+    headers = dos + coff + bytes(opt) + section
+    return headers + bytes(sec_raw_ptr - len(headers)) + rdata
+
+
 def git(repo: Path, *args: str) -> None:
     subprocess.run(
         ["git", "-C", str(repo), "-c", "user.name=release-test", "-c", "user.email=release-test@example.invalid",
@@ -300,6 +335,259 @@ class VerifyTests(ReleaseFixture):
         sums, _ = pr.parse_sums((self.out / pr.SUMS_FILE).read_text())
         sums[archive] = pr.sha256_hex((self.out / archive).read_bytes())
         (self.out / pr.SUMS_FILE).write_text("".join(f"{sums[n]}  {n}\n" for n in sorted(sums)))
+
+
+class PePathLeakTests(ReleaseFixture):
+    def test_clean_pe_with_bare_pdb_and_relative_or_benign_strings_passes(self) -> None:
+        benign_payload = b"\0".join([
+            b"core/host/src/families/item_game.cpp",
+            b'Point --image at "C:\\Program Files (x86)\\Diablo II Resurrected\\D2R.exe".',
+            b"C:\\Windows\\System32\\kernel32.dll",
+            b"https://github.com/WyrdGames/D2R-OpenLoader/issues",
+            b"minkernel\\crts\\ucrt\\inc\\corecrt_internal_strtox.h",
+            b"/scripts/",
+            b"/d2rloader/",
+        ])
+        for pdb_name, pe32 in ((b"OpenLoaderCore.pdb", False), (b"%_PDB%", False), (b"OpenLoaderCore.pdb", True)):
+            with self.subTest(pdb_name=pdb_name, pe32=pe32):
+                image = fake_pe_with_debug(pdb_name, payload=benign_payload, pe32=pe32)
+                self.assertEqual(pr.pe_path_leak_problems(image), [])
+        (self.build / "core/compose/OpenLoaderCore.dll").write_bytes(
+            fake_pe_with_debug(b"OpenLoaderCore.pdb", payload=benign_payload)
+        )
+        self.package()
+        self.assertEqual(pr.verify(self.out), [])
+
+    def test_posix_rsds_pdb_path_fails_package_and_verify(self) -> None:
+        self.package()
+        leaked = fake_pe_with_debug(b"/work/wt/repo/build/core/compose/OpenLoaderCore.pdb")
+        (self.build / "core/compose/OpenLoaderCore.dll").write_bytes(leaked)
+        with self.assertRaisesRegex(pr.ReleaseError, "OpenLoaderCore.dll: PE CodeView PDB path"):
+            self.package(self.tmp / "out-leaked")
+        members = self.members(pr.RUNTIME_ZIP)
+        members["OpenLoaderCore.dll"] = leaked
+        self.rewrite(pr.RUNTIME_ZIP, members)
+        problems = pr.verify(self.out)
+        self.assertTrue(any("OpenLoaderCore.dll: PE CodeView PDB path" in p for p in problems), problems)
+
+    def test_windows_and_relative_codeview_pdb_paths_fail(self) -> None:
+        cases = (
+            ("win_gha_rsds", fake_pe_with_debug(b"D:\\a\\OpenLoader\\build\\OpenLoaderCore.pdb")),
+            ("win_users_rsds", fake_pe_with_debug(b"C:\\Users\\dev\\build\\OpenLoaderCore.pdb")),
+            ("rel_subdir_rsds", fake_pe_with_debug(b"build/OpenLoaderCore.pdb")),
+            ("win_nb10", fake_pe_with_debug(b"C:\\Users\\dev\\build\\OpenLoaderCore.pdb", cv_magic=b"NB10")),
+            ("raw_rsds_overlay", fake_pe("core") + b"RSDS" + bytes(20) + b"C:\\Users\\dev\\build\\OpenLoaderCore.pdb\0"),
+        )
+        for label, image in cases:
+            with self.subTest(label=label):
+                problems = pr.pe_path_leak_problems(image)
+                self.assertTrue(any("PE CodeView PDB path" in p for p in problems), problems)
+                (self.build / "core/compose/OpenLoaderCore.dll").write_bytes(image)
+                with self.assertRaisesRegex(pr.ReleaseError, "PE CodeView PDB path"):
+                    self.package(self.tmp / f"out-{label}")
+
+    def test_embedded_posix_source_and_build_paths_fail(self) -> None:
+        self.package()
+        cases = (
+            b"/Users/dev/OpenLoader/core/host/src/families/item_game.cpp",
+            b"/work/wt/repo/core/host/src/families/item_game.cpp",
+            b"/tmp/build/OpenLoaderCore.pdb",
+            b"/opt/xwin/include/winnt.h",
+            b"/runner/work/repo/sdk/include/openloader/api.h",
+        )
+        for raw_path in cases:
+            with self.subTest(path=raw_path.decode("ascii")):
+                image = fake_pe_with_debug(b"OpenLoaderCore.pdb", payload=raw_path)
+                problems = pr.pe_path_leak_problems(image)
+                self.assertTrue(any("leaked ASCII POSIX path" in p for p in problems), problems)
+                (self.build / "core/compose/OpenLoaderCore.dll").write_bytes(image)
+                with self.assertRaisesRegex(pr.ReleaseError, "leaked ASCII POSIX path"):
+                    self.package(self.tmp / "out-posix")
+        members = self.members(pr.RUNTIME_ZIP)
+        members["OpenLoaderCore.dll"] = fake_pe_with_debug(
+            b"OpenLoaderCore.pdb", payload=b"/Users/dev/OpenLoader/core/host/src/families/item_game.cpp",
+        )
+        self.rewrite(pr.RUNTIME_ZIP, members)
+        problems = pr.verify(self.out)
+        self.assertTrue(any("leaked ASCII POSIX path" in p for p in problems), problems)
+
+    def test_embedded_windows_source_paths_ascii_and_utf16le_fail(self) -> None:
+        self.package()
+        ascii_cases = (
+            b"C:\\Users\\dev\\repo\\core\\host\\src\\families\\item_game.cpp",
+            b"z:/work/wt/repo/core/host/src/families/item_game.cpp",
+            b"D:\\a\\OpenLoader\\build\\OpenLoaderCore.pdb",
+            b"C:\\Documents and Settings\\dev\\build\\foo.obj",
+        )
+        for raw_path in ascii_cases:
+            with self.subTest(encoding="ascii", path=raw_path.decode("ascii")):
+                image = fake_pe_with_debug(b"OpenLoaderCore.pdb", payload=raw_path)
+                problems = pr.pe_path_leak_problems(image)
+                self.assertTrue(any("leaked ASCII Windows path" in p for p in problems), problems)
+                (self.build / "core/compose/OpenLoaderCore.dll").write_bytes(image)
+                with self.assertRaisesRegex(pr.ReleaseError, "leaked ASCII Windows path"):
+                    self.package(self.tmp / "out-win-ascii")
+
+        utf16_path = "C:\\Users\\dev\\repo\\core\\host\\src\\families\\item_game.cpp".encode("utf-16le")
+        utf16_image = fake_pe_with_debug(b"OpenLoaderCore.pdb", payload=utf16_path)
+        self.assertTrue(any("leaked UTF-16LE Windows path" in p for p in pr.pe_path_leak_problems(utf16_image)))
+        (self.build / "core/compose/OpenLoaderCore.dll").write_bytes(utf16_image)
+        with self.assertRaisesRegex(pr.ReleaseError, "leaked UTF-16LE Windows path"):
+            self.package(self.tmp / "out-win-utf16")
+        members = self.members(pr.RUNTIME_ZIP)
+        members["OpenLoaderCore.dll"] = utf16_image
+        self.rewrite(pr.RUNTIME_ZIP, members)
+        problems = pr.verify(self.out)
+        self.assertTrue(any("leaked UTF-16LE Windows path" in p for p in problems), problems)
+
+    def test_malformed_or_truncated_codeview_records_fail_closed(self) -> None:
+        self.package()
+        header_only = fake_pe_with_debug(b"build/foo.pdb", size_of_data=24)
+        problems = pr.pe_path_leak_problems(header_only)
+        self.assertTrue(any("truncated" in p for p in problems), problems)
+        self.assertTrue(any("PE CodeView PDB path leaks directory or drive: build/foo.pdb" in p for p in problems), problems)
+        (self.build / "core/compose/OpenLoaderCore.dll").write_bytes(header_only)
+        with self.assertRaisesRegex(pr.ReleaseError, "PE CodeView"):
+            self.package(self.tmp / "out-header-only")
+        members = self.members(pr.RUNTIME_ZIP)
+        members["OpenLoaderCore.dll"] = header_only
+        self.rewrite(pr.RUNTIME_ZIP, members)
+        self.assertTrue(any("build/foo.pdb" in p for p in pr.verify(self.out)))
+
+        cases = (
+            ("oob_size", fake_pe_with_debug(b"OpenLoaderCore.pdb", size_of_data=99999), "malformed or out of bounds"),
+            ("oob_ptr", fake_pe_with_debug(b"OpenLoaderCore.pdb", ptr_raw_override=99999), "malformed or out of bounds"),
+            (
+                "unterminated_clean",
+                fake_pe_with_debug(b"OpenLoaderCore.pdb", size_of_data=24 + len(b"OpenLoaderCore.pdb")),
+                "unterminated",
+            ),
+            (
+                "unterminated_leaked",
+                fake_pe_with_debug(b"build/foo.pdb", size_of_data=24 + len(b"build/foo.pdb")),
+                "build/foo.pdb",
+            ),
+            (
+                "unterminated_eof",
+                fake_pe_with_debug(b"OpenLoaderCore.pdb", size_of_data=24 + len(b"OpenLoaderCore.pdb"), nul_terminate_pdb=False),
+                "unterminated",
+            ),
+            ("empty_pdb", fake_pe_with_debug(b""), "empty"),
+            (
+                "header_only_nb10",
+                fake_pe_with_debug(b"build/foo.pdb", cv_magic=b"NB10", size_of_data=16),
+                "build/foo.pdb",
+            ),
+            (
+                "raw_unterminated_rsds",
+                fake_pe("core") + b"RSDS" + bytes(20) + b"build/foo.pdb",
+                "truncated or unterminated",
+            ),
+        )
+        for label, image, expected in cases:
+            with self.subTest(label=label):
+                found = pr.pe_path_leak_problems(image)
+                self.assertTrue(any(expected in p for p in found), found)
+
+    def test_unc_and_extended_windows_paths_fail_closed(self) -> None:
+        self.package()
+        cases = (
+            (
+                "unc_ascii",
+                b"\\\\buildbox\\share\\repo\\core\\host\\src\\families\\item_game.cpp",
+                "leaked ASCII UNC path",
+            ),
+            (
+                "unc_utf16le",
+                "\\\\buildbox\\share\\repo\\core\\host\\src\\families\\item_game.cpp".encode("utf-16le"),
+                "leaked UTF-16LE UNC path",
+            ),
+            (
+                "unc_fwd_ascii",
+                b"//buildbox/share/build/OpenLoaderCore.pdb",
+                "leaked ASCII UNC path",
+            ),
+            (
+                "unc_fwd_utf16le",
+                "//buildbox/share/build/OpenLoaderCore.pdb".encode("utf-16le"),
+                "leaked UTF-16LE UNC path",
+            ),
+            (
+                "ext_unc_ascii",
+                b"\\\\?\\UNC\\buildbox\\share\\build\\OpenLoaderCore.pdb",
+                "leaked ASCII UNC path",
+            ),
+            (
+                "ext_unc_utf16le",
+                "\\\\?\\UNC\\buildbox\\share\\build\\OpenLoaderCore.pdb".encode("utf-16le"),
+                "leaked UTF-16LE UNC path",
+            ),
+            (
+                "ext_win_ascii",
+                b"\\\\?\\C:\\Users\\dev\\repo\\item.cpp",
+                "leaked ASCII Windows path",
+            ),
+            (
+                "ext_win_utf16le",
+                "\\\\?\\C:\\Users\\dev\\repo\\item.cpp".encode("utf-16le"),
+                "leaked UTF-16LE Windows path",
+            ),
+        )
+        for label, payload, expected in cases:
+            with self.subTest(label=label):
+                image = fake_pe_with_debug(b"OpenLoaderCore.pdb", payload=payload)
+                problems = pr.pe_path_leak_problems(image)
+                self.assertTrue(any(expected in p for p in problems), problems)
+        members = self.members(pr.RUNTIME_ZIP)
+        members["OpenLoaderCore.dll"] = fake_pe_with_debug(
+            b"OpenLoaderCore.pdb",
+            payload="\\\\buildbox\\share\\repo\\core\\host\\src\\families\\item_game.cpp".encode("utf-16le"),
+        )
+        self.rewrite(pr.RUNTIME_ZIP, members)
+        self.assertTrue(any("leaked UTF-16LE UNC path" in p for p in pr.verify(self.out)))
+
+    def test_unicode_utf16le_and_utf8_paths_fail_closed(self) -> None:
+        self.package()
+        cases = (
+            (
+                "utf16le_cjk",
+                "C:\\Users\\太郎\\repo\\core\\host\\src\\families\\item_game.cpp".encode("utf-16le"),
+                "leaked UTF-16LE Windows path",
+            ),
+            (
+                "utf16le_accented",
+                "C:\\Users\\José\\build\\OpenLoaderCore.pdb".encode("utf-16le"),
+                "leaked UTF-16LE Windows path",
+            ),
+            (
+                "utf8_posix_cjk",
+                "/Users/太郎/repo/core/host/src/families/item_game.cpp".encode("utf-8"),
+                "leaked UTF-8 POSIX path",
+            ),
+        )
+        for label, payload, expected in cases:
+            with self.subTest(label=label):
+                image = fake_pe_with_debug(b"OpenLoaderCore.pdb", payload=payload)
+                problems = pr.pe_path_leak_problems(image)
+                self.assertTrue(any(expected in p for p in problems), problems)
+                (self.build / "core/compose/OpenLoaderCore.dll").write_bytes(image)
+                with self.assertRaisesRegex(pr.ReleaseError, expected):
+                    self.package(self.tmp / f"out-{label}")
+
+    def test_benign_device_and_install_strings_pass(self) -> None:
+        payload = b"\0\0".join([
+            b"\\\\.\\PIPE\\openloader",
+            b"\\\\.\\NUL",
+            b"\\\\?\\GLOBALROOT",
+            b"\\\\?\\C:\\Program Files (x86)\\Diablo II Resurrected\\D2R.exe",
+            b"C:\\Program Files (x86)\\Diablo II Resurrected\\D2R.exe",
+            b"\\\\PANEL\\\\Options\\\\FrontEndOptionsBG",
+            "\\\\.\\PIPE\\openloader".encode("utf-16le"),
+            "\\\\.\\NUL".encode("utf-16le"),
+            "C:\\Program Files (x86)\\Diablo II Resurrected\\D2R.exe".encode("utf-16le"),
+        ])
+        image = fake_pe_with_debug(b"OpenLoaderCore.pdb", payload=payload)
+        self.assertEqual(pr.pe_path_leak_problems(image), [])
 
 
 class ScriptLintTests(unittest.TestCase):
