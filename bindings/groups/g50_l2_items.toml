@@ -1,0 +1,640 @@
+# PRIVATE PV-BIND lane L2 (item family: ItemInteraction 17, Inventory 5) for image key d2r-91923-clean; provenance in evidence/g50_l2_items.evidence.toml.
+
+schema = "olp-bindings/1"
+
+[[binding]]
+name = "game.fn.item_get_max_stack"
+kind = "fn"
+rva = 0x3719e0
+groups = ["host"]
+evidence_ref = "g50_l2_items:game.fn.item_get_max_stack"
+
+[[binding]]
+name = "game.fn.item_has_flag"
+kind = "fn"
+rva = 0x36e2d0
+groups = ["host"]
+evidence_ref = "g50_l2_items:game.fn.item_has_flag"
+
+[[binding]]
+name = "game.fn.item_get_quality"
+kind = "fn"
+rva = 0x36cf60
+groups = ["host"]
+evidence_ref = "g50_l2_items:game.fn.item_get_quality"
+
+[[binding]]
+name = "game.fn.item_get_quality_record"
+kind = "fn"
+rva = 0x36ce70
+groups = ["host"]
+evidence_ref = "g50_l2_items:game.fn.item_get_quality_record"
+
+[[binding]]
+name = "game.fn.shared_stash_item_quantity"
+kind = "fn"
+rva = 0x46d9a0
+groups = ["host"]
+evidence_ref = "g50_l2_items:game.fn.shared_stash_item_quantity"
+
+[[binding]]
+name = "game.fn.shared_stash_first_tab"
+kind = "fn"
+rva = 0x388e00
+groups = ["host"]
+evidence_ref = "g50_l2_items:game.fn.shared_stash_first_tab"
+
+[[binding]]
+name = "game.field.item_data.seed_secondary"
+kind = "field"
+value = 0x8
+groups = ["host"]
+evidence_ref = "g50_l2_items:game.field.item_data.seed_secondary"
+
+[[binding]]
+name = "game.field.unit.generation_seed"
+kind = "field"
+value = 0x30
+groups = ["host"]
+evidence_ref = "g50_l2_items:game.field.unit.generation_seed"
+
+[[binding]]
+name = "game.field.item_data.item_seed"
+kind = "field"
+value = 0x10
+groups = ["host"]
+evidence_ref = "g50_l2_items:game.field.item_data.item_seed"
+
+[[binding]]
+name = "game.field.item_data.next_item"
+kind = "field"
+value = 0xb0
+groups = ["host"]
+evidence_ref = "g50_l2_items:game.field.item_data.next_item"
+
+[[binding]]
+name = "game.field.item_record.code"
+kind = "field"
+value = 0x80
+groups = ["host", "tables"]
+evidence_ref = "g50_l2_items:game.field.item_record.code"
+
+[[binding]]
+name = "game.field.inventory.first_item"
+kind = "field"
+value = 0x10
+groups = ["host", "stash"]
+evidence_ref = "g50_l2_items:game.field.inventory.first_item"
+
+[[binding]]
+name = "game.field.inventory.item_count"
+kind = "field"
+value = 0x4c
+groups = ["host"]
+evidence_ref = "g50_l2_items:game.field.inventory.item_count"
+
+[[binding]]
+name = "game.field.inventory_grid.width"
+kind = "field"
+value = 0x10
+groups = ["host"]
+evidence_ref = "g50_l2_items:game.field.inventory_grid.width"
+
+[[binding]]
+name = "game.field.inventory_grid.height"
+kind = "field"
+value = 0x11
+groups = ["host"]
+evidence_ref = "g50_l2_items:game.field.inventory_grid.height"
+
+[[binding]]
+name = "game.field.inventory_grid.cells"
+kind = "field"
+value = 0x18
+groups = ["host"]
+evidence_ref = "g50_l2_items:game.field.inventory_grid.cells"
+
+[[binding]]
+name = "game.field.stash_tab.unit_id"
+kind = "field"
+value = 0x0
+groups = ["host"]
+evidence_ref = "g50_l2_items:game.field.stash_tab.unit_id"
+
+[[binding]]
+name = "game.field.stash_tab.hidden"
+kind = "field"
+value = 0x8
+groups = ["host"]
+evidence_ref = "g50_l2_items:game.field.stash_tab.hidden"
+
+[[binding]]
+name = "game.field.stash_tab.disabled"
+kind = "field"
+value = 0xa
+groups = ["host"]
+evidence_ref = "g50_l2_items:game.field.stash_tab.disabled"
+
+[[binding]]
+name = "game.field.stash_tab.next"
+kind = "field"
+value = 0x10
+groups = ["host"]
+evidence_ref = "g50_l2_items:game.field.stash_tab.next"
+
+[[binding]]
+name = "game.field.client_session.player_ids"
+kind = "field"
+value = 0x4f0
+groups = ["host"]
+evidence_ref = "g50_l2_items:game.field.client_session.player_ids"
+
+[[binding]]
+name = "game.const.inventory_grid_stride"
+kind = "const"
+value = 0x20
+groups = ["host"]
+evidence_ref = "g50_l2_items:game.const.inventory_grid_stride"
+
+[[binding]]
+name = "game.const.inventory_grid_page_bias"
+kind = "const"
+value = 0x2
+groups = ["host"]
+evidence_ref = "g50_l2_items:game.const.inventory_grid_page_bias"
+
+[[binding]]
+name = "game.const.item_types_data_set"
+kind = "const"
+value = 0x3
+groups = ["host"]
+evidence_ref = "g50_l2_items:game.const.item_types_data_set"
+
+[[binding]]
+name = "game.const.item_mode_equipped"
+kind = "const"
+value = 0x1
+groups = ["host"]
+evidence_ref = "g50_l2_items:game.const.item_mode_equipped"
+
+[[binding]]
+name = "game.const.item_mode_belt"
+kind = "const"
+value = 0x2
+groups = ["host"]
+evidence_ref = "g50_l2_items:game.const.item_mode_belt"
+
+[[binding]]
+name = "game.const.item_mode_cursor"
+kind = "const"
+value = 0x4
+groups = ["host"]
+evidence_ref = "g50_l2_items:game.const.item_mode_cursor"
+
+[[binding]]
+name = "game.const.item_page_equipment"
+kind = "const"
+value = 0x1
+groups = ["host"]
+evidence_ref = "g50_l2_items:game.const.item_page_equipment"
+
+[[binding]]
+name = "game.const.item_page_trade"
+kind = "const"
+value = 0x2
+groups = ["host"]
+evidence_ref = "g50_l2_items:game.const.item_page_trade"
+
+[[binding]]
+name = "game.const.item_page_cube"
+kind = "const"
+value = 0x3
+groups = ["host"]
+evidence_ref = "g50_l2_items:game.const.item_page_cube"
+
+[[binding]]
+name = "game.const.item_page_belt"
+kind = "const"
+value = 0x5
+groups = ["host"]
+evidence_ref = "g50_l2_items:game.const.item_page_belt"
+
+[[binding]]
+name = "game.const.unit_flag_socketed"
+kind = "const"
+value = 0x1
+groups = ["host"]
+evidence_ref = "g50_l2_items:game.const.unit_flag_socketed"
+
+[[binding]]
+name = "game.const.item_flag_ethereal"
+kind = "const"
+value = 0x400000
+groups = ["host"]
+evidence_ref = "g50_l2_items:game.const.item_flag_ethereal"
+
+[[binding]]
+name = "game.const.item_type_gold"
+kind = "const"
+value = 0x4
+groups = ["host"]
+evidence_ref = "g50_l2_items:game.const.item_type_gold"
+
+[[binding]]
+name = "game.const.stat_gold"
+kind = "const"
+value = 0xe
+groups = ["host"]
+evidence_ref = "g50_l2_items:game.const.stat_gold"
+
+[[binding]]
+name = "game.const.stat_quantity"
+kind = "const"
+value = 0x46
+groups = ["host"]
+evidence_ref = "g50_l2_items:game.const.stat_quantity"
+
+[[binding]]
+name = "game.const.stat_durability"
+kind = "const"
+value = 0x48
+groups = ["host"]
+evidence_ref = "g50_l2_items:game.const.stat_durability"
+
+[[binding]]
+name = "game.fn.server_find_unit"
+kind = "fn"
+rva = 0x48fe80
+groups = ["host"]
+evidence = "repeated with the same value: the host item family (core/host/src/families) also queries it"
+
+[[binding]]
+name = "game.fn.client_find_unit"
+kind = "fn"
+rva = 0x9a5d0
+groups = ["host"]
+evidence = "repeated with the same value: the host item family (core/host/src/families) also queries it"
+
+[[binding]]
+name = "game.fn.client_local_player_index"
+kind = "fn"
+rva = 0x8b2d0
+groups = ["host"]
+evidence = "repeated with the same value: the host item family (core/host/src/families) also queries it"
+
+[[binding]]
+name = "game.fn.client_player_by_index"
+kind = "fn"
+rva = 0x9a480
+groups = ["host"]
+evidence = "repeated with the same value: the host item family (core/host/src/families) also queries it"
+
+[[binding]]
+name = "game.fn.unit_has_state"
+kind = "fn"
+rva = 0x3351b0
+groups = ["host"]
+evidence = "repeated with the same value: the host item family (core/host/src/families) also queries it"
+
+[[binding]]
+name = "game.fn.item_is_type"
+kind = "fn"
+rva = 0x373890
+groups = ["host"]
+evidence = "repeated with the same value: the host item family (core/host/src/families) also queries it"
+
+[[binding]]
+name = "game.fn.item_get_location"
+kind = "fn"
+rva = 0x382d20
+groups = ["host"]
+evidence = "repeated with the same value: the host item family (core/host/src/families) also queries it"
+
+[[binding]]
+name = "game.fn.inventory_get_cursor_item"
+kind = "fn"
+rva = 0x388a70
+groups = ["host"]
+evidence = "repeated with the same value: the host item family (core/host/src/families) also queries it"
+
+[[binding]]
+name = "game.fn.get_data_tables"
+kind = "fn"
+rva = 0x300a90
+groups = ["host"]
+evidence = "repeated with the same value: the host item family (core/host/src/families) also queries it"
+
+[[binding]]
+name = "game.const.item_location_size"
+kind = "const"
+value = 0x10
+groups = ["host"]
+evidence = "repeated with the same value: the host item family (core/host/src/families) also queries it"
+
+[[binding]]
+name = "game.field.item_location.page"
+kind = "field"
+value = 0x4
+groups = ["host"]
+evidence = "repeated with the same value: the host item family (core/host/src/families) also queries it"
+
+[[binding]]
+name = "game.field.item_location.x"
+kind = "field"
+value = 0x8
+groups = ["host"]
+evidence = "repeated with the same value: the host item family (core/host/src/families) also queries it"
+
+[[binding]]
+name = "game.field.item_location.y"
+kind = "field"
+value = 0xa
+groups = ["host"]
+evidence = "repeated with the same value: the host item family (core/host/src/families) also queries it"
+
+[[binding]]
+name = "game.field.item_location.body_location"
+kind = "field"
+value = 0xc
+groups = ["host"]
+evidence = "repeated with the same value: the host item family (core/host/src/families) also queries it"
+
+[[binding]]
+name = "game.field.item_data.owner_inventory"
+kind = "field"
+value = 0xa0
+groups = ["host"]
+evidence = "repeated with the same value: the host item family (core/host/src/families) also queries it"
+
+[[binding]]
+name = "game.field.inventory.owner"
+kind = "field"
+value = 0x8
+groups = ["host"]
+evidence = "repeated with the same value: the host item family (core/host/src/families) also queries it"
+
+[[binding]]
+name = "game.field.unit.kind"
+kind = "field"
+value = 0x0
+groups = ["host"]
+evidence = "repeated with the same value: the host item family (core/host/src/families) also queries it"
+
+[[binding]]
+name = "game.field.unit.id"
+kind = "field"
+value = 0x8
+groups = ["host"]
+evidence = "repeated with the same value: the host item family (core/host/src/families) also queries it"
+
+[[binding]]
+name = "game.field.unit.mode"
+kind = "field"
+value = 0xc
+groups = ["host"]
+evidence = "repeated with the same value: the host item family (core/host/src/families) also queries it"
+
+[[binding]]
+name = "game.field.unit.data"
+kind = "field"
+value = 0x10
+groups = ["host"]
+evidence = "repeated with the same value: the host item family (core/host/src/families) also queries it"
+
+[[binding]]
+name = "game.const.unit_kind_player"
+kind = "const"
+value = 0x0
+groups = ["host"]
+evidence = "repeated with the same value: the host item family (core/host/src/families) also queries it"
+
+[[binding]]
+name = "game.const.unit_kind_item"
+kind = "const"
+value = 0x4
+groups = ["host"]
+evidence = "repeated with the same value: the host item family (core/host/src/families) also queries it"
+
+[[binding]]
+name = "game.var.client_session"
+kind = "var"
+rva = 0x2a23400
+groups = ["host"]
+evidence = "repeated with the same value: the host item family (core/host/src/families) also queries it"
+
+[[binding]]
+name = "game.field.client_session_active_game"
+kind = "field"
+value = 0x2e0
+groups = ["host"]
+evidence = "repeated with the same value: the host item family (core/host/src/families) also queries it"
+
+[[binding]]
+name = "game.fn.get_item_record"
+kind = "fn"
+rva = 0x314110
+groups = ["host"]
+evidence = "repeated with the same value: the host item family (core/host/src/families) also queries it"
+
+[[binding]]
+name = "game.fn.ItemLevel"
+kind = "fn"
+rva = 0x36ccf0
+groups = ["host"]
+evidence = "repeated with the same value: the host item family (core/host/src/families) also queries it"
+
+[[binding]]
+name = "game.field.Inventory.tag"
+kind = "field"
+value = 0x0
+groups = ["host"]
+evidence = "repeated with the same value: the host item family (core/host/src/families) also queries it"
+
+[[binding]]
+name = "game.const.InventoryTag"
+kind = "const"
+value = 0x1020304
+groups = ["host"]
+evidence = "repeated with the same value: the host item family (core/host/src/families) also queries it"
+
+[[binding]]
+name = "game.const.item_type_row_stride"
+kind = "const"
+value = 0xe8
+groups = ["host"]
+evidence = "repeated with the same value: the host item family (core/host/src/families) also queries it"
+
+[[binding]]
+name = "game.field.tables.item_types.rows"
+kind = "field"
+value = 0x1348
+groups = ["host"]
+evidence = "repeated with the same value: the host item family (core/host/src/families) also queries it"
+
+[[binding]]
+name = "game.field.tables.item_types.count"
+kind = "field"
+value = 0x1350
+groups = ["host"]
+evidence = "repeated with the same value: the host item family (core/host/src/families) also queries it"
+
+[[binding]]
+name = "game.field.unit.data_set"
+kind = "field"
+value = 0x1bd
+groups = ["host"]
+evidence = "repeated with the same value: the host item family (core/host/src/families) also queries it"
+
+[[binding]]
+name = "game.field.unit.class_id"
+kind = "field"
+value = 0x4
+groups = ["host"]
+evidence = "repeated with the same value: the host item family (core/host/src/families) also queries it"
+
+[[binding]]
+name = "game.field.item_data.seed"
+kind = "field"
+value = 0x4
+groups = ["host"]
+evidence = "repeated with the same value: the host item family (core/host/src/families) also queries it"
+
+[[binding]]
+name = "game.fn.item_get_prefix"
+kind = "fn"
+rva = 0x36cd50
+groups = ["host"]
+evidence = "repeated with the same value: the host item family (core/host/src/families) also queries it"
+
+[[binding]]
+name = "game.fn.item_get_suffix"
+kind = "fn"
+rva = 0x36cde0
+groups = ["host"]
+evidence = "repeated with the same value: the host item family (core/host/src/families) also queries it"
+
+[[binding]]
+name = "game.fn.unit_get_inventory"
+kind = "fn"
+rva = 0x34a360
+groups = ["host"]
+evidence = "repeated with the same value: the host item family (core/host/src/families) also queries it"
+
+[[binding]]
+name = "game.fn.inventory_get_equipped_item"
+kind = "fn"
+rva = 0x3886d0
+groups = ["host"]
+evidence = "repeated with the same value: the host item family (core/host/src/families) also queries it"
+
+[[binding]]
+name = "game.field.inventory.first_node"
+kind = "field"
+value = 0x20
+groups = ["host"]
+evidence = "repeated with the same value: the host item family (core/host/src/families) also queries it"
+
+[[binding]]
+name = "game.field.inventory.node_list"
+kind = "field"
+value = 0x28
+groups = ["host"]
+evidence = "repeated with the same value: the host item family (core/host/src/families) also queries it"
+
+[[binding]]
+name = "game.const.item_mode_stored"
+kind = "const"
+value = 0x0
+groups = ["host"]
+evidence = "repeated with the same value: the host item family (core/host/src/families) also queries it"
+
+[[binding]]
+name = "game.const.item_page_custom"
+kind = "const"
+value = 0x6
+groups = ["host"]
+evidence = "repeated with the same value: the host item family (core/host/src/families) also queries it"
+
+[[binding]]
+name = "game.const.state_relocation_blocked"
+kind = "const"
+value = 0xd1
+groups = ["host"]
+evidence = "repeated with the same value: the host item family (core/host/src/families) also queries it"
+
+[[binding]]
+name = "game.const.item_mode_on_ground"
+kind = "const"
+value = 0x3
+groups = ["host"]
+evidence = "repeated with the same value: the host item family (core/host/src/families) also queries it"
+
+[[binding]]
+name = "game.const.stat_num_sockets"
+kind = "const"
+value = 0xc2
+groups = ["host"]
+evidence = "repeated with the same value: the host item family (core/host/src/families) also queries it"
+
+[[binding]]
+name = "game.const.item_page_inventory"
+kind = "const"
+value = 0x0
+groups = ["host"]
+evidence = "repeated with the same value: the host item family (core/host/src/families) also queries it"
+
+[[binding]]
+name = "game.const.item_flag_identified"
+kind = "const"
+value = 0x10
+groups = ["host"]
+evidence = "repeated with the same value: the host item family (core/host/src/families) also queries it"
+
+[[binding]]
+name = "game.field.unit.flags2"
+kind = "field"
+value = 0x128
+groups = ["host"]
+evidence = "repeated with the same value: the host item family (core/host/src/families) also queries it"
+
+[[binding]]
+name = "game.const.unit_flag_dead"
+kind = "const"
+value = 0x1000
+groups = ["host"]
+evidence = "repeated with the same value: the host item family (core/host/src/families) also queries it"
+
+[[binding]]
+name = "game.const.unit_flag_pending_removal"
+kind = "const"
+value = 0x8000
+groups = ["host"]
+evidence = "repeated with the same value: the host item family (core/host/src/families) also queries it"
+
+[[binding]]
+name = "game.const.inventory_page_stash"
+kind = "const"
+value = 0x6
+groups = ["host"]
+evidence = "repeated with the same value: the host item family (core/host/src/families) also queries it"
+
+[[binding]]
+name = "game.fn.shared_stash_tab_count"
+kind = "fn"
+rva = 0x388c70
+groups = ["host"]
+evidence = "repeated with the same value: the host item family (core/host/src/families) also queries it"
+
+[[binding]]
+name = "game.const.state_shared_stash"
+kind = "const"
+value = 0xba
+groups = ["host"]
+evidence = "repeated with the same value: the host item family (core/host/src/families) also queries it"
+
+[[binding]]
+name = "game.field.itemtype_record_code"
+kind = "field"
+value = 0x0
+groups = ["host"]
+evidence = "repeated with the same value: the host item family (core/host/src/families) also queries it"

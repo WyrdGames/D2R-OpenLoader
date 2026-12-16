@@ -1,0 +1,96 @@
+# PRIVATE PV-BIND lane L2 (network family: Network 18) for image key d2r-91923-clean; provenance in evidence/g56_l2_network.evidence.toml.
+
+schema = "olp-bindings/1"
+
+[[binding]]
+name = "game.fn.server_send_packet_span"
+kind = "fn"
+rva = 0x641d20
+groups = ["host", "network"]
+evidence_ref = "g56_l2_network:game.fn.server_send_packet_span"
+
+[[binding]]
+name = "game.field.session.id"
+kind = "field"
+value = 0x18
+groups = ["host"]
+evidence_ref = "g56_l2_network:game.field.session.id"
+
+[[binding]]
+name = "game.field.client.id"
+kind = "field"
+value = 0x0
+groups = ["host", "noname"]
+evidence_ref = "g56_l2_network:game.field.client.id"
+
+# ── Shared bindings also queried by host/network_game.cpp ────────────────────
+
+[[binding]]
+name = "game.fn.orig_SendActiveGameSessionPacket"
+kind = "fn"
+rva = 0x640360
+groups = ["host"]
+evidence_ref = "g10_g13:game.fn.orig_SendActiveGameSessionPacket"
+
+[[binding]]
+name = "game.fn.server_instance"
+kind = "fn"
+rva = 0x649610
+groups = ["host"]
+evidence_ref = "g10_g13:game.fn.server_instance"
+
+[[binding]]
+name = "game.field.client.next"
+kind = "field"
+value = 0x628
+groups = ["host"]
+evidence_ref = "g10_g13:game.field.client.next"
+
+[[binding]]
+name = "game.field.client.unit_id"
+kind = "field"
+value = 0x270
+groups = ["host"]
+evidence_ref = "g10_g13:game.field.client.unit_id"
+
+[[binding]]
+name = "game.field.client.unit_kind"
+kind = "field"
+value = 0x26c
+groups = ["host"]
+evidence_ref = "g10_g13:game.field.client.unit_kind"
+
+[[binding]]
+name = "game.field.game.first_client"
+kind = "field"
+value = 0x138
+groups = ["host"]
+evidence_ref = "g10_g13:game.field.game.first_client"
+
+[[binding]]
+name = "game.field.session.connection"
+kind = "field"
+value = 0x20
+groups = ["host"]
+evidence_ref = "g10_g13:game.field.session.connection"
+
+[[binding]]
+name = "game.field.session.kind"
+kind = "field"
+value = 0x14
+groups = ["host"]
+evidence_ref = "g10_g13:game.field.session.kind"
+
+[[binding]]
+name = "game.const.plugin_channel_packet_id"
+kind = "const"
+value = 0xd0
+groups = ["host"]
+evidence_ref = "g15_noname:game.const.plugin_channel_packet_id"
+
+[[binding]]
+name = "game.var.active_session"
+kind = "var"
+rva = 0x23dc530
+groups = ["host"]
+evidence_ref = "g32_compat_contract_fixes:game.var.active_session"

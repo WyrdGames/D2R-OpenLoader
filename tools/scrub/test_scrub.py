@@ -182,6 +182,7 @@ SPEC_CASES = {
 PATH_CASES = {
     "PACKER-PATH": "tools/upx/notes.txt",
     "MANIFEST-REALIMAGE": "manifests/builds/b1/hooks.toml",
+    "PATH-PRIVATE-DIR": "owner-manifests/d2r-91923-clean/image.toml",
 }
 STRUCTURAL_CASES = ("IMG-B64-BLOB", "IMG-EMBEDDED-PE")
 BUILD_CASES = {
@@ -203,7 +204,7 @@ class PublicPatternTests(ScrubTestCase):
         self.assertEqual({r.id for r in scrub.PUBLIC_RULES}, covered)
 
     def test_every_structural_rule_has_a_negative_test(self):
-        covered = set(STRUCTURAL_CASES) | {"MANIFEST-REALIMAGE"}
+        covered = set(STRUCTURAL_CASES) | {"MANIFEST-REALIMAGE", "PATH-PRIVATE-DIR"}
         self.assertEqual(set(scrub.STRUCTURAL_RULE_IDS), covered)
 
     def test_clean_repo_passes(self):
@@ -1845,13 +1846,14 @@ class ImgFreeModeTests(ScrubTestCase):
             "src/j.txt": base64.b64encode(NOISE_BYTES).decode() + "\n",
             "src/k.exe": "text\n",
             "manifests/builds/b/a.toml": VALID_MANIFEST,
+            "owner-manifests/d2r-91923-clean/image.toml": "x = 1\n",
             "tools/upx/n.txt": "x\n",
         }
         code, hits, out, _ = self.img_free(files)
         self.assertEqual(code, 1, out)
         for rule in ("BAN-KOISHI", "BAN-MAHO", "BAN-D2RSYM", "BAN-DASM-DECODE", "NAME-D2RCORE", "PACKER-SECTION",
                      "IMG-HEX-BLOB", "IMG-HEX-MZ", "IMG-EMBEDDED-PE",
-                     "IMG-B64-BLOB", "EXT-BANNED", "MANIFEST-REALIMAGE", "PACKER-PATH", "BIN-NOTALLOWED"):
+                     "IMG-B64-BLOB", "EXT-BANNED", "MANIFEST-REALIMAGE", "PATH-PRIVATE-DIR", "PACKER-PATH", "BIN-NOTALLOWED"):
             self.assertIn(rule, hits, out)
         self.assertIn("scrub: img-free mode", out)
 
@@ -3555,6 +3557,286 @@ class GitHookPrivateRequirementTests(ScrubTestCase):
         )
         self.assertNotEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn("SCRUB_PRIVATE_PATTERNS", proc.stdout + proc.stderr)
+
+
+class OpenHostAndBindingsAllowlistTests(ScrubTestCase):
+    def test_d2rcore_allowed_in_host_and_bindings_but_rejected_elsewhere(self):
+        allowed = {
+            "host/hostdll/host.cpp": "int D2RCore_Init();\n",
+            "host/README.md": "D2RCORE export map\n",
+            "bindings/d2r-91923-clean.toml": "# D2RCore bindings\n",
+            "bindings/tools/merge_groups.py": "# D2RCORE merge\n",
+        }
+        code, hits, out = self.rules_hit(allowed)
+        self.assertEqual((code, hits), (0, []), out)
+        code, _, out = self.scan("--img-free")
+        self.assertEqual(code, 0, out)
+
+        rejected = {
+            "core/a.cpp": "D2RCore_Init();\n",
+            "services/net/a.cpp": "// D2RCORE\n",
+            "compat/abi5/a.h": "// D2RCore\n",
+        }
+        code, hits, out = self.rules_hit(rejected)
+        self.assertEqual(code, 1, out)
+        self.assertEqual(hits.count("NAME-D2RCORE"), 3, out)
+
+    def test_bindings_tsv_exempt_paths_only(self):
+        code, hits, out = self.rules_hit({
+            "bindings/inventory.tsv": "group\tname\n",
+            "bindings/tools/groups.tsv": "group\tname\n",
+        })
+        self.assertEqual((code, hits), (0, []), out)
+
+        for bad in ("data/items.tsv", "bindings/other.tsv"):
+            with self.subTest(path=bad):
+                root = self.tmp / ("tsv_" + bad.replace("/", "_").replace(".", "_"))
+                root.mkdir()
+                self.write(bad, "a\tb\n", root=root)
+                code, out, _ = self.run_scrub("--repo", str(root))
+                self.assertEqual(code, 1, out)
+                self.assertIn(f"{bad}:0: EXT-BANNED", out)
+
+    def test_d2rsym_allowed_only_in_narrow_bindings_files(self):
+        allowed = {
+            "bindings/README.md": "Imports legacy .d2rsym names.\n",
+            "bindings/tools/merge_groups.py": "# reads .d2rsym input\n",
+        }
+        code, hits, out = self.rules_hit(allowed)
+        self.assertEqual((code, hits), (0, []), out)
+        code, _, out = self.scan("--img-free")
+        self.assertEqual(code, 0, out)
+
+        for bad in ("bindings/d2r-91923-clean.toml", "bindings/tools/other.py", "host/hostdll/host.cpp", "core/a.cpp"):
+            with self.subTest(path=bad):
+                root = self.tmp / ("sym_" + bad.replace("/", "_").replace(".", "_"))
+                root.mkdir()
+                self.write(bad, "loads names.d2rsym\n", root=root)
+                code, out, _ = self.run_scrub("--repo", str(root))
+                self.assertEqual(code, 1, out)
+                self.assertIn("BAN-D2RSYM", out)
+
+    def test_clean91923_has_zero_exemptions(self):
+        for entry in scrub.ALLOW:
+            self.assertNotIn("IMG-HEX-BLOB", entry.rules, f"unexpected IMG-HEX-BLOB exemption: {entry}")
+            if entry.glob.startswith("host/"):
+                for forbidden in ("BAN-MAHO", "BAN-KOISHI"):
+                    self.assertNotIn(forbidden, entry.rules, f"unexpected host exemption {forbidden}: {entry}")
+
+        blob_line = "static const unsigned char k[] = " + c_byte_list(40) + ";\n"
+        paths = (
+            "host/clean91923/clean91923_bss_pe.hpp",
+            "host/clean91923/clean91923_patches.cpp",
+            "host/clean91923/clean91923_patches.hpp",
+            "host/clean91923/clean91923_table.hpp",
+            "host/clean91923/clean91923_table.gen.cpp",
+            "host/clean91923/clean91923_loader.hpp",
+            "host/clean91923/clean91923_loader.cpp",
+            "host/tests/clean91923_patches_test.cpp",
+            "host/tools/gen_clean91923_patches.py",
+            "host/hostdll/host.cpp",
+        )
+        for path in paths:
+            for rule, body in (
+                ("IMG-HEX-BLOB", blob_line),
+                ("BAN-MAHO", "// .maho\n"),
+                ("BAN-KOISHI", "// koishi\n"),
+            ):
+                with self.subTest(path=path, rule=rule):
+                    sub = self.tmp / ("noex_" + path.replace("/", "_").replace(".", "_") + "_" + rule)
+                    sub.mkdir()
+                    self.write(path, body, root=sub)
+                    code, out, _ = self.run_scrub("--repo", str(sub))
+                    self.assertEqual(code, 1, out)
+                    self.assertIn(rule, out)
+                    code_if, out_if, _ = self.run_scrub("--repo", str(sub), "--img-free")
+                    self.assertEqual(code_if, 1, out_if)
+                    self.assertIn(rule, out_if)
+
+    def test_olpatch_hard_blocked_in_all_modes(self):
+        self.assertIn(".olpatch", scrub.BANNED_SUFFIXES)
+        self.assertIn("EXT-BANNED", scrub.IMG_FREE_RULES)
+        olpt_bin = b"OLPT\x01\x00\x00\x00\x10\x20\x30\x40\x50\x60\x70\x80"
+        olpt_txt = "OLPT clean text payload\n"
+        cases = (
+            ("clean91923.olpatch", "bin", olpt_bin),
+            ("clean91923.olpatch", "txt", olpt_txt),
+            ("FOO.OLPATCH", "bin", olpt_bin),
+            ("FOO.OLPATCH", "txt", olpt_txt),
+        )
+        zero_sha = "0" * 40
+        for idx, (rel, kind, payload) in enumerate(cases):
+            with self.subTest(mode="worktree", path=rel, kind=kind):
+                sub = self.tmp / f"olpatch_wt_{idx}"
+                sub.mkdir()
+                self.write(rel, payload, root=sub)
+                code, out, _ = self.run_scrub("--repo", str(sub))
+                self.assertEqual(code, 1, out)
+                self.assertIn(f"{rel}:0: EXT-BANNED", out)
+                code_if, out_if, _ = self.run_scrub("--repo", str(sub), "--img-free")
+                self.assertEqual(code_if, 1, out_if)
+                self.assertIn(f"{rel}:0: EXT-BANNED", out_if)
+
+            with self.subTest(mode="git", path=rel, kind=kind):
+                sub = self.tmp / f"olpatch_git_{idx}"
+                sub.mkdir()
+                self.git("init", "-q", "-b", "main", cwd=sub)
+                self.write(".gitignore", "*.olpatch\n", root=sub)
+                self.write("ok.txt", "clean\n", root=sub)
+                self.git("add", "-A", cwd=sub)
+                self.git("commit", "-q", "-m", "base", cwd=sub)
+                self.write(rel, payload, root=sub)
+                self.git("add", "-f", rel, cwd=sub)
+                code_s, out_s, _ = self.run_scrub("--repo", str(sub), "--staged")
+                self.assertEqual(code_s, 1, out_s)
+                self.assertIn(f"{rel}:0: EXT-BANNED", out_s)
+                self.git("commit", "-q", "-m", "add olpatch", cwd=sub)
+                head = self.git("rev-parse", "HEAD", cwd=sub).strip()
+                code_hist, out_hist, _ = self.run_scrub("--repo", str(sub), "--history")
+                self.assertEqual(code_hist, 1, out_hist)
+                self.assertIn(f"{rel}:0: EXT-BANNED", out_hist)
+                code_hc, out_hc, _ = self.run_scrub("--repo", str(sub), "--history-content")
+                self.assertEqual(code_hc, 1, out_hc)
+                self.assertIn("EXT-BANNED", out_hc)
+                code_hc_if, out_hc_if, _ = self.run_scrub("--repo", str(sub), "--history-content", "--img-free")
+                self.assertEqual(code_hc_if, 1, out_hc_if)
+                self.assertIn("EXT-BANNED", out_hc_if)
+                pp_out = io.StringIO()
+                pp_err = io.StringIO()
+                stdin = io.StringIO(f"refs/heads/main {head} refs/heads/main {zero_sha}\n")
+                with contextlib.redirect_stdout(pp_out), contextlib.redirect_stderr(pp_err):
+                    code_pp = scrub.main(["--repo", str(sub), "--pre-push"], stdin=stdin)
+                self.assertEqual(code_pp, 1, pp_out.getvalue() + pp_err.getvalue())
+                self.assertIn("EXT-BANNED", pp_out.getvalue())
+
+        renamed = self.tmp / "olpatch_renamed_dat"
+        renamed.mkdir()
+        self.write("host/clean91923/table.dat", olpt_bin, root=renamed)
+        code, out, _ = self.run_scrub("--repo", str(renamed))
+        self.assertEqual(code, 1, out)
+        self.assertIn("BIN-NOTALLOWED", out)
+        code_if, out_if, _ = self.run_scrub("--repo", str(renamed), "--img-free")
+        self.assertEqual(code_if, 1, out_if)
+        self.assertIn("BIN-NOTALLOWED", out_if)
+
+        ref_ok = self.tmp / "olpatch_source_ref_ok"
+        ref_ok.mkdir()
+        self.write(
+            "host/clean91923/clean91923_loader.cpp",
+            'const char* kDefaultPatchFile = "clean91923.olpatch";\n',
+            root=ref_ok,
+        )
+        code, out, _ = self.run_scrub("--repo", str(ref_ok))
+        self.assertEqual(code, 0, out)
+        code_if, out_if, _ = self.run_scrub("--repo", str(ref_ok), "--img-free")
+        self.assertEqual(code_if, 0, out_if)
+
+    def test_content_allows_never_exempt_path_rules(self):
+        cases = (
+            ("BAN-MAHO", "host/clean91923/image.maho"),
+            ("BAN-KOISHI", "host/clean91923/deep/koishi_dump.txt"),
+            ("NAME-D2RCORE", "host/D2RCore_bad.cpp"),
+            ("NAME-D2RCORE", "bindings/D2RCORE_bad.toml"),
+            ("BAN-D2RSYM", "bindings/tools/bad.d2rsym"),
+        )
+        for idx, (rule, rel) in enumerate(cases):
+            with self.subTest(rule=rule, path=rel):
+                sub = self.tmp / f"path_no_allow_{idx}_{rule}"
+                sub.mkdir()
+                self.write(rel, "clean content\n", root=sub)
+                code, out, _ = self.run_scrub("--repo", str(sub))
+                self.assertEqual(code, 1, out)
+                self.assertIn(f"{rel}:0: {rule}", out)
+                code_if, out_if, _ = self.run_scrub("--repo", str(sub), "--img-free")
+                self.assertEqual(code_if, 1, out_if)
+                self.assertIn(f"{rel}:0: {rule}", out_if)
+
+    def test_private_directories_hard_blocked_in_normal_img_free_and_history(self):
+        private_paths = (
+            "owner-manifests/d2r-91923-clean/image.toml",
+            "bindings/evidence/g00_base.evidence.toml",
+            "notes/re.md",
+            "anchors/d2r-91923-clean.anchors.toml",
+            "scan-runs/out.log",
+        )
+        for idx, rel in enumerate(private_paths):
+            with self.subTest(mode="worktree", path=rel):
+                sub = self.tmp / f"privdir_wt_{idx}"
+                sub.mkdir()
+                self.write(rel, "clean = 1\n", root=sub)
+                code, out, _ = self.run_scrub("--repo", str(sub))
+                self.assertEqual(code, 1, out)
+                self.assertIn(f"{rel}:0: PATH-PRIVATE-DIR", out)
+                code_if, out_if, _ = self.run_scrub("--repo", str(sub), "--img-free")
+                self.assertEqual(code_if, 1, out_if)
+                self.assertIn(f"{rel}:0: PATH-PRIVATE-DIR", out_if)
+
+        for idx, rel in enumerate(private_paths):
+            with self.subTest(mode="git", path=rel):
+                sub = self.tmp / f"privdir_git_{idx}"
+                sub.mkdir()
+                self.git("init", "-q", "-b", "main", cwd=sub)
+                self.write(".gitignore", "owner-manifests/\nbindings/evidence/\nnotes/\nanchors/\nscan-runs/\n", root=sub)
+                self.write("ok.txt", "clean\n", root=sub)
+                self.git("add", "-A", cwd=sub)
+                self.git("commit", "-q", "-m", "base", cwd=sub)
+                self.write(rel, "clean = 1\n", root=sub)
+                self.git("add", "-f", rel, cwd=sub)
+                code_s, out_s, _ = self.run_scrub("--repo", str(sub), "--staged")
+                self.assertEqual(code_s, 1, out_s)
+                self.assertIn("PATH-PRIVATE-DIR", out_s)
+                self.git("commit", "-q", "-m", "add private file", cwd=sub)
+                code_h, out_h, _ = self.run_scrub("--repo", str(sub), "--history-content")
+                self.assertEqual(code_h, 1, out_h)
+                self.assertIn("PATH-PRIVATE-DIR", out_h)
+                code_hif, out_hif, _ = self.run_scrub("--repo", str(sub), "--history-content", "--img-free")
+                self.assertEqual(code_hif, 1, out_hif)
+                self.assertIn("PATH-PRIVATE-DIR", out_hif)
+
+        ok_root = self.tmp / "privdir_neighbors_ok"
+        ok_root.mkdir()
+        for rel in ("docs/notes.md", "notes.txt", "bindings/d2r-91923-clean.toml"):
+            self.write(rel, "clean\n", root=ok_root)
+        code, out, _ = self.run_scrub("--repo", str(ok_root))
+        self.assertEqual(code, 0, out)
+        code_if, out_if, _ = self.run_scrub("--repo", str(ok_root), "--img-free")
+        self.assertEqual(code_if, 0, out_if)
+
+    def test_host_and_bindings_still_reject_forbidden_rules(self):
+        hex_mz_line = "static const unsigned char k[] = {" + ", ".join(f"0x{b:02x}" for b in HEX_MZ_BYTES) + "};\n"
+        b64_blob_line = base64.b64encode(NOISE_BYTES).decode() + "\n"
+        b64_pe_line = base64.b64encode(make_pe(size=0x120)).decode() + "\n"
+        cases = (
+            ("BIN-EXECUTABLE", "host/clean91923/bin.dat", PE_BYTES),
+            ("BIN-EXECUTABLE", "bindings/bin.dat", PE_BYTES),
+            ("IMG-EMBEDDED-PE", "host/clean91923/emb.cpp", b64_pe_line),
+            ("IMG-HEX-MZ", "host/clean91923/mz.cpp", hex_mz_line),
+            ("IMG-B64-BLOB", "host/clean91923/b64.cpp", b64_blob_line),
+            ("MANIFEST-REALIMAGE", "host/manifests/builds/b1/hooks.toml", VALID_MANIFEST),
+            ("MANIFEST-REALIMAGE", "bindings/manifests/builds/b1/hooks.toml", VALID_MANIFEST),
+            ("BAN-COOKIE", "host/clean91923/a.cpp", "// session cookie\n"),
+            ("BAN-VOLSERIAL", "host/hostdll/host.cpp", "// volserial\n"),
+            ("BAN-NOCOOKIE", "bindings/a.toml", "# -nocookie\n"),
+            ("BAN-WINLICENSE", "host/clean91923/a.cpp", "// WinLicense\n"),
+            ("BAN-WINLICENSE", "bindings/a.toml", "# WinLicense\n"),
+            ("BAN-BNET-PATCHES", "host/hostdll/host.cpp", "// bnet-patches\n"),
+            ("BAN-BNET-PATCHES", "bindings/a.toml", "# bnet-patches\n"),
+            ("BAN-HOME-PATH", "host/clean91923/a.cpp", "// /home/user/work\n"),
+            ("BAN-HOME-PATH", "bindings/a.toml", "# /home/user/work\n"),
+            ("BAN-D2WORK", "host/hostdll/host.cpp", "// /d2work/private\n"),
+            ("BAN-D2WORK", "bindings/a.toml", "# /d2work/private\n"),
+            ("BAN-GMAIL", "host/clean91923/a.cpp", "// someone@gmail.com\n"),
+            ("BAN-GHIDRA", "host/clean91923/a.cpp", "// exported by ghidra\n"),
+            ("BAN-REIMAGINED", "bindings/a.toml", "# Reimagined\n"),
+        )
+        for idx, (rule, rel, content) in enumerate(cases):
+            with self.subTest(rule=rule, path=rel):
+                sub = self.tmp / f"forbid_{idx}_{rule}"
+                sub.mkdir()
+                self.write(rel, content, root=sub)
+                code, out, _ = self.run_scrub("--repo", str(sub))
+                self.assertEqual(code, 1, out)
+                self.assertIn(rule, out)
 
 
 if __name__ == "__main__":

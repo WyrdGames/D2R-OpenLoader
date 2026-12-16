@@ -93,18 +93,25 @@ console commands, data tables, messaging, workers and the virtual file system.
 | [`core/`](core/) | `OpenLoaderCore`: attach, boot, the chained hook engine and the plugin host. |
 | [`services/`](services/) | What plugins can use: UI, overlay, input, chat, game data, units, items, networking and more. |
 | [`compat/`](compat/) | The PE64 mapper and launcher, the open compat core, and ABI 4/5 adapters. |
+| [`host/`](host/) | Open-source host DLL, launcher, runtime patch-table loader and pinned-integrity plumbing. |
+| [`bindings/`](bindings/) | Open-source symbol binding tables, inventory and table-merge tooling. |
 | [`plugins/`](plugins/) | `openloader-lua`: sandboxed Lua 5.4 scripting with signed scripts. |
 | [`backend/`](backend/) | `server_ref`: a reference server-side shim for `d2rgs`. |
 | [`samples/`](samples/) | Small, copyable example plugins. |
 | [`tests/`](tests/) | Contract tests, plus a synthetic `fakegame` so CI never needs the real game. |
-| [`tools/`](tools/) | Manifest scanner and validator, and the provenance scrubber. |
+| [`tools/`](tools/) | Manifest scanner and validator, release and clean-91923 packaging tooling (`tools/clean91923_pack/`), and the provenance scrubber. |
 
 ---
 
 ## No game code inside
 
-OpenLoader contains no game bytes, addresses or proprietary data, and it runs only against your own
-installed copy of the game. Every source file, commit and release is scanned to keep it that way.
+Everything team-written in OpenLoader — including `core/`, `services/`, `compat/`, `host/`, `bindings/`
+and `tools/clean91923_pack/` — is open source and runs only against your own installed copy of the game.
+Blizzard's executable images (`d2r-91923-clean.exe`), tied real-image manifests (`owner-manifests/`),
+runtime binary patch tables (`*.olpatch`, e.g. `clean91923.olpatch`), raw PE or section dumps,
+CASC game assets, and any auth, DRM, Battle.net, login or licence bypasses are strictly local and never
+shipped in git or public `OpenLoader.zip` (patch tables are auto-discovered locally or passed via
+`--patch-table <path>`). Every source file, commit and release is scanned to enforce that boundary.
 The behaviour the compat core implements is described in [`docs/specs/d2rcore-compat/`](docs/specs/d2rcore-compat/).
 
 ---
@@ -138,13 +145,17 @@ public vs. local-only boundary.
 ## Legal
 
 - You need your own legitimate copy of Diablo II: Resurrected.
-- This repository and its releases contain no Blizzard game files, binaries, memory dumps or addresses.
-- There is no login, licence, DRM or Battle.net code, and none is supported. OpenLoader is for offline
-  play, LAN and community `d2rgs` servers.
+- Everything team-written in this repository (`core/`, `services/`, `compat/`, `host/`, `bindings/`,
+  `plugins/`, `backend/`, `tools/`) is open source; this repository and public `OpenLoader.zip` never ship
+  Blizzard executable images, tied real-image manifests (`owner-manifests/`), runtime binary patch
+  tables (`*.olpatch`), raw PE/section dumps or CASC assets.
+- There is no auth, login, licence, DRM or Battle.net bypass code, and none is supported. OpenLoader
+  is for offline play, LAN and community `d2rgs` servers.
 - OpenLoader does not connect anywhere on its own. Any future update check will be opt-in.
 - Not affiliated with, endorsed by or associated with Blizzard Entertainment.
 
-**License:** the engine (`core/`, `services/`, `compat/`, `plugins/`, `backend/`, `tools/`) is
-[LGPL-3.0-or-later](LICENSE), with the GPL text in [COPYING](COPYING). The plugin SDK, samples and tests
-are [MIT](sdk/include/openloader/LICENSE), so any plugin can use them freely. Third-party components are
-listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+**License:** the engine, host and bindings (`core/`, `services/`, `compat/`, `host/`, `bindings/`,
+`plugins/`, `backend/`, `tools/`) are [LGPL-3.0-or-later](LICENSE), with the GPL text in
+[COPYING](COPYING). The plugin SDK, samples and tests are [MIT](sdk/include/openloader/LICENSE), so
+any plugin can use them freely. Third-party components are listed in
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

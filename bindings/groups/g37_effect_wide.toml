@@ -1,0 +1,233 @@
+# PRIVATE PV-BIND wide effect callbacks 7, 8, 9, 20, 21, 30 (g37) for image key d2r-91923-clean; provenance in bindings/evidence/g37_effect_wide.evidence.toml.
+
+schema = "olp-bindings/1"
+
+[image]
+key = "d2r-91923-clean"
+time_date_stamp = 0x6ab3782c
+size_of_image = 0x05643000
+image_base = 0x140000000
+
+[[binding]]
+name = "game.fn.get_data_tables"
+kind = "fn"
+rva = 0x300a90
+groups = ["widestats"]
+evidence_ref = "g00_base:game.fn.get_data_tables"
+
+[[binding]]
+name = "game.fn.get_skill_record"
+kind = "fn"
+rva = 0x97790
+groups = ["widestats"]
+evidence_ref = "g02_g03_g14:game.fn.get_skill_record"
+
+[[binding]]
+name = "game.fn.monster_has_type_flags"
+kind = "fn"
+rva = 0x38e870
+groups = ["widestats"]
+evidence_ref = "g07_combat:game.fn.monster_has_type_flags"
+
+[[binding]]
+name = "game.field.unit.seed"
+kind = "field"
+value = 0x28
+groups = ["widestats"]
+evidence_ref = "g32_compat_contract_fixes:game.field.unit.seed"
+
+[[binding]]
+name = "game.field.seed_pair.lo"
+kind = "field"
+value = 0x0
+groups = ["widestats"]
+evidence_ref = "g06_tables:game.field.seed_pair.lo"
+
+[[binding]]
+name = "game.field.seed_pair.hi"
+kind = "field"
+value = 0x4
+groups = ["widestats"]
+evidence_ref = "g06_tables:game.field.seed_pair.hi"
+
+[[binding]]
+name = "game.field.unit.flags2"
+kind = "field"
+value = 0x128
+groups = ["widestats"]
+evidence_ref = "g08_items:game.field.unit.flags2"
+
+[[binding]]
+name = "game.field.unit_cast_id"
+kind = "field"
+value = 0x12c
+groups = ["widestats"]
+evidence_ref = "g02_g03_g14:game.field.unit_cast_id"
+
+[[binding]]
+name = "game.field.Game.dataCtx"
+kind = "field"
+value = 0x106
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.field.Game.dataCtx"
+
+[[binding]]
+name = "game.field.DamageBlock.flags"
+kind = "field"
+value = 0x0
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.field.DamageBlock.flags"
+
+[[binding]]
+name = "game.field.data_tables.layer_shift_word"
+kind = "field"
+value = 0x14d0
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.field.data_tables.layer_shift_word"
+
+[[binding]]
+name = "game.field.Unit.type"
+kind = "field"
+value = 0x0
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.field.Unit.type"
+
+[[binding]]
+name = "game.field.Unit.classId"
+kind = "field"
+value = 0x4
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.field.Unit.classId"
+
+[[binding]]
+name = "game.const.seed_multiplier"
+kind = "const"
+value = 0x6ac690c5
+groups = ["widestats"]
+evidence_ref = "g02_g03_g14:game.const.seed_multiplier"
+
+[[binding]]
+name = "game.const.UnitTypeMonster"
+kind = "const"
+value = 0x1
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.const.UnitTypeMonster"
+
+[[binding]]
+name = "game.fn.CastSkillAtUnit"
+kind = "fn"
+rva = 0x5896e0
+groups = ["widestats"]
+evidence_ref = "g37_effect_wide:game.fn.CastSkillAtUnit"
+
+[[binding]]
+name = "game.fn.CastSkillAtPos"
+kind = "fn"
+rva = 0x589820
+groups = ["widestats"]
+evidence_ref = "g37_effect_wide:game.fn.CastSkillAtPos"
+
+[[binding]]
+name = "game.fn.UnitPosX"
+kind = "fn"
+rva = 0x34b8f0
+groups = ["widestats"]
+evidence_ref = "g37_effect_wide:game.fn.UnitPosX"
+
+[[binding]]
+name = "game.fn.UnitPosY"
+kind = "fn"
+rva = 0x34b940
+groups = ["widestats"]
+evidence_ref = "g37_effect_wide:game.fn.UnitPosY"
+
+[[binding]]
+name = "game.fn.MonStats2RowOfClass"
+kind = "fn"
+rva = 0x975b0
+groups = ["widestats"]
+evidence_ref = "g37_effect_wide:game.fn.MonStats2RowOfClass"
+
+[[binding]]
+name = "game.fn.ApplyItemHowl"
+kind = "fn"
+rva = 0x597030
+groups = ["widestats"]
+evidence_ref = "g37_effect_wide:game.fn.ApplyItemHowl"
+
+[[binding]]
+name = "game.fn.ApplyItemStupidity"
+kind = "fn"
+rva = 0x5598f0
+groups = ["widestats"]
+evidence_ref = "g37_effect_wide:game.fn.ApplyItemStupidity"
+
+[[binding]]
+name = "game.field.SkillRow.flags"
+kind = "field"
+value = 0x24
+groups = ["widestats"]
+evidence_ref = "g37_effect_wide:game.field.SkillRow.flags"
+
+[[binding]]
+name = "game.field.MonStats2Row.flags"
+kind = "field"
+value = 0x4
+groups = ["widestats"]
+evidence_ref = "g37_effect_wide:game.field.MonStats2Row.flags"
+
+[[binding]]
+name = "game.field.DamageBlock.eventFlags"
+kind = "field"
+value = 0x4
+groups = ["widestats"]
+evidence_ref = "g37_effect_wide:game.field.DamageBlock.eventFlags"
+
+[[binding]]
+name = "game.const.HitFlagOnAttackSkill"
+kind = "const"
+value = 0x20
+groups = ["widestats"]
+evidence_ref = "g37_effect_wide:game.const.HitFlagOnAttackSkill"
+
+[[binding]]
+name = "game.const.HitEventFlagGetHit"
+kind = "const"
+value = 0x4
+groups = ["widestats"]
+evidence_ref = "g37_effect_wide:game.const.HitEventFlagGetHit"
+
+[[binding]]
+name = "game.const.HitEventFlagKnockback"
+kind = "const"
+value = 0x8
+groups = ["widestats"]
+evidence_ref = "g37_effect_wide:game.const.HitEventFlagKnockback"
+
+[[binding]]
+name = "game.const.SkillFlagTargetCasts"
+kind = "const"
+value = 0x20000000
+groups = ["widestats"]
+evidence_ref = "g37_effect_wide:game.const.SkillFlagTargetCasts"
+
+[[binding]]
+name = "game.const.UnitFlagCastingEffect"
+kind = "const"
+value = 0x10000000
+groups = ["widestats"]
+evidence_ref = "g37_effect_wide:game.const.UnitFlagCastingEffect"
+
+[[binding]]
+name = "game.const.MonStats2FlagKnockbackLow"
+kind = "const"
+value = 0x800
+groups = ["widestats"]
+evidence_ref = "g37_effect_wide:game.const.MonStats2FlagKnockbackLow"
+
+[[binding]]
+name = "game.const.MonStats2FlagKnockbackHigh"
+kind = "const"
+value = 0x400
+groups = ["widestats"]
+evidence_ref = "g37_effect_wide:game.const.MonStats2FlagKnockbackHigh"

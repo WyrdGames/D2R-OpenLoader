@@ -1,0 +1,409 @@
+# PRIVATE PV-BIND lane L2 batch 4 (Panel 4, Widget 12) for image key d2r-91923-clean; provenance in evidence/g53_l2_panel_widget.evidence.toml.
+
+schema = "olp-bindings/1"
+
+# Shared UI message
+
+[[binding]]
+name = "game.fn.ui_message_make_key"
+kind = "fn"
+rva = 0xbffa0
+groups = ["host"]
+evidence_ref = "g53_l2_panel_widget:game.fn.ui_message_make_key"
+
+[[binding]]
+name = "game.fn.ui_message_make"
+kind = "fn"
+rva = 0xbf8f0
+groups = ["host"]
+evidence_ref = "g53_l2_panel_widget:game.fn.ui_message_make"
+
+[[binding]]
+name = "game.fn.ui_message_release"
+kind = "fn"
+rva = 0x84bba0
+groups = ["host"]
+evidence_ref = "g53_l2_panel_widget:game.fn.ui_message_release"
+
+[[binding]]
+name = "game.const.ui_message_key_size"
+kind = "const"
+value = 0x90
+groups = ["host"]
+evidence_ref = "g53_l2_panel_widget:game.const.ui_message_key_size"
+
+[[binding]]
+name = "game.field.ui_message.release"
+kind = "field"
+value = 0x110
+groups = ["host"]
+evidence_ref = "g53_l2_panel_widget:game.field.ui_message.release"
+
+# Widget (12)
+
+[[binding]]
+name = "game.fn.input_text_box_type"
+kind = "fn"
+rva = 0x889820
+groups = ["host"]
+evidence_ref = "g53_l2_panel_widget:game.fn.input_text_box_type"
+
+[[binding]]
+name = "game.field.widget.rect"
+kind = "field"
+value = 0x70
+groups = ["host", "noname"]
+evidence_ref = "g53_l2_panel_widget:game.field.widget.rect"
+
+[[binding]]
+name = "game.field.widget.input_text"
+kind = "field"
+value = 0x558
+groups = ["host"]
+evidence_ref = "g53_l2_panel_widget:game.field.widget.input_text"
+
+[[binding]]
+name = "game.const.widget_vtable_set_enabled"
+kind = "const"
+value = 0x48
+groups = ["host"]
+evidence_ref = "g53_l2_panel_widget:game.const.widget_vtable_set_enabled"
+
+[[binding]]
+name = "game.const.widget_vtable_set_visible"
+kind = "const"
+value = 0x50
+groups = ["host"]
+evidence_ref = "g53_l2_panel_widget:game.const.widget_vtable_set_visible"
+
+[[binding]]
+name = "game.const.widget_vtable_type_info"
+kind = "const"
+value = 0x58
+groups = ["host"]
+evidence_ref = "g53_l2_panel_widget:game.const.widget_vtable_type_info"
+
+[[binding]]
+name = "game.const.type_info_parent"
+kind = "const"
+value = 0x10
+groups = ["host"]
+evidence_ref = "g53_l2_panel_widget:game.const.type_info_parent"
+
+# Panel (4) and UI message reader
+
+[[binding]]
+name = "game.fn.controller_overlay_refresh"
+kind = "fn"
+rva = 0x1f6e50
+groups = ["host", "noname"]
+evidence_ref = "g53_l2_panel_widget:game.fn.controller_overlay_refresh"
+
+[[binding]]
+name = "game.field.controller_overlay.refresh_arg"
+kind = "field"
+value = 0x434
+groups = ["host", "noname"]
+evidence_ref = "g53_l2_panel_widget:game.field.controller_overlay.refresh_arg"
+
+[[binding]]
+name = "game.field.ui_message.target"
+kind = "field"
+value = 0x8
+groups = ["host", "noname"]
+evidence_ref = "g53_l2_panel_widget:game.field.ui_message.target"
+
+[[binding]]
+name = "game.field.ui_message.command"
+kind = "field"
+value = 0x90
+groups = ["host", "noname"]
+evidence_ref = "g53_l2_panel_widget:game.field.ui_message.command"
+
+[[binding]]
+name = "game.field.ui_message.text"
+kind = "field"
+value = 0x110
+groups = ["host", "noname"]
+evidence_ref = "g53_l2_panel_widget:game.field.ui_message.text"
+
+[[binding]]
+name = "game.field.ui_message.has_text"
+kind = "field"
+value = 0x118
+groups = ["host"]
+evidence_ref = "g53_l2_panel_widget:game.field.ui_message.has_text"
+
+[[binding]]
+name = "game.const.ui_message_name_size"
+kind = "const"
+value = 0x80
+groups = ["host", "noname"]
+evidence_ref = "g53_l2_panel_widget:game.const.ui_message_name_size"
+
+# Panel grid
+
+[[binding]]
+name = "game.var.inventory_grid_vtable"
+kind = "var"
+rva = 0x1cf3800
+groups = ["host"]
+evidence_ref = "g53_l2_panel_widget:game.var.inventory_grid_vtable"
+
+[[binding]]
+name = "game.fn.grid_widget_set_size"
+kind = "fn"
+rva = 0x8574d0
+groups = ["host"]
+evidence_ref = "g53_l2_panel_widget:game.fn.grid_widget_set_size"
+
+[[binding]]
+name = "game.fn.grid_widget_set_page"
+kind = "fn"
+rva = 0x2aab40
+groups = ["host"]
+evidence_ref = "g53_l2_panel_widget:game.fn.grid_widget_set_page"
+
+[[binding]]
+name = "game.field.widget.width"
+kind = "field"
+value = 0x78
+groups = ["host"]
+evidence_ref = "g53_l2_panel_widget:game.field.widget.width"
+
+[[binding]]
+name = "game.field.widget.height"
+kind = "field"
+value = 0x7c
+groups = ["host"]
+evidence_ref = "g53_l2_panel_widget:game.field.widget.height"
+
+[[binding]]
+name = "game.field.grid_widget.cell_width"
+kind = "field"
+value = 0x5b8
+groups = ["host"]
+evidence_ref = "g53_l2_panel_widget:game.field.grid_widget.cell_width"
+
+[[binding]]
+name = "game.field.grid_widget.cell_height"
+kind = "field"
+value = 0x5bc
+groups = ["host"]
+evidence_ref = "g53_l2_panel_widget:game.field.grid_widget.cell_height"
+
+[[binding]]
+name = "game.field.grid_widget.page_index"
+kind = "field"
+value = 0x5c4
+groups = ["host"]
+evidence_ref = "g53_l2_panel_widget:game.field.grid_widget.page_index"
+
+[[binding]]
+name = "game.field.grid_widget.page_kind"
+kind = "field"
+value = 0x5c8
+groups = ["host"]
+evidence_ref = "g53_l2_panel_widget:game.field.grid_widget.page_kind"
+
+[[binding]]
+name = "game.field.grid_widget.page"
+kind = "field"
+value = 0x5d0
+groups = ["host"]
+evidence_ref = "g53_l2_panel_widget:game.field.grid_widget.page"
+
+[[binding]]
+name = "game.field.grid_widget.mode"
+kind = "field"
+value = 0x630
+groups = ["host"]
+evidence_ref = "g53_l2_panel_widget:game.field.grid_widget.mode"
+
+[[binding]]
+name = "game.const.grid_mode_player_page"
+kind = "const"
+value = 0x6
+groups = ["host"]
+evidence_ref = "g53_l2_panel_widget:game.const.grid_mode_player_page"
+
+[[binding]]
+name = "game.field.grid_page.index"
+kind = "field"
+value = 0x8
+groups = ["host"]
+evidence_ref = "g53_l2_panel_widget:game.field.grid_page.index"
+
+[[binding]]
+name = "game.field.grid_page.kind"
+kind = "field"
+value = 0x0
+groups = ["host"]
+evidence_ref = "g53_l2_panel_widget:game.field.grid_page.kind"
+
+# Existing bindings also queried by host panel/widget family (folded into groups by merge_groups.py)
+
+[[binding]]
+name = "game.var.root_ui"
+kind = "var"
+rva = 0x3440170
+groups = ["host"]
+evidence = "repeated with the same value: the host panel/widget family (core/host/src/families/panel_widget_game.cpp) also queries it"
+
+[[binding]]
+name = "game.fn.ui_find_panel"
+kind = "fn"
+rva = 0x89f760
+groups = ["host"]
+evidence = "repeated with the same value: the host panel/widget family (core/host/src/families/panel_widget_game.cpp) also queries it"
+
+[[binding]]
+name = "game.fn.ui_message_set_argument"
+kind = "fn"
+rva = 0x84bc50
+groups = ["host"]
+evidence = "repeated with the same value: the host panel/widget family (core/host/src/families/panel_widget_game.cpp) also queries it"
+
+[[binding]]
+name = "game.fn.ui_message_post"
+kind = "fn"
+rva = 0x843d90
+groups = ["host"]
+evidence = "repeated with the same value: the host panel/widget family (core/host/src/families/panel_widget_game.cpp) also queries it"
+
+[[binding]]
+name = "game.const.ui_message_size"
+kind = "const"
+value = 0x120
+groups = ["host"]
+evidence = "repeated with the same value: the host panel/widget family (core/host/src/families/panel_widget_game.cpp) also queries it"
+
+[[binding]]
+name = "game.fn.widget_find_child"
+kind = "fn"
+rva = 0x855c90
+groups = ["host", "noname"]
+evidence = "repeated with the same value: the host panel/widget family (core/host/src/families/panel_widget_game.cpp) also queries it"
+
+[[binding]]
+name = "game.field.widget.active"
+kind = "field"
+value = 0x50
+groups = ["host"]
+evidence = "repeated with the same value: the host panel/widget family (core/host/src/families/panel_widget_game.cpp) also queries it"
+
+[[binding]]
+name = "game.field.widget.visible"
+kind = "field"
+value = 0x51
+groups = ["host", "noname"]
+evidence = "repeated with the same value: the host panel/widget family (core/host/src/families/panel_widget_game.cpp) also queries it"
+
+[[binding]]
+name = "game.field.widget.children"
+kind = "field"
+value = 0x58
+groups = ["host", "noname"]
+evidence = "repeated with the same value: the host panel/widget family (core/host/src/families/panel_widget_game.cpp) also queries it"
+
+[[binding]]
+name = "game.field.widget.children_count"
+kind = "field"
+value = 0x60
+groups = ["host", "noname"]
+evidence = "repeated with the same value: the host panel/widget family (core/host/src/families/panel_widget_game.cpp) also queries it"
+
+[[binding]]
+name = "game.field.widget.name"
+kind = "field"
+value = 0x8
+groups = ["host"]
+evidence = "repeated with the same value: the host panel/widget family (core/host/src/families/panel_widget_game.cpp) also queries it"
+
+[[binding]]
+name = "game.field.widget.parent"
+kind = "field"
+value = 0x30
+groups = ["host"]
+evidence = "repeated with the same value: the host panel/widget family (core/host/src/families/panel_widget_game.cpp) also queries it"
+
+[[binding]]
+name = "game.field.grid_widget.columns"
+kind = "field"
+value = 0x628
+groups = ["host"]
+evidence = "repeated with the same value: the host panel/widget family (core/host/src/families/panel_widget_game.cpp) also queries it"
+
+[[binding]]
+name = "game.field.grid_widget.rows"
+kind = "field"
+value = 0x62c
+groups = ["host"]
+evidence = "repeated with the same value: the host panel/widget family (core/host/src/families/panel_widget_game.cpp) also queries it"
+
+# ButtonWidget / TextBoxWidget native controls (MainMenuPanel multiplayer button)
+
+[[binding]]
+name = "game.fn.textbox_set_text"
+kind = "fn"
+rva = 0x86dd50
+groups = ["host"]
+evidence = "d2r-91923-clean.exe MainMenuHDPanel at 0x6115a5 calls 0x86dd50(rcx=button+0x818, rdx=&{ptr,len}) to set SecondaryContextButton label text"
+
+[[binding]]
+name = "game.field.button_widget.text_box"
+kind = "field"
+value = 0x818
+groups = ["host"]
+evidence = "d2r-91923-clean.exe MainMenuHDPanel at 0x611599 (lea rcx,[rdi+0x818]) and ButtonWidget::Draw at 0x86ef81 (lea rcx,[rbx+0x818])"
+
+[[binding]]
+name = "game.field.button_widget.disabled"
+kind = "field"
+value = 0x67a
+groups = ["host"]
+evidence = "d2r-91923-clean.exe ButtonWidget::Disable at 0x86eec9 (mov byte ptr [rcx+0x67a], 1) and ButtonWidget::Enable at 0x86efbf (mov byte ptr [rcx+0x67a], 0)"
+
+[[binding]]
+name = "game.fn.button_widget_enable"
+kind = "fn"
+rva = 0x86efb0
+groups = ["host"]
+evidence = "d2r-91923-clean.exe MainMenuHDPanel at 0x61194a calls 0x86efb0(rcx=SecondaryContextButton) to enable button and restore active sprite frame"
+
+[[binding]]
+name = "game.fn.button_widget_disable"
+kind = "fn"
+rva = 0x86eec0
+groups = ["host"]
+evidence = "d2r-91923-clean.exe MainMenuHDPanel at 0x611958 calls 0x86eec0(rcx=SecondaryContextButton) to disable button and apply disabledFrame"
+
+# Native UI controller focus and tab selection
+
+[[binding]]
+name = "game.fn.panel_focus"
+kind = "fn"
+rva = 0x858050
+groups = ["host", "noname"]
+evidence_ref = "g53_l2_panel_widget:game.fn.panel_focus"
+
+[[binding]]
+name = "game.fn.focusable_widget_focus"
+kind = "fn"
+rva = 0x876c80
+groups = ["host"]
+evidence_ref = "g53_l2_panel_widget:game.fn.focusable_widget_focus"
+
+[[binding]]
+name = "game.fn.tab_bar_select_tab"
+kind = "fn"
+rva = 0x878fb0
+groups = ["host", "noname"]
+evidence_ref = "g53_l2_panel_widget:game.fn.tab_bar_select_tab"
+
+[[binding]]
+name = "game.field.focusable_widget.nav_right_panel_boundary"
+kind = "field"
+value = 0x3f0
+groups = ["host"]
+evidence_ref = "g53_l2_panel_widget:game.field.focusable_widget.nav_right_panel_boundary"

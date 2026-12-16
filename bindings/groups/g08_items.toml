@@ -1,0 +1,1100 @@
+# PRIVATE PV-BIND lane PV-BIND-G08 (G08 items) for image key d2r-91923-clean.
+# Merged into d2r-91923-clean.toml by the coordinator; schema and evidence key in ../README.md.
+# Provenance and held-name notes live in bindings/evidence/g08_items.notes.md and bindings/evidence/g08_items.findings.md.
+
+schema = "olp-bindings/1"
+
+[image]
+key = "d2r-91923-clean"
+time_date_stamp = 0x6ab3782c
+size_of_image = 0x05643000
+image_base = 0x140000000
+
+
+# ── Exported originals ──
+
+[[binding]]
+name = "game.fn.original_GetItemName"
+kind = "fn"
+rva = 0x1e1d80
+groups = ["items"]
+evidence_ref = "g08_items:game.fn.original_GetItemName"
+
+[[binding]]
+name = "game.fn.original_RelocateItemInLocationModel"
+kind = "fn"
+rva = 0x473ed0
+groups = ["items"]
+evidence_ref = "g08_items:game.fn.original_RelocateItemInLocationModel"
+
+[[binding]]
+name = "game.fn.original_ResolveInventoryGridInfo"
+kind = "fn"
+rva = 0x3c6d80
+groups = ["items"]
+evidence_ref = "g08_items:game.fn.original_ResolveInventoryGridInfo"
+
+[[binding]]
+name = "game.fn.original_ActivateInventoryGridWidget"
+kind = "fn"
+rva = 0x2c7540
+groups = ["items"]
+evidence_ref = "g08_items:game.fn.original_ActivateInventoryGridWidget"
+
+[[binding]]
+name = "game.fn.original_PutItemInInventoryGridWidget"
+kind = "fn"
+rva = 0x2c5ff0
+groups = ["items"]
+evidence_ref = "g08_items:game.fn.original_PutItemInInventoryGridWidget"
+
+[[binding]]
+name = "game.fn.original_PickupItemFromInventoryGridWidget"
+kind = "fn"
+rva = 0x2c7080
+groups = ["items"]
+evidence_ref = "g08_items:game.fn.original_PickupItemFromInventoryGridWidget"
+
+[[binding]]
+name = "game.fn.original_ResolveCustomPlayerPageInventoryRecordId"
+kind = "fn"
+rva = 0x34a410
+groups = ["items"]
+evidence_ref = "g08_items:game.fn.original_ResolveCustomPlayerPageInventoryRecordId"
+
+[[binding]]
+name = "game.fn.original_DrawInventoryGridItemPlacement"
+kind = "fn"
+rva = 0x2c3ad0
+groups = ["items"]
+evidence_ref = "g08_items:game.fn.original_DrawInventoryGridItemPlacement"
+
+[[binding]]
+name = "game.fn.original_ActivateBeltItem"
+kind = "fn"
+rva = 0x229440
+groups = ["items"]
+evidence_ref = "g08_items:game.fn.original_ActivateBeltItem"
+
+[[binding]]
+name = "game.fn.original_PersistChronicleRewardSelection"
+kind = "fn"
+rva = 0x1484670
+groups = ["items"]
+evidence_ref = "g08_items:game.fn.original_PersistChronicleRewardSelection"
+
+[[binding]]
+name = "game.fn.original_ReceiveChronicleUpdateWithRewardRestore"
+kind = "fn"
+rva = 0x12f760
+groups = ["items"]
+evidence_ref = "g08_items:game.fn.original_ReceiveChronicleUpdateWithRewardRestore"
+
+[[binding]]
+name = "game.fn.original_BuildItemTooltipWithStatRanges"
+kind = "fn"
+rva = 0x2bd480
+groups = ["items"]
+evidence_ref = "g08_items:game.fn.original_BuildItemTooltipWithStatRanges"
+
+[[binding]]
+name = "game.fn.original_DispatchWidgetTooltipWithStatRangeHint"
+kind = "fn"
+rva = 0x843ca0
+groups = ["items"]
+evidence_ref = "g08_items:game.fn.original_DispatchWidgetTooltipWithStatRangeHint"
+
+[[binding]]
+name = "game.fn.original_UpdateInventoryItemControllerLegend"
+kind = "fn"
+rva = 0x2aabe0
+groups = ["items"]
+evidence_ref = "g08_items:game.fn.original_UpdateInventoryItemControllerLegend"
+
+
+
+# ── Unit and item accessors ──
+
+[[binding]]
+name = "game.fn.unit_get_type"
+kind = "fn"
+rva = 0x34b9d0
+groups = ["items"]
+evidence_ref = "g08_items:game.fn.unit_get_type"
+
+[[binding]]
+name = "game.fn.item_get_data"
+kind = "fn"
+rva = 0x34a500
+groups = ["items", "noname"]
+evidence_ref = "g08_items:game.fn.item_get_data"
+
+[[binding]]
+name = "game.fn.unit_get_mode"
+kind = "fn"
+rva = 0x34ab60
+groups = ["items"]
+evidence_ref = "g08_items:game.fn.unit_get_mode"
+
+[[binding]]
+name = "game.fn.unit_get_inventory"
+kind = "fn"
+rva = 0x34a360
+groups = ["items"]
+evidence_ref = "g08_items:game.fn.unit_get_inventory"
+
+[[binding]]
+name = "game.fn.item_get_page"
+kind = "fn"
+rva = 0x36cfe0
+groups = ["items"]
+evidence_ref = "g08_items:game.fn.item_get_page"
+
+[[binding]]
+name = "game.fn.item_is_usable"
+kind = "fn"
+rva = 0x36ad20
+groups = ["items"]
+evidence_ref = "g08_items:game.fn.item_is_usable"
+
+[[binding]]
+name = "game.fn.item_check_requirements"
+kind = "fn"
+rva = 0x36bc50
+groups = ["items"]
+evidence_ref = "g08_items:game.fn.item_check_requirements"
+
+[[binding]]
+name = "game.fn.client_local_player_unit"
+kind = "fn"
+rva = 0x2a7810
+groups = ["items"]
+evidence_ref = "g08_items:game.fn.client_local_player_unit"
+
+[[binding]]
+name = "game.fn.client_unit_feedback"
+kind = "fn"
+rva = 0x106390
+groups = ["items"]
+evidence_ref = "g08_items:game.fn.client_unit_feedback"
+
+[[binding]]
+name = "game.fn.client_local_recipient_id"
+kind = "fn"
+rva = 0x1350d0
+groups = ["items"]
+evidence_ref = "g08_items:game.fn.client_local_recipient_id"
+
+
+
+# ── Inventory and grid ──
+
+[[binding]]
+name = "game.fn.inventory_find_placement"
+kind = "fn"
+rva = 0x386a00
+groups = ["items"]
+evidence_ref = "g08_items:game.fn.inventory_find_placement"
+
+[[binding]]
+name = "game.fn.inventory_get_belt_item"
+kind = "fn"
+rva = 0x388390
+groups = ["items"]
+evidence_ref = "g08_items:game.fn.inventory_get_belt_item"
+
+[[binding]]
+name = "game.fn.inventory_get_equipped_item"
+kind = "fn"
+rva = 0x3886d0
+groups = ["items"]
+evidence_ref = "g08_items:game.fn.inventory_get_equipped_item"
+
+[[binding]]
+name = "game.fn.ui_item_at_grid_cell"
+kind = "fn"
+rva = 0x2c49f0
+groups = ["items"]
+evidence_ref = "g08_items:game.fn.ui_item_at_grid_cell"
+
+[[binding]]
+name = "game.fn.input_key_down"
+kind = "fn"
+rva = 0x120a100
+groups = ["items"]
+evidence_ref = "g08_items:game.fn.input_key_down"
+
+[[binding]]
+name = "game.const.vk_control"
+kind = "const"
+value = 0x11
+groups = ["items"]
+evidence_ref = "g08_items:game.const.vk_control"
+
+[[binding]]
+name = "game.const.belt_slot_count"
+kind = "const"
+value = 0x10
+groups = ["items"]
+evidence_ref = "g08_items:game.const.belt_slot_count"
+
+[[binding]]
+name = "game.const.unit_feedback_refused"
+kind = "const"
+value = 0x13
+groups = ["items"]
+evidence_ref = "g08_items:game.const.unit_feedback_refused"
+
+[[binding]]
+name = "game.const.grid_info_size"
+kind = "const"
+value = 0x18
+groups = ["items"]
+evidence_ref = "g08_items:game.const.grid_info_size"
+
+[[binding]]
+name = "game.field.grid_info.columns"
+kind = "field"
+value = 0x0
+groups = ["items"]
+evidence_ref = "g08_items:game.field.grid_info.columns"
+
+[[binding]]
+name = "game.field.grid_info.rows"
+kind = "field"
+value = 0x1
+groups = ["items"]
+evidence_ref = "g08_items:game.field.grid_info.rows"
+
+[[binding]]
+name = "game.field.grid_widget.columns"
+kind = "field"
+value = 0x628
+groups = ["items", "host"]
+evidence_ref = "g08_items:game.field.grid_widget.columns"
+
+[[binding]]
+name = "game.field.grid_widget.rows"
+kind = "field"
+value = 0x62c
+groups = ["items", "host"]
+evidence_ref = "g08_items:game.field.grid_widget.rows"
+
+[[binding]]
+name = "game.field.inventory.cursor_item"
+kind = "field"
+value = 0x40
+groups = ["items"]
+evidence_ref = "g08_items:game.field.inventory.cursor_item"
+
+[[binding]]
+name = "game.field.inventory.first_node"
+kind = "field"
+value = 0x20
+groups = ["items"]
+evidence_ref = "g08_items:game.field.inventory.first_node"
+
+[[binding]]
+name = "game.field.inventory.node_list"
+kind = "field"
+value = 0x28
+groups = ["items"]
+evidence_ref = "g08_items:game.field.inventory.node_list"
+
+[[binding]]
+name = "game.field.inventory.is_valid"
+kind = "field"
+value = 0x0
+groups = ["items"]
+evidence_ref = "g08_items:game.field.inventory.is_valid"
+
+
+
+# ── Custom page relocation ──
+
+[[binding]]
+name = "game.const.item_mode_stored"
+kind = "const"
+value = 0x0
+groups = ["items"]
+evidence_ref = "g08_items:game.const.item_mode_stored"
+
+[[binding]]
+name = "game.const.item_location_kind_stored"
+kind = "const"
+value = 0x0
+groups = ["items"]
+evidence_ref = "g08_items:game.const.item_location_kind_stored"
+
+[[binding]]
+name = "game.const.body_loc_none"
+kind = "const"
+value = 0x0
+groups = ["items"]
+evidence_ref = "g08_items:game.const.body_loc_none"
+
+[[binding]]
+name = "game.const.item_page_custom"
+kind = "const"
+value = 0x6
+groups = ["items"]
+evidence_ref = "g08_items:game.const.item_page_custom"
+
+[[binding]]
+name = "game.const.state_relocation_blocked"
+kind = "const"
+value = 0xd1
+groups = ["items"]
+evidence_ref = "g08_items:game.const.state_relocation_blocked"
+
+[[binding]]
+name = "game.const.session_role_listen_bit"
+kind = "const"
+value = 0x2
+groups = ["items"]
+evidence_ref = "g08_items:game.const.session_role_listen_bit"
+
+[[binding]]
+name = "game.const.session_role_offline"
+kind = "const"
+value = 0x1
+groups = ["items"]
+evidence_ref = "g08_items:game.const.session_role_offline"
+
+[[binding]]
+name = "game.field.session.role"
+kind = "field"
+value = 0x14
+groups = ["items"]
+evidence_ref = "g08_items:game.field.session.role"
+
+[[binding]]
+name = "game.field.item_data.body_location"
+kind = "field"
+value = 0x54
+groups = ["items"]
+evidence_ref = "g08_items:game.field.item_data.body_location"
+
+[[binding]]
+name = "game.field.unit.data_version"
+kind = "field"
+value = 0x1bd
+groups = ["items"]
+evidence_ref = "g08_items:game.field.unit.data_version"
+
+[[binding]]
+name = "game.const.data_version_classic"
+kind = "const"
+value = 0x1
+groups = ["items"]
+evidence_ref = "g08_items:game.const.data_version_classic"
+
+[[binding]]
+name = "game.const.data_version_lod"
+kind = "const"
+value = 0x2
+groups = ["items"]
+evidence_ref = "g08_items:game.const.data_version_lod"
+
+[[binding]]
+name = "game.const.data_version_rotw"
+kind = "const"
+value = 0x3
+groups = ["items"]
+evidence_ref = "g08_items:game.const.data_version_rotw"
+
+
+
+# ── Item names, requirements and equip pairs ──
+
+[[binding]]
+name = "game.const.item_mode_on_ground"
+kind = "const"
+value = 0x3
+groups = ["items"]
+evidence_ref = "g08_items:game.const.item_mode_on_ground"
+
+[[binding]]
+name = "game.const.item_mode_dropping"
+kind = "const"
+value = 0x5
+groups = ["items"]
+evidence_ref = "g08_items:game.const.item_mode_dropping"
+
+[[binding]]
+name = "game.const.item_flag_runeword"
+kind = "const"
+value = 0x4000000
+groups = ["items"]
+evidence_ref = "g08_items:game.const.item_flag_runeword"
+
+[[binding]]
+name = "game.const.stat_num_sockets"
+kind = "const"
+value = 0xc2
+groups = ["items"]
+evidence_ref = "g08_items:game.const.stat_num_sockets"
+
+[[binding]]
+name = "game.const.item_name_capacity"
+kind = "const"
+value = 0x400
+groups = ["items"]
+evidence_ref = "g08_items:game.const.item_name_capacity"
+
+[[binding]]
+name = "game.const.item_page_inventory"
+kind = "const"
+value = 0x0
+groups = ["items"]
+evidence_ref = "g08_items:game.const.item_page_inventory"
+
+[[binding]]
+name = "game.const.item_type_charm"
+kind = "const"
+value = 0xd
+groups = ["items"]
+evidence_ref = "g08_items:game.const.item_type_charm"
+
+[[binding]]
+name = "game.const.body_loc_right_hand"
+kind = "const"
+value = 0x4
+groups = ["items"]
+evidence_ref = "g08_items:game.const.body_loc_right_hand"
+
+[[binding]]
+name = "game.const.body_loc_left_hand"
+kind = "const"
+value = 0x5
+groups = ["items"]
+evidence_ref = "g08_items:game.const.body_loc_left_hand"
+
+[[binding]]
+name = "game.const.equip_pair_enforce_flag"
+kind = "const"
+value = 0x1
+groups = ["items"]
+evidence_ref = "g08_items:game.const.equip_pair_enforce_flag"
+
+[[binding]]
+name = "game.field.unique_record.carry_one_group"
+kind = "field"
+value = 0x30
+groups = ["items"]
+evidence_ref = "g08_items:game.field.unique_record.carry_one_group"
+
+
+
+# ── Chronicle (ord 1097, 1098, 1101, 1359) ──
+
+[[binding]]
+name = "game.fn.chronicle_get_tracker"
+kind = "fn"
+rva = 0x347440
+groups = ["items"]
+evidence_ref = "g08_items:game.fn.chronicle_get_tracker"
+
+[[binding]]
+name = "game.fn.chronicle_find_entry"
+kind = "fn"
+rva = 0x3d87d0
+groups = ["items"]
+evidence_ref = "g08_items:game.fn.chronicle_find_entry"
+
+[[binding]]
+name = "game.fn.chronicle_reward_state"
+kind = "fn"
+rva = 0x3d8870
+groups = ["items"]
+evidence_ref = "g08_items:game.fn.chronicle_reward_state"
+
+[[binding]]
+name = "game.fn.profile_read_int"
+kind = "fn"
+rva = 0xa07480
+groups = ["items"]
+evidence_ref = "g08_items:game.fn.profile_read_int"
+
+[[binding]]
+name = "game.fn.profile_write_int"
+kind = "fn"
+rva = 0xa07d10
+groups = ["items"]
+evidence_ref = "g08_items:game.fn.profile_write_int"
+
+[[binding]]
+name = "game.fn.client_send_command"
+kind = "fn"
+rva = 0xee2a0
+groups = ["items"]
+evidence_ref = "g08_items:game.fn.client_send_command"
+
+[[binding]]
+name = "game.const.chronicle_category_uniques"
+kind = "const"
+value = 0x1
+groups = ["items"]
+evidence_ref = "g08_items:game.const.chronicle_category_uniques"
+
+[[binding]]
+name = "game.const.chronicle_category_sets"
+kind = "const"
+value = 0x0
+groups = ["items"]
+evidence_ref = "g08_items:game.const.chronicle_category_sets"
+
+[[binding]]
+name = "game.const.chronicle_category_runewords"
+kind = "const"
+value = 0x2
+groups = ["items"]
+evidence_ref = "g08_items:game.const.chronicle_category_runewords"
+
+[[binding]]
+name = "game.const.state_chronicle_uniques_reward"
+kind = "const"
+value = 0xda
+groups = ["items"]
+evidence_ref = "g08_items:game.const.state_chronicle_uniques_reward"
+
+[[binding]]
+name = "game.const.state_chronicle_sets_reward"
+kind = "const"
+value = 0xdb
+groups = ["items"]
+evidence_ref = "g08_items:game.const.state_chronicle_sets_reward"
+
+[[binding]]
+name = "game.const.state_chronicle_runewords_reward"
+kind = "const"
+value = 0xdc
+groups = ["items"]
+evidence_ref = "g08_items:game.const.state_chronicle_runewords_reward"
+
+[[binding]]
+name = "game.const.chronicle_update_kind_reward"
+kind = "const"
+value = 0x3
+groups = ["items"]
+evidence_ref = "g08_items:game.const.chronicle_update_kind_reward"
+
+[[binding]]
+name = "game.field.chronicle_update.kind"
+kind = "field"
+value = 0x1
+groups = ["items"]
+evidence_ref = "g08_items:game.field.chronicle_update.kind"
+
+[[binding]]
+name = "game.field.chronicle_update.unit_id"
+kind = "field"
+value = 0x2
+groups = ["items"]
+evidence_ref = "g08_items:game.field.chronicle_update.unit_id"
+
+[[binding]]
+name = "game.const.cmd_chronicle_reward_opcode"
+kind = "const"
+value = 0x65
+groups = ["items"]
+evidence_ref = "g08_items:game.const.cmd_chronicle_reward_opcode"
+
+[[binding]]
+name = "game.const.cmd_chronicle_reward_size"
+kind = "const"
+value = 0xd
+groups = ["items"]
+evidence_ref = "g08_items:game.const.cmd_chronicle_reward_size"
+
+[[binding]]
+name = "game.field.cmd_chronicle_reward.opcode"
+kind = "field"
+value = 0x0
+groups = ["items"]
+evidence_ref = "g08_items:game.field.cmd_chronicle_reward.opcode"
+
+[[binding]]
+name = "game.field.cmd_chronicle_reward.state"
+kind = "field"
+value = 0x1
+groups = ["items"]
+evidence_ref = "g08_items:game.field.cmd_chronicle_reward.state"
+
+[[binding]]
+name = "game.field.cmd_chronicle_reward.value"
+kind = "field"
+value = 0x5
+groups = ["items"]
+evidence_ref = "g08_items:game.field.cmd_chronicle_reward.value"
+
+[[binding]]
+name = "game.field.cmd_chronicle_reward.flag"
+kind = "field"
+value = 0x9
+groups = ["items"]
+evidence_ref = "g08_items:game.field.cmd_chronicle_reward.flag"
+
+[[binding]]
+name = "game.field.chronicle_panel.owner"
+kind = "field"
+value = 0x588
+groups = ["items"]
+evidence_ref = "g08_items:game.field.chronicle_panel.owner"
+
+[[binding]]
+name = "game.field.chronicle_panel.tab"
+kind = "field"
+value = 0x558
+groups = ["items"]
+evidence_ref = "g08_items:game.field.chronicle_panel.tab"
+
+[[binding]]
+name = "game.field.chronicle_panel.reward_state"
+kind = "field"
+value = 0x560
+groups = ["items"]
+evidence_ref = "g08_items:game.field.chronicle_panel.reward_state"
+
+[[binding]]
+name = "game.field.chronicle_owner.reward_toggle"
+kind = "field"
+value = 0xb88
+groups = ["items"]
+evidence_ref = "g08_items:game.field.chronicle_owner.reward_toggle"
+
+[[binding]]
+name = "game.field.item_data.file_index"
+kind = "field"
+value = 0x34
+groups = ["combat", "items"]
+evidence_ref = "g08_items:game.field.item_data.file_index"
+
+[[binding]]
+name = "game.const.item_quality_set"
+kind = "const"
+value = 0x5
+groups = ["combat", "items", "noname"]
+evidence_ref = "g08_items:game.const.item_quality_set"
+
+[[binding]]
+name = "game.const.item_quality_unique"
+kind = "const"
+value = 0x7
+groups = ["combat", "items", "noname"]
+evidence_ref = "g08_items:game.const.item_quality_unique"
+
+[[binding]]
+name = "game.const.item_flag_identified"
+kind = "const"
+value = 0x10
+groups = ["items"]
+evidence_ref = "g08_items:game.const.item_flag_identified"
+
+[[binding]]
+name = "game.const.item_flag_chronicle_preview"
+kind = "const"
+value = 0x80000000
+groups = ["combat", "items"]
+evidence_ref = "g08_items:game.const.item_flag_chronicle_preview"
+
+[[binding]]
+name = "game.const.item_flag_range_preview"
+kind = "const"
+value = 0x40000000
+groups = ["items"]
+evidence_ref = "g08_items:game.const.item_flag_range_preview"
+
+
+
+# ── Grid highlight (DrawInventoryGridItemPlacement, ord 1056) ──
+
+[[binding]]
+name = "game.const.grid_highlight_red"
+kind = "const"
+value = 0x0
+groups = ["items"]
+evidence_ref = "g08_items:game.const.grid_highlight_red"
+
+[[binding]]
+name = "game.const.grid_highlight_green"
+kind = "const"
+value = 0x1
+groups = ["items"]
+evidence_ref = "g08_items:game.const.grid_highlight_green"
+
+[[binding]]
+name = "game.const.grid_highlight_blue"
+kind = "const"
+value = 0x2
+groups = ["items"]
+evidence_ref = "g08_items:game.const.grid_highlight_blue"
+
+[[binding]]
+name = "game.const.grid_highlight_yellow"
+kind = "const"
+value = 0x3
+groups = ["items"]
+evidence_ref = "g08_items:game.const.grid_highlight_yellow"
+
+[[binding]]
+name = "game.const.grid_highlight_pale_red"
+kind = "const"
+value = 0x4
+groups = ["items"]
+evidence_ref = "g08_items:game.const.grid_highlight_pale_red"
+
+
+
+# ── Tooltips and controller legend (ord 1057, 1099, 1100, 1102, 1109, 1115) ──
+
+[[binding]]
+name = "game.fn.item_format_properties"
+kind = "fn"
+rva = 0x2dc4b0
+groups = ["items"]
+evidence_ref = "g08_items:game.fn.item_format_properties"
+
+[[binding]]
+name = "game.fn.item_build_compared_tooltip"
+kind = "fn"
+rva = 0x2bcdb0
+groups = ["items"]
+evidence_ref = "g08_items:game.fn.item_build_compared_tooltip"
+
+[[binding]]
+name = "game.fn.ui_show_modifier_hints"
+kind = "fn"
+rva = 0x846210
+groups = ["items"]
+evidence_ref = "g08_items:game.fn.ui_show_modifier_hints"
+
+[[binding]]
+name = "game.fn.ui_controller_legend"
+kind = "fn"
+rva = 0x1f6040
+groups = ["items"]
+evidence_ref = "g08_items:game.fn.ui_controller_legend"
+
+[[binding]]
+name = "game.fn.input_current_controller"
+kind = "fn"
+rva = 0x13ce90
+groups = ["items"]
+evidence_ref = "g08_items:game.fn.input_current_controller"
+
+[[binding]]
+name = "game.fn.input_button_glyph"
+kind = "fn"
+rva = 0x13cc20
+groups = ["items"]
+evidence_ref = "g08_items:game.fn.input_button_glyph"
+
+[[binding]]
+name = "game.fn.ui_find_panel"
+kind = "fn"
+rva = 0x89f760
+groups = ["items", "frontend", "host", "noname"]
+evidence_ref = "g08_items:game.fn.ui_find_panel"
+
+[[binding]]
+name = "game.var.root_ui"
+kind = "var"
+rva = 0x3440170
+groups = ["items", "frontend", "host", "noname"]
+evidence_ref = "g08_items:game.var.root_ui"
+
+[[binding]]
+name = "game.var.missing_string_text"
+kind = "var"
+rva = 0x23ae198
+groups = ["items"]
+evidence_ref = "g08_items:game.var.missing_string_text"
+
+[[binding]]
+name = "game.field.root_ui.input_source"
+kind = "field"
+value = 0xdc
+groups = ["items", "host"]
+evidence_ref = "g08_items:game.field.root_ui.input_source"
+
+[[binding]]
+name = "game.const.input_source_controller"
+kind = "const"
+value = 0x1
+groups = ["items", "host"]
+evidence_ref = "g08_items:game.const.input_source_controller"
+
+[[binding]]
+name = "game.field.compare_state.active"
+kind = "field"
+value = 0x8
+groups = ["items"]
+evidence_ref = "g08_items:game.field.compare_state.active"
+
+[[binding]]
+name = "game.const.tooltip_options_size"
+kind = "const"
+value = 0x258
+groups = ["items"]
+evidence_ref = "g08_items:game.const.tooltip_options_size"
+
+[[binding]]
+name = "game.field.tooltip_options.has_footer"
+kind = "field"
+value = 0xd1
+groups = ["items"]
+evidence_ref = "g08_items:game.field.tooltip_options.has_footer"
+
+[[binding]]
+name = "game.field.string_view.data"
+kind = "field"
+value = 0x0
+groups = ["items"]
+evidence_ref = "g08_items:game.field.string_view.data"
+
+[[binding]]
+name = "game.const.button_right_trigger"
+kind = "const"
+value = 0x800
+groups = ["items"]
+evidence_ref = "g08_items:game.const.button_right_trigger"
+
+[[binding]]
+name = "game.const.legend_entry_size"
+kind = "const"
+value = 0x40
+groups = ["items"]
+evidence_ref = "g08_items:game.const.legend_entry_size"
+
+[[binding]]
+name = "game.field.legend_entry.button"
+kind = "field"
+value = 0x0
+groups = ["items"]
+evidence_ref = "g08_items:game.field.legend_entry.button"
+
+[[binding]]
+name = "game.field.legend_entry.count"
+kind = "field"
+value = 0x8
+groups = ["items"]
+evidence_ref = "g08_items:game.field.legend_entry.count"
+
+[[binding]]
+name = "game.field.legend_entry.text"
+kind = "field"
+value = 0x10
+groups = ["items"]
+evidence_ref = "g08_items:game.field.legend_entry.text"
+
+
+
+# ── Loot filter (OpenLootFilterItemPanel, ord 1042) ──
+
+[[binding]]
+name = "game.fn.loot_filter_entry_set_mode"
+kind = "fn"
+rva = 0x1511f20
+groups = ["items"]
+evidence_ref = "g08_items:game.fn.loot_filter_entry_set_mode"
+
+[[binding]]
+name = "game.field.loot_filter_owner.mode"
+kind = "field"
+value = 0x3fc
+groups = ["items"]
+evidence_ref = "g08_items:game.field.loot_filter_owner.mode"
+
+[[binding]]
+name = "game.field.loot_filter_owner.entry"
+kind = "field"
+value = 0x168
+groups = ["items"]
+evidence_ref = "g08_items:game.field.loot_filter_owner.entry"
+
+[[binding]]
+name = "game.field.loot_filter_entry.preview"
+kind = "field"
+value = 0x58
+groups = ["items"]
+evidence_ref = "g08_items:game.field.loot_filter_entry.preview"
+
+[[binding]]
+name = "game.field.loot_filter_panel.owner"
+kind = "field"
+value = 0x168
+groups = ["items"]
+evidence_ref = "g08_items:game.field.loot_filter_panel.owner"
+
+[[binding]]
+name = "game.field.loot_filter_panel.entry"
+kind = "field"
+value = 0x170
+groups = ["items"]
+evidence_ref = "g08_items:game.field.loot_filter_panel.entry"
+
+[[binding]]
+name = "game.field.loot_filter_panel.controller"
+kind = "field"
+value = 0x178
+groups = ["items"]
+evidence_ref = "g08_items:game.field.loot_filter_panel.controller"
+
+[[binding]]
+name = "game.field.loot_filter_controller.entry"
+kind = "field"
+value = 0x300
+groups = ["items"]
+evidence_ref = "g08_items:game.field.loot_filter_controller.entry"
+
+[[binding]]
+name = "game.field.loot_filter_panel.view_host"
+kind = "field"
+value = 0x178
+groups = ["items"]
+evidence_ref = "g08_items:game.field.loot_filter_panel.view_host"
+
+
+
+# ── Item stat description order (BuildItemStatDescriptionOrder, ord 1223) ──
+
+[[binding]]
+name = "game.field.tables.item_stat_cost_count"
+kind = "field"
+value = 0x1260
+groups = ["items"]
+evidence_ref = "g08_items:game.field.tables.item_stat_cost_count"
+
+[[binding]]
+name = "game.field.tables.item_stat_cost_data"
+kind = "field"
+value = 0x1258
+groups = ["items"]
+evidence_ref = "g08_items:game.field.tables.item_stat_cost_data"
+
+[[binding]]
+name = "game.const.item_stat_cost_row_size"
+kind = "const"
+value = 0x144
+groups = ["items"]
+evidence_ref = "g08_items:game.const.item_stat_cost_row_size"
+
+[[binding]]
+name = "game.field.item_stat_cost.desc_func"
+kind = "field"
+value = 0x32
+groups = ["items"]
+evidence_ref = "g08_items:game.field.item_stat_cost.desc_func"
+
+[[binding]]
+name = "game.field.item_stat_cost.desc_priority"
+kind = "field"
+value = 0x30
+groups = ["items"]
+evidence_ref = "g08_items:game.field.item_stat_cost.desc_priority"
+
+[[binding]]
+name = "game.field.tables.item_stat_desc_order"
+kind = "field"
+value = 0x1278
+groups = ["items"]
+evidence_ref = "g08_items:game.field.tables.item_stat_desc_order"
+
+[[binding]]
+name = "game.fn.stat_desc_order_resize"
+kind = "fn"
+rva = 0x323810
+groups = ["items"]
+evidence_ref = "g08_items:game.fn.stat_desc_order_resize"
+
+[[binding]]
+name = "game.field.player_data.chronicle_reward_state"
+kind = "field"
+value = 0x220
+groups = ["items"]
+evidence_ref = "g08_items:game.field.player_data.chronicle_reward_state"
+
+[[binding]]
+name = "game.field.string.data"
+kind = "field"
+value = 0x0
+groups = []
+evidence_ref = "g08_items:game.field.string.data"
+
+[[binding]]
+name = "game.field.string.size"
+kind = "field"
+value = 0x8
+groups = []
+evidence_ref = "g08_items:game.field.string.size"
+
+[[binding]]
+name = "game.field.string.capacity"
+kind = "field"
+value = 0x10
+groups = ["items", "noname"]
+evidence_ref = "g08_items:game.field.string.capacity"
+
+[[binding]]
+name = "game.field.string.inline_buffer"
+kind = "field"
+value = 0x18
+groups = ["items", "noname"]
+evidence_ref = "g08_items:game.field.string.inline_buffer"
+
+[[binding]]
+name = "game.const.string_inline_capacity"
+kind = "const"
+value = 15
+groups = ["items", "noname"]
+evidence_ref = "g08_items:game.const.string_inline_capacity"
+
+[[binding]]
+name = "game.const.allocator_free_slot"
+kind = "const"
+value = 4
+groups = ["items", "noname"]
+evidence_ref = "g08_items:game.const.allocator_free_slot"
+
+[[binding]]
+name = "game.fn.default_allocator"
+kind = "fn"
+rva = 0x12063c0
+groups = ["saves", "noname"]
+evidence_ref = "g08_items:game.fn.default_allocator"
+
+[[binding]]
+name = "game.fn.ui_legend_add"
+kind = "fn"
+rva = 0x8741c0
+groups = ["items"]
+evidence_ref = "g08_items:game.fn.ui_legend_add"
+
+[[binding]]
+name = "game.fn.ui_legend_remove_glyph"
+kind = "fn"
+rva = 0x873ec0
+groups = ["items"]
+evidence_ref = "g08_items:game.fn.ui_legend_remove_glyph"
+
+[[binding]]
+name = "game.field.unit.flags2"
+kind = "field"
+value = 0x128
+groups = ["items"]
+evidence_ref = "g08_items:game.field.unit.flags2"
+
+[[binding]]
+name = "game.const.unit_flag_dead"
+kind = "const"
+value = 0x1000
+groups = ["items"]
+evidence_ref = "g08_items:game.const.unit_flag_dead"
+
+[[binding]]
+name = "game.const.unit_flag_pending_removal"
+kind = "const"
+value = 0x8000
+groups = ["items"]
+evidence_ref = "g08_items:game.const.unit_flag_pending_removal"

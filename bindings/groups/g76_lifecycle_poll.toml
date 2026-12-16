@@ -1,0 +1,37 @@
+# Game-image-verified lifecycle gameplay-poll bindings for d2r-91923-clean.
+
+schema = "olp-bindings/1"
+
+[image]
+key = "d2r-91923-clean"
+time_date_stamp = 0x69a774a9
+size_of_image = 0x03e79000
+image_base = 0x140000000
+
+[[binding]]
+name = "game.field.unit.act_index"
+kind = "field"
+value = 0x18
+groups = ["host"]
+evidence = "d2r-91923-clean.exe: UNITS_GetActNo (0x349440) returns the zero-based act byte at unit+0x18 (movzx at 0x349461 and 0x34946b)"
+
+[[binding]]
+name = "game.field.player_data.quest_records"
+kind = "field"
+value = 0x40
+groups = ["host"]
+evidence = "d2r-91923-clean.exe: item-use checks at 0x4736d6/0x4736ee read [PlayerData+difficulty*8+0x40] (PlayerData from 0x34b240) and pass it to QuestFlag (0x325c50), which dereferences it and tests bit quest*16+bit via 0xa1ba50"
+
+[[binding]]
+name = "game.fn.room_level_id"
+kind = "fn"
+rva = 0x2efc10
+groups = ["host"]
+evidence_ref = "g28_q7:game.fn.room_level_id"
+
+[[binding]]
+name = "game.const.stat_level"
+kind = "const"
+value = 0xc
+groups = ["host"]
+evidence_ref = "g02_g03_g14:game.const.stat_level"

@@ -1,0 +1,2 @@
+# group	file (under --host-families)	array	prefix	kind	members (member@field=value|value: only when that entry field matches)
+host	data_table_game.cpp	Names	game.const.data_table.	const	slot,row_size,id_offset@1=IdKey::Byte|IdKey::Word,code_offset@2=true

@@ -1,0 +1,37 @@
+# PRIVATE PV-BIND entity-pool size operands (g76) for image key d2r-91923-clean; merge into d2r-91923-clean.toml, schema in README.md.
+
+schema = "olp-bindings/1"
+
+[image]
+key = "d2r-91923-clean"
+time_date_stamp = 0x69a774a9
+size_of_image = 0x03e79000
+image_base = 0x140000000
+
+[[binding]]
+name = "host.patch.entity_pool_imm0"
+kind = "fn"
+rva = 0xd7151f
+groups = []
+evidence = "d2r-91923-clean.exe 0xd7151f: imm32 of stock 'mov edx, 0x04600000' (ba 00 00 60 04 at 0xd7151e) in the entity pool initializer 0xd714e0"
+
+[[binding]]
+name = "host.patch.entity_pool_imm1"
+kind = "fn"
+rva = 0xd71537
+groups = []
+evidence = "d2r-91923-clean.exe 0xd71537: imm32 of stock 'mov edx, 0x04600000' (ba 00 00 60 04 at 0xd71536) in the entity pool initializer 0xd714e0"
+
+[[binding]]
+name = "host.patch.entity_pool_imm2"
+kind = "fn"
+rva = 0xd71546
+groups = []
+evidence = "d2r-91923-clean.exe 0xd71546: imm32 of stock 'mov qword ptr [rbx+0x18], 0x04600000' (48 c7 43 18 00 00 60 04 at 0xd71542) in the entity pool initializer 0xd714e0"
+
+[[binding]]
+name = "host.patch.entity_pool_imm3"
+kind = "fn"
+rva = 0xd71566
+groups = []
+evidence = "d2r-91923-clean.exe 0xd71566: imm32 of stock 'mov edx, 0x04600000' (ba 00 00 60 04 at 0xd71565) in the entity pool initializer 0xd714e0"

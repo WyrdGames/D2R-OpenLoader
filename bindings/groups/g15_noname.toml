@@ -1,0 +1,753 @@
+# PRIVATE PV-BIND group G15 noname for image key d2r-91923-clean; merge into d2r-91923-clean.toml, schema in README.md.
+# Provenance and held-name notes live in bindings/evidence/g15_noname.notes.md.
+
+schema = "olp-bindings/1"
+
+[image]
+key = "d2r-91923-clean"
+time_date_stamp = 0x6ab3782c
+size_of_image = 0x05643000
+image_base = 0x140000000
+
+# ── G15 noname ──
+
+[[binding]]
+name = "game.fn.network_init"
+kind = "fn"
+rva = 0x78f50
+groups = ["noname"]
+evidence_ref = "g15_noname:game.fn.network_init"
+
+[[binding]]
+name = "game.fn.platform_factory"
+kind = "fn"
+rva = 0x125a290
+groups = ["noname"]
+evidence_ref = "g15_noname:game.fn.platform_factory"
+
+[[binding]]
+name = "game.fn.parse_launch_params"
+kind = "fn"
+rva = 0x764f0
+groups = ["noname"]
+evidence_ref = "g15_noname:game.fn.parse_launch_params"
+
+[[binding]]
+name = "game.fn.begin_thread"
+kind = "fn"
+rva = 0x12f1660
+groups = ["noname"]
+evidence_ref = "g15_noname:game.fn.begin_thread"
+
+[[binding]]
+name = "game.fn.text_locale"
+kind = "fn"
+rva = 0x5f6640
+groups = ["noname"]
+evidence_ref = "g15_noname:game.fn.text_locale"
+
+[[binding]]
+name = "game.fn.audio_locale"
+kind = "fn"
+rva = 0x5f6700
+groups = ["noname"]
+evidence_ref = "g15_noname:game.fn.audio_locale"
+
+[[binding]]
+name = "game.fn.memory_budget"
+kind = "fn"
+rva = 0xe84cc0
+groups = ["noname"]
+evidence_ref = "g15_noname:game.fn.memory_budget"
+
+[[binding]]
+name = "game.fn.table_bin_build"
+kind = "fn"
+rva = 0x2ff280
+groups = ["noname"]
+evidence_ref = "g15_noname:game.fn.table_bin_build"
+
+[[binding]]
+name = "game.fn.native_game_task"
+kind = "fn"
+rva = 0x7ec20
+groups = ["noname"]
+evidence_ref = "g15_noname:game.fn.native_game_task"
+
+[[binding]]
+name = "game.fn.key_down"
+kind = "fn"
+rva = 0x122990
+groups = ["noname"]
+evidence_ref = "g15_noname:game.fn.key_down"
+
+[[binding]]
+name = "game.fn.key_up"
+kind = "fn"
+rva = 0x11c4e0
+groups = ["noname"]
+evidence_ref = "g15_noname:game.fn.key_up"
+
+[[binding]]
+name = "game.fn.panel_186"
+kind = "fn"
+rva = 0x8a1850
+groups = ["noname"]
+evidence_ref = "g15_noname:game.fn.panel_186"
+
+[[binding]]
+name = "game.fn.panel_187"
+kind = "fn"
+rva = 0x27e620
+groups = ["noname"]
+evidence_ref = "g15_noname:game.fn.panel_187"
+
+[[binding]]
+name = "game.fn.panel_188"
+kind = "fn"
+rva = 0x27e840
+groups = ["noname"]
+evidence_ref = "g15_noname:game.fn.panel_188"
+
+[[binding]]
+name = "game.fn.panel_189"
+kind = "fn"
+rva = 0x1f6f30
+groups = ["noname"]
+evidence_ref = "g15_noname:game.fn.panel_189"
+
+[[binding]]
+name = "game.fn.panel_190"
+kind = "fn"
+rva = 0x1f66c0
+groups = ["noname"]
+evidence_ref = "g15_noname:game.fn.panel_190"
+
+[[binding]]
+name = "game.fn.panel_1068"
+kind = "fn"
+rva = 0x1f70f0
+groups = ["noname"]
+evidence_ref = "g15_noname:game.fn.panel_1068"
+
+[[binding]]
+name = "game.fn.server_dispatch_client_message"
+kind = "fn"
+rva = 0x4f2fa0
+groups = ["noname"]
+evidence_ref = "g15_noname:game.fn.server_dispatch_client_message"
+
+[[binding]]
+name = "game.fn.mp_panel_refresh_game_name"
+kind = "fn"
+rva = 0x1476020
+groups = ["noname"]
+evidence_ref = "g15_noname:game.fn.mp_panel_refresh_game_name"
+
+[[binding]]
+name = "game.field.archive_request.build_info_path"
+kind = "field"
+value = 0x80
+groups = ["noname"]
+evidence_ref = "g15_noname:game.field.archive_request.build_info_path"
+
+[[binding]]
+name = "game.field.archive_request.data_path"
+kind = "field"
+value = 0x58
+groups = ["noname"]
+evidence_ref = "g15_noname:game.field.archive_request.data_path"
+
+[[binding]]
+name = "game.field.archive_request.app_id_backed"
+kind = "field"
+value = 0xd0
+groups = ["noname"]
+evidence_ref = "g15_noname:game.field.archive_request.app_id_backed"
+
+[[binding]]
+name = "game.field.archive_request.static_config"
+kind = "field"
+value = 0xd1
+groups = ["noname"]
+evidence_ref = "g15_noname:game.field.archive_request.static_config"
+
+[[binding]]
+name = "game.slot.suppressed_118"
+kind = "fn"
+rva = 0xf5b190
+groups = ["noname"]
+evidence_ref = "g15_noname:game.slot.suppressed_118"
+
+[[binding]]
+name = "game.slot.suppressed_119"
+kind = "fn"
+rva = 0x64b550
+groups = ["noname"]
+evidence_ref = "g15_noname:game.slot.suppressed_119"
+
+[[binding]]
+name = "game.slot.suppressed_120"
+kind = "fn"
+rva = 0xd42b0
+groups = ["noname"]
+evidence_ref = "g15_noname:game.slot.suppressed_120"
+
+[[binding]]
+name = "game.slot.suppressed_195"
+kind = "fn"
+rva = 0x10d840
+groups = ["noname"]
+evidence_ref = "g15_noname:game.slot.suppressed_195"
+
+[[binding]]
+name = "game.slot.excel_read_archive"
+kind = "fn"
+rva = 0x308f80
+groups = ["noname"]
+evidence_ref = "g15_noname:game.slot.excel_read_archive"
+
+[[binding]]
+name = "game.slot.archive_open"
+kind = "fn"
+rva = 0x79bda0
+groups = ["noname"]
+evidence_ref = "g15_noname:game.slot.archive_open"
+
+[[binding]]
+name = "game.slot.archive_lookup"
+kind = "fn"
+rva = 0xa00c60
+groups = ["noname"]
+evidence_ref = "g15_noname:game.slot.archive_lookup"
+
+[[binding]]
+name = "game.slot.archive_open_logged"
+kind = "fn"
+rva = 0xa00c60
+groups = ["noname"]
+evidence_ref = "g15_noname:game.slot.archive_open_logged"
+
+[[binding]]
+name = "game.slot.write_original"
+kind = "fn"
+rva = 0x122bff0
+groups = ["noname"]
+evidence_ref = "g15_noname:game.slot.write_original"
+
+[[binding]]
+name = "game.slot.casc_file_manager"
+kind = "fn"
+rva = 0xa012b0
+groups = ["noname"]
+evidence_ref = "g15_noname:game.slot.casc_file_manager"
+
+[[binding]]
+name = "game.slot.casc_prefetch_summary"
+kind = "fn"
+rva = 0xa01810
+groups = ["noname"]
+evidence_ref = "g15_noname:game.slot.casc_prefetch_summary"
+
+[[binding]]
+name = "game.slot.casc_fetch_keep"
+kind = "fn"
+rva = 0x11542f0
+groups = ["noname"]
+evidence_ref = "g15_noname:game.slot.casc_fetch_keep"
+
+[[binding]]
+name = "game.slot.casc_archive_init"
+kind = "fn"
+rva = 0x11519a0
+groups = ["noname"]
+evidence_ref = "g15_noname:game.slot.casc_archive_init"
+
+[[binding]]
+name = "game.slot.casc_residency"
+kind = "fn"
+rva = 0x1161310
+groups = ["noname"]
+evidence_ref = "g15_noname:game.slot.casc_residency"
+
+[[binding]]
+name = "game.slot.casc_materialize"
+kind = "fn"
+rva = 0x1150fa0
+groups = ["noname"]
+evidence_ref = "g15_noname:game.slot.casc_materialize"
+
+[[binding]]
+name = "game.slot.casc_progress_cb"
+kind = "fn"
+rva = 0x9ffcc0
+groups = ["noname"]
+evidence_ref = "g15_noname:game.slot.casc_progress_cb"
+
+[[binding]]
+name = "game.slot.casc_index_manifest"
+kind = "fn"
+rva = 0x115ffc0
+groups = ["noname"]
+evidence_ref = "g15_noname:game.slot.casc_index_manifest"
+
+[[binding]]
+name = "game.slot.casc_metadata_batch"
+kind = "fn"
+rva = 0x116f690
+groups = ["noname"]
+evidence_ref = "g15_noname:game.slot.casc_metadata_batch"
+
+[[binding]]
+name = "game.slot.casc_selected_files"
+kind = "fn"
+rva = 0x10ccd20
+groups = ["noname"]
+evidence_ref = "g15_noname:game.slot.casc_selected_files"
+
+[[binding]]
+name = "game.slot.casc_make_resident_req"
+kind = "fn"
+rva = 0x116f850
+groups = ["noname"]
+evidence_ref = "g15_noname:game.slot.casc_make_resident_req"
+
+[[binding]]
+name = "game.slot.casc_make_resident_wait"
+kind = "fn"
+rva = 0x116f400
+groups = ["noname"]
+evidence_ref = "g15_noname:game.slot.casc_make_resident_wait"
+
+[[binding]]
+name = "game.slot.casc_resolve_metadata"
+kind = "fn"
+rva = 0x117ddf0
+groups = ["noname"]
+evidence_ref = "g15_noname:game.slot.casc_resolve_metadata"
+
+[[binding]]
+name = "game.slot.casc_tvfs_parse"
+kind = "fn"
+rva = 0x1195770
+groups = ["noname"]
+evidence_ref = "g15_noname:game.slot.casc_tvfs_parse"
+
+[[binding]]
+name = "game.slot.casc_file_manifest"
+kind = "fn"
+rva = 0x1173560
+groups = ["noname"]
+evidence_ref = "g15_noname:game.slot.casc_file_manifest"
+
+[[binding]]
+name = "game.slot.casc_open_tact"
+kind = "fn"
+rva = 0x115dd60
+groups = ["noname"]
+evidence_ref = "g15_noname:game.slot.casc_open_tact"
+
+[[binding]]
+name = "game.slot.casc_file_lookup"
+kind = "fn"
+rva = 0x116f5b0
+groups = ["noname"]
+evidence_ref = "g15_noname:game.slot.casc_file_lookup"
+
+[[binding]]
+name = "game.slot.protocol_original"
+kind = "fn"
+rva = 0xeced0
+groups = ["noname"]
+evidence_ref = "g15_noname:game.slot.protocol_original"
+
+[[binding]]
+name = "game.slot.frame_passthrough"
+kind = "fn"
+rva = 0x131710
+groups = ["noname"]
+evidence_ref = "g15_noname:game.slot.frame_passthrough"
+
+[[binding]]
+name = "game.slot.host_param_original"
+kind = "fn"
+rva = 0x1227840
+groups = ["noname"]
+evidence_ref = "g15_noname:game.slot.host_param_original"
+
+[[binding]]
+name = "game.slot.host_getter_original"
+kind = "fn"
+rva = 0xd2e490
+groups = ["noname"]
+evidence_ref = "g15_noname:game.slot.host_getter_original"
+
+[[binding]]
+name = "game.slot.inventory_grid"
+kind = "fn"
+rva = 0x34a410
+groups = ["noname"]
+evidence_ref = "g15_noname:game.slot.inventory_grid"
+
+[[binding]]
+name = "game.slot.draw_name_icon"
+kind = "fn"
+rva = 0x635270
+groups = ["noname"]
+evidence_ref = "g15_noname:game.slot.draw_name_icon"
+
+[[binding]]
+name = "game.slot.unit_state_1072"
+kind = "fn"
+rva = 0x542f40
+groups = ["noname"]
+evidence_ref = "g15_noname:game.slot.unit_state_1072"
+
+
+
+[[binding]]
+name = "game.slot.query_1135"
+kind = "fn"
+rva = 0xe856a0
+groups = ["noname"]
+evidence_ref = "g15_noname:game.slot.query_1135"
+
+[[binding]]
+name = "game.slot.release_1135"
+kind = "fn"
+rva = 0xe90d70
+groups = ["noname"]
+evidence_ref = "g15_noname:game.slot.release_1135"
+
+[[binding]]
+name = "game.slot.encounter_1070"
+kind = "fn"
+rva = 0x4885f0
+groups = ["noname"]
+evidence_ref = "g15_noname:game.slot.encounter_1070"
+
+[[binding]]
+name = "game.slot.load_panel"
+kind = "fn"
+rva = 0x8c6f20
+groups = ["noname"]
+evidence_ref = "g15_noname:game.slot.load_panel"
+
+[[binding]]
+name = "game.slot.load_string_file"
+kind = "fn"
+rva = 0x5f2d90
+groups = ["noname"]
+evidence_ref = "g15_noname:game.slot.load_string_file"
+
+[[binding]]
+name = "game.slot.load_controller_layout"
+kind = "fn"
+rva = 0xa0aca0
+groups = ["noname"]
+evidence_ref = "g15_noname:game.slot.load_controller_layout"
+
+[[binding]]
+name = "game.slot.build_layout"
+kind = "fn"
+rva = 0xa0a9a0
+groups = ["noname"]
+evidence_ref = "g15_noname:game.slot.build_layout"
+
+[[binding]]
+name = "game.slot.dispatch_outbound"
+kind = "fn"
+rva = 0x642400
+groups = ["noname"]
+evidence_ref = "g15_noname:game.slot.dispatch_outbound"
+
+[[binding]]
+name = "game.slot.dispatch_inbound"
+kind = "fn"
+rva = 0x644870
+groups = ["noname"]
+evidence_ref = "g15_noname:game.slot.dispatch_inbound"
+
+[[binding]]
+name = "game.field.session.protocol_byte"
+kind = "field"
+value = 0x2
+groups = ["noname"]
+evidence_ref = "g15_noname:game.field.session.protocol_byte"
+
+[[binding]]
+name = "game.const.protocol_marker"
+kind = "const"
+value = 0xd2
+groups = ["noname"]
+evidence_ref = "g15_noname:game.const.protocol_marker"
+
+
+[[binding]]
+name = "game.const.loader_plugin_magic"
+kind = "const"
+value = 0x4c523244
+groups = ["noname"]
+evidence_ref = "g15_noname:game.const.loader_plugin_magic"
+
+[[binding]]
+name = "game.const.loader_plugin_protocol_version"
+kind = "const"
+value = 1
+groups = ["noname"]
+evidence_ref = "g15_noname:game.const.loader_plugin_protocol_version"
+
+[[binding]]
+name = "game.const.plugin_channel_packet_id"
+kind = "const"
+value = 0xd0
+groups = ["noname"]
+evidence_ref = "g15_noname:game.const.plugin_channel_packet_id"
+
+
+[[binding]]
+name = "game.const.unit_state_1072"
+kind = "const"
+value = 0xbd
+groups = ["noname"]
+evidence_ref = "g15_noname:game.const.unit_state_1072"
+
+[[binding]]
+name = "game.const.item_quality_set"
+kind = "const"
+value = 5
+groups = ["combat", "items", "noname"]
+evidence_ref = "g15_noname:game.const.item_quality_set"
+
+[[binding]]
+name = "game.const.item_quality_unique"
+kind = "const"
+value = 7
+groups = ["combat", "items", "noname"]
+evidence_ref = "g15_noname:game.const.item_quality_unique"
+
+[[binding]]
+name = "game.const.inventory_page_stash"
+kind = "const"
+value = 6
+groups = ["noname"]
+evidence_ref = "g15_noname:game.const.inventory_page_stash"
+
+[[binding]]
+name = "game.const.inventory_grid_sentinel"
+kind = "const"
+value = 0x80000000
+groups = ["noname"]
+evidence_ref = "g15_noname:game.const.inventory_grid_sentinel"
+
+[[binding]]
+name = "game.fn.client_main_loop"
+kind = "fn"
+rva = 0x7e460
+groups = ["noname"]
+evidence = "game image static: the only #100 site 0x779bf in FUN 0x77530 (CommonMain.cpp) passes (its int argument, its second argument, the settings block 0x2a210a0) and returns the result as its own exit status. FUN 0x7e460 (D2Client WinMain.cpp) has no code or function-pointer references, takes the same three (int, pointer, settings), passes the first two to 0x82a30 and the settings to #147, runs the client from startup to 'Shutting down...' and returns an int (0 on a normal exit, 1 on a failed start)"
+
+# ── startup-stage originals (ordinals 106, 144-148, 150-158, 162-164, 204; 149 is game.fn.network_init) ──
+
+[[binding]]
+name = "game.fn.stage_ui_extensions"
+kind = "fn"
+rva = 0x8bd030
+groups = ["noname"]
+evidence = "game image static: the UIExtensions stage original of ordinal 106, the same function as host.stage.106; the game sites pass no arguments; .pdata fn start (abi-audit pass 4, startup stages)"
+
+[[binding]]
+name = "game.fn.stage_console_and_plugins"
+kind = "fn"
+rva = 0x789e0
+groups = ["noname"]
+evidence = "game image static: the ConsoleAndPlugins stage original of ordinal 144, the same function as host.stage.144; the game sites pass ecx (int) and rdx (pointer); .pdata fn start (abi-audit pass 4, startup stages)"
+
+[[binding]]
+name = "game.fn.stage_mount_archives"
+kind = "fn"
+rva = 0x2ed610
+groups = ["noname"]
+evidence = "game image static: the MountArchives stage original of ordinal 145, the same function as host.stage.145; the game sites pass rcx (pointer); the caller reads al; .pdata fn start (abi-audit pass 4, startup stages)"
+
+[[binding]]
+name = "game.fn.stage_common_data_overlay"
+kind = "fn"
+rva = 0x2ee960
+groups = ["noname"]
+evidence = "game image static: the CommonDataOverlay stage original of ordinal 146, the same function as host.stage.146; the game sites pass rcx (pointer); the caller reads al; .pdata fn start (abi-audit pass 4, startup stages)"
+
+[[binding]]
+name = "game.fn.stage_frontend_launch_task"
+kind = "fn"
+rva = 0x80b30
+groups = ["noname"]
+evidence = "game image static: the FrontendLaunchTask stage original of ordinal 147, the same function as host.stage.147; the game sites pass rcx (pointer), edx (int) and r8 (pointer); the caller reads rax as a pointer; .pdata fn start (abi-audit pass 4, startup stages)"
+
+[[binding]]
+name = "game.fn.stage_platform_services"
+kind = "fn"
+rva = 0x77530
+groups = ["noname"]
+evidence = "game image static: the PlatformServices stage original of ordinal 148, the same function as host.stage.148; the game sites pass ecx (int) and rdx (pointer); .pdata fn start (abi-audit pass 4, startup stages)"
+
+[[binding]]
+name = "game.fn.stage_task_manager"
+kind = "fn"
+rva = 0x9f3690
+groups = ["noname"]
+evidence = "game image static: the TaskManager stage original of ordinal 150, the same function as host.stage.150; the game sites pass rcx and rdx (pointers); .pdata fn start (abi-audit pass 4, startup stages)"
+
+[[binding]]
+name = "game.fn.stage_job_system"
+kind = "fn"
+rva = 0x9e91e0
+groups = ["noname"]
+evidence = "game image static: the JobSystem stage original of ordinal 151, the same function as host.stage.151; the game sites pass rcx (pointer); .pdata fn start (abi-audit pass 4, startup stages)"
+
+[[binding]]
+name = "game.fn.stage_huffman_tables"
+kind = "fn"
+rva = 0x9e84c0
+groups = ["noname"]
+evidence = "game image static: the HuffmanTables stage original of ordinal 152, the same function as host.stage.152; the game sites pass no arguments; .pdata fn start (abi-audit pass 4, startup stages)"
+
+[[binding]]
+name = "game.fn.stage_language_settings"
+kind = "fn"
+rva = 0x5f2c70
+groups = ["noname"]
+evidence = "game image static: the LanguageSettings stage original of ordinal 153, the same function as host.stage.153; the game sites pass no arguments; .pdata fn start (abi-audit pass 4, startup stages)"
+
+[[binding]]
+name = "game.fn.stage_startup_action"
+kind = "fn"
+rva = 0x9f6cc0
+groups = ["noname"]
+evidence = "game image static: the StartupAction stage original of ordinal 154, the same function as host.stage.154; the game sites pass rcx and rdx (pointers); .pdata fn start (abi-audit pass 4, startup stages)"
+
+[[binding]]
+name = "game.fn.stage_input_events"
+kind = "fn"
+rva = 0xb5f30
+groups = ["noname"]
+evidence = "game image static: the InputEvents stage original of ordinal 155, the same function as host.stage.155; the game sites pass rcx (pointer), edx (int) and r8d (int, 0 at the site); .pdata fn start (abi-audit pass 4, startup stages)"
+
+[[binding]]
+name = "game.fn.stage_ui_system"
+kind = "fn"
+rva = 0x8471d0
+groups = ["noname"]
+evidence = "game image static: the UISystem stage original of ordinal 156, the same function as host.stage.156; the game sites pass no arguments; the caller reads al (movzx ebx, al); .pdata fn start (abi-audit pass 4, startup stages)"
+
+[[binding]]
+name = "game.fn.stage_sound_tables"
+kind = "fn"
+rva = 0x2ff490
+groups = ["noname"]
+evidence = "game image static: the SoundTables stage original of ordinal 157, the same function as host.stage.157; the game sites pass no arguments; .pdata fn start (abi-audit pass 4, startup stages)"
+
+[[binding]]
+name = "game.fn.stage_ui_panels"
+kind = "fn"
+rva = 0x847650
+groups = ["noname"]
+evidence = "game image static: the UIPanels stage original of ordinal 158, the same function as host.stage.158; the game sites pass no arguments; .pdata fn start (abi-audit pass 4, startup stages)"
+
+[[binding]]
+name = "game.fn.stage_string_tables"
+kind = "fn"
+rva = 0x5f5070
+groups = ["noname"]
+evidence = "game image static: the StringTables stage original of ordinal 162, the same function as host.stage.162; the game sites pass no arguments; .pdata fn start (abi-audit pass 4, startup stages)"
+
+[[binding]]
+name = "game.fn.stage_graphics_context"
+kind = "fn"
+rva = 0x659370
+groups = ["noname"]
+evidence = "game image static: the GraphicsContext stage original of ordinal 163, the same function as host.stage.163; the game sites pass rcx and rdx (pointers); the caller tests eax; .pdata fn start (abi-audit pass 4, startup stages)"
+
+[[binding]]
+name = "game.fn.stage_render_context"
+kind = "fn"
+rva = 0x659ed0
+groups = ["noname"]
+evidence = "game image static: the RenderContext stage original of ordinal 164, the same function as host.stage.164; the game sites pass rcx (pointer); .pdata fn start (abi-audit pass 4, startup stages)"
+
+[[binding]]
+name = "game.fn.stage_shutdown"
+kind = "fn"
+rva = 0x2ed560
+groups = ["noname"]
+evidence = "game image static: the Shutdown stage original of ordinal 204, the same function as host.stage.204; the game sites pass no arguments; .pdata fn start (abi-audit pass 4, startup stages)"
+
+[[binding]]
+name = "game.fn.get_data_tables"
+kind = "fn"
+rva = 0x300a90
+groups = []
+evidence_ref = "g15_noname:game.fn.get_data_tables"
+
+[[binding]]
+name = "game.field.item_data.quality"
+kind = "field"
+value = 0x0
+groups = []
+evidence_ref = "g15_noname:game.field.item_data.quality"
+
+[[binding]]
+name = "game.field.data_tables.setitems_rows"
+kind = "field"
+value = 0x13a8
+groups = ["noname"]
+evidence_ref = "g15_noname:game.field.data_tables.setitems_rows"
+
+[[binding]]
+name = "game.field.data_tables.setitems_count"
+kind = "field"
+value = 0x13b0
+groups = []
+evidence_ref = "g15_noname:game.field.data_tables.setitems_count"
+
+[[binding]]
+name = "game.field.data_tables.uniqueitems_rows"
+kind = "field"
+value = 0x13c8
+groups = ["noname"]
+evidence_ref = "g15_noname:game.field.data_tables.uniqueitems_rows"
+
+[[binding]]
+name = "game.field.data_tables.uniqueitems_count"
+kind = "field"
+value = 0x13d0
+groups = []
+evidence_ref = "g15_noname:game.field.data_tables.uniqueitems_count"
+
+[[binding]]
+name = "game.const.setitems_row_size"
+kind = "const"
+value = 0x1cc
+groups = ["noname"]
+evidence_ref = "g15_noname:game.const.setitems_row_size"
+
+[[binding]]
+name = "game.const.uniqueitems_row_size"
+kind = "const"
+value = 0x15c
+groups = ["noname"]
+evidence_ref = "g15_noname:game.const.uniqueitems_row_size"
+
+[[binding]]
+name = "game.field.net_conn_node.client_id"
+kind = "field"
+value = 0x18
+groups = ["noname"]
+evidence_ref = "g15_noname:game.field.net_conn_node.client_id"
+
+[[binding]]
+name = "game.field.net_conn_node.decoder"
+kind = "field"
+value = 0x20
+groups = ["noname"]
+evidence_ref = "g15_noname:game.field.net_conn_node.decoder"

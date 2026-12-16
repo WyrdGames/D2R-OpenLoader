@@ -1,0 +1,16 @@
+# PRIVATE PV-BIND export thunks (g46) for image key d2r-91923-clean: game.const.export_thunk.<Export> is the image offset of the game's jmp [IAT] thunk into that D2RCore export; the op-engine replay forwards a recorded stat-list callback at that offset to the compat export. A thunk is never a fn binding.
+
+schema = "olp-bindings/1"
+
+[image]
+key = "d2r-91923-clean"
+time_date_stamp = 0x6ab3782c
+size_of_image = 0x05643000
+image_base = 0x140000000
+
+[[binding]]
+name = "game.const.export_thunk.OnWideServerStatChanged"
+kind = "const"
+value = 0x46fdd0
+groups = ["widestats"]
+evidence_ref = "g46_callback_forward:game.const.export_thunk.OnWideServerStatChanged"

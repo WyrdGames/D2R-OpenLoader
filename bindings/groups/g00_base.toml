@@ -1,0 +1,367 @@
+# PRIVATE PV-BIND base fragment (G01 handoff, shared names, host.* entries, DC-4 stubs) for image key d2r-91923-clean; tools/merge_groups.py merges it first. Schema and evidence key in ../README.md.
+
+schema = "olp-bindings/1"
+
+[image]
+key = "d2r-91923-clean"
+time_date_stamp = 0x69a774a9
+size_of_image = 0x03e27000
+image_base = 0x140000000
+olpatch_sha256 = "cc5d8a291494e69ddc1cb1ccc9409a62f675bb87e8c19c96d6ad7e8fcd56b731"
+
+# ── G01 handoff ─────────────────────────────────────────────────────────────
+
+[[binding]]
+name = "game.fn.run_binders"
+kind = "fn"
+host = "olp.run_binders"
+groups = ["handoff"]
+evidence_ref = "g00_base:game.fn.run_binders"
+
+[[binding]]
+name = "game.const.expected_build_stamp"
+kind = "const"
+value = 0x69a774a9
+groups = ["handoff"]
+evidence_ref = "g00_base:game.const.expected_build_stamp"
+
+# ── Unit lookups ────────────────────────────────────────────────────────────
+
+[[binding]]
+name = "game.fn.find_unit"
+kind = "fn"
+rva = 0x48fe80
+groups = ["combat"]
+evidence_ref = "g00_base:game.fn.find_unit"
+
+[[binding]]
+name = "game.fn.server_find_unit"
+kind = "fn"
+rva = 0x48fe80
+groups = ["world"]
+evidence_ref = "g00_base:game.fn.server_find_unit"
+
+[[binding]]
+name = "game.fn.client_find_unit"
+kind = "fn"
+rva = 0x09a5d0
+groups = ["items", "world"]
+evidence_ref = "g00_base:game.fn.client_find_unit"
+
+[[binding]]
+name = "game.fn.client_local_player_index"
+kind = "fn"
+rva = 0x08b2d0
+groups = ["items", "noname"]
+evidence_ref = "g00_base:game.fn.client_local_player_index"
+
+[[binding]]
+name = "game.fn.client_player_by_index"
+kind = "fn"
+rva = 0x09a480
+groups = ["items", "noname"]
+evidence_ref = "g00_base:game.fn.client_player_by_index"
+
+[[binding]]
+name = "game.fn.unit_has_state"
+kind = "fn"
+rva = 0x3351b0
+groups = ["combat", "items", "world"]
+evidence_ref = "g00_base:game.fn.unit_has_state"
+
+[[binding]]
+name = "game.fn.unit_game"
+kind = "fn"
+rva = 0x48ff00
+groups = ["combat"]
+evidence_ref = "g00_base:game.fn.unit_game"
+
+# ── Items and inventory ─────────────────────────────────────────────────────
+
+[[binding]]
+name = "game.fn.item_is_type"
+kind = "fn"
+rva = 0x373890
+groups = ["pluginsdk", "items"]
+evidence_ref = "g00_base:game.fn.item_is_type"
+
+[[binding]]
+name = "game.fn.item_get_location"
+kind = "fn"
+rva = 0x382d20
+groups = ["items"]
+evidence_ref = "g00_base:game.fn.item_get_location"
+
+[[binding]]
+name = "game.fn.inventory_get_cursor_item"
+kind = "fn"
+rva = 0x388a70
+groups = ["items"]
+evidence_ref = "g00_base:game.fn.inventory_get_cursor_item"
+
+[[binding]]
+name = "game.fn.get_data_tables"
+kind = "fn"
+rva = 0x300a90
+groups = ["combat", "pluginsdk", "tables", "world"]
+evidence_ref = "g00_base:game.fn.get_data_tables"
+
+[[binding]]
+name = "game.const.item_location_size"
+kind = "const"
+value = 0x10
+groups = ["items"]
+evidence_ref = "g00_base:game.const.item_location_size"
+
+[[binding]]
+name = "game.field.item_location.kind"
+kind = "field"
+value = 0x0
+groups = ["items"]
+evidence_ref = "g00_base:game.field.item_location.kind"
+
+[[binding]]
+name = "game.field.item_location.page"
+kind = "field"
+value = 0x4
+groups = ["items"]
+evidence_ref = "g00_base:game.field.item_location.page"
+
+[[binding]]
+name = "game.field.item_location.x"
+kind = "field"
+value = 0x8
+groups = ["items"]
+evidence_ref = "g00_base:game.field.item_location.x"
+
+[[binding]]
+name = "game.field.item_location.y"
+kind = "field"
+value = 0xa
+groups = ["items"]
+evidence_ref = "g00_base:game.field.item_location.y"
+
+[[binding]]
+name = "game.field.item_location.body_location"
+kind = "field"
+value = 0xc
+groups = ["items"]
+evidence_ref = "g00_base:game.field.item_location.body_location"
+
+[[binding]]
+name = "game.field.item_data.quality"
+kind = "field"
+value = 0x0
+groups = ["combat", "items", "tables"]
+evidence_ref = "g00_base:game.field.item_data.quality"
+
+[[binding]]
+name = "game.field.item_data.flags"
+kind = "field"
+value = 0x18
+groups = ["combat", "items"]
+evidence_ref = "g00_base:game.field.item_data.flags"
+
+[[binding]]
+name = "game.field.item_data.item_level"
+kind = "field"
+value = 0x38
+groups = ["combat"]
+evidence_ref = "g00_base:game.field.item_data.item_level"
+
+[[binding]]
+name = "game.field.item_data.page"
+kind = "field"
+value = 0x55
+groups = ["items"]
+evidence_ref = "g00_base:game.field.item_data.page"
+
+[[binding]]
+name = "game.field.item_data.owner_inventory"
+kind = "field"
+value = 0xa0
+groups = ["items"]
+evidence_ref = "g00_base:game.field.item_data.owner_inventory"
+
+[[binding]]
+name = "game.field.inventory.owner"
+kind = "field"
+value = 0x8
+groups = ["items"]
+evidence_ref = "g00_base:game.field.inventory.owner"
+
+# ── Unit layout and kinds ───────────────────────────────────────────────────
+
+[[binding]]
+name = "game.field.unit.kind"
+kind = "field"
+value = 0x0
+groups = ["combat", "network"]
+evidence_ref = "g00_base:game.field.unit.kind"
+
+[[binding]]
+name = "game.field.unit_kind"
+kind = "field"
+value = 0x0
+groups = ["pluginsdk"]
+evidence = "same field as game.field.unit.kind (unit +0x00 i32 type); compat pluginsdk reads it 32 bits wide (public branch w3/unit-kind-width)"
+
+[[binding]]
+name = "game.field.unit.id"
+kind = "field"
+value = 0x8
+groups = ["combat", "items", "network", "noname", "world"]
+evidence_ref = "g00_base:game.field.unit.id"
+
+[[binding]]
+name = "game.field.unit.mode"
+kind = "field"
+value = 0xc
+groups = ["combat"]
+evidence_ref = "g00_base:game.field.unit.mode"
+
+[[binding]]
+name = "game.field.unit.data"
+kind = "field"
+value = 0x10
+groups = ["combat", "items", "network", "noname", "tables", "world"]
+evidence_ref = "g00_base:game.field.unit.data"
+
+[[binding]]
+name = "game.const.unit_kind_player"
+kind = "const"
+value = 0
+groups = ["combat", "network", "pluginsdk", "world"]
+evidence_ref = "g00_base:game.const.unit_kind_player"
+
+[[binding]]
+name = "game.const.unit_kind_item"
+kind = "const"
+value = 4
+groups = ["combat", "pluginsdk"]
+evidence_ref = "g00_base:game.const.unit_kind_item"
+
+[[binding]]
+name = "game.const.unit_type_player"
+kind = "const"
+value = 0
+groups = ["items"]
+evidence_ref = "g00_base:game.const.unit_type_player"
+
+[[binding]]
+name = "game.const.unit_type_item"
+kind = "const"
+value = 4
+groups = ["items"]
+evidence_ref = "g00_base:game.const.unit_type_item"
+
+# ── Host backend addresses (not queried by the compat core; for ol_private_host) ──
+
+[[binding]]
+name = "host.session.global"
+kind = "var"
+rva = 0x23dc530
+groups = []
+evidence_ref = "g00_base:host.session.global"
+
+[[binding]]
+name = "host.session.role"
+kind = "field"
+value = 0x14
+groups = []
+evidence_ref = "g00_base:host.session.role"
+
+[[binding]]
+name = "host.session.role_offline"
+kind = "const"
+value = 1
+groups = []
+evidence_ref = "g00_base:host.session.role_offline"
+
+[[binding]]
+name = "host.client.local_global"
+kind = "var"
+rva = 0x2a23400
+groups = []
+evidence_ref = "g00_base:host.client.local_global"
+
+[[binding]]
+name = "host.client.session_token"
+kind = "field"
+value = 0x2e0
+groups = []
+evidence_ref = "g00_base:host.client.session_token"
+
+# ── DC-4 policy: network-facing core interfaces stay unbound (off) ──────────
+
+[[stub]]
+name = "core.portmap.listener_ready"
+policy = "off"
+groups = ["network"]
+reason = "DC-4: no UPnP/port mapping; network.cpp null-checks"
+
+[[stub]]
+name = "core.portmap.invalidate"
+policy = "off"
+groups = ["network"]
+reason = "DC-4: no UPnP/port mapping; network.cpp null-checks"
+
+[[stub]]
+name = "core.portmap.release"
+policy = "off"
+groups = ["network"]
+reason = "DC-4: no UPnP/port mapping; network.cpp null-checks"
+
+[[stub]]
+name = "core.hostlaunch.stop_and_clear"
+policy = "off"
+groups = ["network"]
+reason = "DC-4: no hosted launch; network.cpp null-checks"
+
+[[stub]]
+name = "core.hostui.reset"
+policy = "off"
+groups = ["network"]
+reason = "DC-4: no hosting UI; network.cpp null-checks"
+
+[[stub]]
+name = "core.channel.send_large_gameplay_packet"
+policy = "off"
+groups = ["network"]
+reason = "DC-4: no side channel; network.cpp null-checks"
+
+[[stub]]
+name = "core.packets.thread_record"
+policy = "off"
+groups = ["network"]
+reason = "DC-4: no packet logging; network.cpp null-checks"
+
+[[stub]]
+name = "core.packets.log_reader_stop"
+policy = "off"
+groups = ["network"]
+reason = "DC-4: no packet logging; only reached through core.packets.thread_record"
+
+[[stub]]
+name = "core.net.ui_pump"
+policy = "off"
+groups = ["ui"]
+reason = "DC-4: no core network pump; ui_exports.cpp null-checks"
+
+[[stub]]
+name = "core.net.ui_pump_requested"
+policy = "off"
+groups = ["ui"]
+reason = "DC-4: no core network pump; ui_exports.cpp null-checks"
+
+[[stub]]
+name = "core.config.automatic_port_mapping"
+policy = "off"
+groups = ["noname"]
+reason = "DC-4: no port mapping; noname.cpp caches the pointer but never reads it"
+
+[[stub]]
+name = "core.config.game_port"
+policy = "off"
+groups = ["noname"]
+reason = "DC-4: game port setting unused; noname.cpp caches the pointer but never reads it"

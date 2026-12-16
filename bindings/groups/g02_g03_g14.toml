@@ -1,0 +1,549 @@
+# PRIVATE PV-BIND lane PV-BIND-G02-G03 (G02 pluginsdk, G03 kernel32, G14 other) for image key d2r-91923-clean.
+# Merged into d2r-91923-clean.toml by the coordinator; schema and evidence key in ../README.md.
+# Provenance and held-name notes live in bindings/evidence/g02_g03_g14.notes.md.
+
+schema = "olp-bindings/1"
+
+[image]
+key = "d2r-91923-clean"
+time_date_stamp = 0x6ab3782c
+size_of_image = 0x05643000
+image_base = 0x140000000
+
+# ── G02 pluginsdk: SDK exports 3, 13, 14 ──────────────────────────────────────
+
+[[binding]]
+name = "game.var.debug_disabled"
+kind = "var"
+rva = 0x2a96102
+groups = ["combat", "console", "noname", "pluginsdk", "ui", "world"]
+evidence_ref = "g02_g03_g14:game.var.debug_disabled"
+
+[[binding]]
+name = "game.var.client_session"
+kind = "var"
+rva = 0x2a23400
+groups = ["pluginsdk"]
+evidence_ref = "g02_g03_g14:game.var.client_session"
+
+[[binding]]
+name = "game.field.client_session_active_game"
+kind = "field"
+value = 0x2e0
+groups = ["pluginsdk"]
+evidence_ref = "g02_g03_g14:game.field.client_session_active_game"
+
+[[binding]]
+name = "game.fn.get_cheats_enabled"
+kind = "fn"
+rva = 0x4179b0
+groups = ["pluginsdk"]
+evidence_ref = "g02_g03_g14:game.fn.get_cheats_enabled"
+
+[[binding]]
+name = "game.fn.set_cheats_enabled"
+kind = "fn"
+rva = 0x4179c0
+groups = ["pluginsdk", "noname"]
+evidence_ref = "g02_g03_g14:game.fn.set_cheats_enabled"
+
+
+# ── G02 pluginsdk: GetLevelIdFromUnit / GetLevelIdFromRoomContext (2000, 2001) ───
+
+[[binding]]
+name = "game.const.unit_kinds_static_path"
+kind = "const"
+value = 0x34
+groups = ["pluginsdk"]
+evidence_ref = "g02_g03_g14:game.const.unit_kinds_static_path"
+
+[[binding]]
+name = "game.field.unit_path"
+kind = "field"
+value = 0x38
+groups = ["pluginsdk"]
+evidence_ref = "g02_g03_g14:game.field.unit_path"
+
+[[binding]]
+name = "game.field.static_path_room"
+kind = "field"
+value = 0
+groups = ["pluginsdk"]
+evidence_ref = "g02_g03_g14:game.field.static_path_room"
+
+[[binding]]
+name = "game.field.dynamic_path_room"
+kind = "field"
+value = 0x20
+groups = ["pluginsdk"]
+evidence_ref = "g02_g03_g14:game.field.dynamic_path_room"
+
+[[binding]]
+name = "game.field.room_detail"
+kind = "field"
+value = 0x18
+groups = ["pluginsdk"]
+evidence_ref = "g02_g03_g14:game.field.room_detail"
+
+[[binding]]
+name = "game.field.room_detail_level"
+kind = "field"
+value = 0x90
+groups = ["pluginsdk"]
+evidence_ref = "g02_g03_g14:game.field.room_detail_level"
+
+[[binding]]
+name = "game.field.level_id"
+kind = "field"
+value = 0x1f8
+groups = ["pluginsdk"]
+evidence_ref = "g02_g03_g14:game.field.level_id"
+
+
+# ── G02 pluginsdk: GetItemHandednessForUnit / CanEquipItemPair (2002, 2003) ───
+
+[[binding]]
+name = "game.field.unit_game_version"
+kind = "field"
+value = 0x1bd
+groups = ["pluginsdk"]
+evidence_ref = "g02_g03_g14:game.field.unit_game_version"
+
+[[binding]]
+name = "game.field.unit_class_id"
+kind = "field"
+value = 4
+groups = ["pluginsdk"]
+evidence_ref = "g02_g03_g14:game.field.unit_class_id"
+
+[[binding]]
+name = "game.field.unit_player_class"
+kind = "field"
+value = 4
+groups = ["pluginsdk"]
+evidence_ref = "g02_g03_g14:game.field.unit_player_class"
+
+[[binding]]
+name = "game.fn.get_item_record"
+kind = "fn"
+rva = 0x314110
+groups = ["pluginsdk", "tables"]
+evidence_ref = "g02_g03_g14:game.fn.get_item_record"
+
+[[binding]]
+name = "game.field.item_record_two_handed"
+kind = "field"
+value = 0x12b
+groups = ["pluginsdk"]
+evidence_ref = "g02_g03_g14:game.field.item_record_two_handed"
+
+[[binding]]
+name = "game.field.item_record_one_or_two_handed"
+kind = "field"
+value = 0x14d
+groups = ["pluginsdk"]
+evidence_ref = "g02_g03_g14:game.field.item_record_one_or_two_handed"
+
+[[binding]]
+name = "game.const.class_charstats_offhand"
+kind = "const"
+value = 7
+groups = ["pluginsdk"]
+evidence_ref = "g02_g03_g14:game.const.class_charstats_offhand"
+
+[[binding]]
+name = "game.const.itemtype_charstats_offhand"
+kind = "const"
+value = 0x2e
+groups = ["pluginsdk"]
+evidence_ref = "g02_g03_g14:game.const.itemtype_charstats_offhand"
+
+[[binding]]
+name = "game.const.class_one_or_two_hand"
+kind = "const"
+value = 4
+groups = ["pluginsdk"]
+evidence_ref = "g02_g03_g14:game.const.class_one_or_two_hand"
+
+[[binding]]
+name = "game.const.itemtype_weapon"
+kind = "const"
+value = 0x2d
+groups = ["pluginsdk"]
+evidence_ref = "g02_g03_g14:game.const.itemtype_weapon"
+
+[[binding]]
+name = "game.const.body_locations_hands"
+kind = "const"
+value = 0x1830
+groups = ["pluginsdk"]
+evidence_ref = "g02_g03_g14:game.const.body_locations_hands"
+
+[[binding]]
+name = "game.const.class_dual_wield_any"
+kind = "const"
+value = 4
+groups = ["pluginsdk"]
+evidence_ref = "g02_g03_g14:game.const.class_dual_wield_any"
+
+[[binding]]
+name = "game.const.class_dual_wield_same_type"
+kind = "const"
+value = 6
+groups = ["pluginsdk"]
+evidence_ref = "g02_g03_g14:game.const.class_dual_wield_same_type"
+
+[[binding]]
+name = "game.const.itemtype_dual_wield_same"
+kind = "const"
+value = 0x44
+groups = ["pluginsdk"]
+evidence_ref = "g02_g03_g14:game.const.itemtype_dual_wield_same"
+
+[[binding]]
+name = "game.const.unit_kind_monster"
+kind = "const"
+value = 1
+groups = ["combat", "noname", "pluginsdk"]
+evidence_ref = "g02_g03_g14:game.const.unit_kind_monster"
+
+[[binding]]
+name = "game.field.itemtype_record_ammo_type"
+kind = "field"
+value = 0xc
+groups = ["pluginsdk"]
+evidence_ref = "g02_g03_g14:game.field.itemtype_record_ammo_type"
+
+[[binding]]
+name = "game.field.itemtype_record_launcher_type"
+kind = "field"
+value = 0xe
+groups = ["pluginsdk"]
+evidence_ref = "g02_g03_g14:game.field.itemtype_record_launcher_type"
+
+[[binding]]
+name = "game.field.monster_record_hand_itemtype_primary"
+kind = "field"
+value = 0x80
+groups = ["pluginsdk"]
+evidence_ref = "g02_g03_g14:game.field.monster_record_hand_itemtype_primary"
+
+[[binding]]
+name = "game.field.monster_record_hand_itemtype_secondary"
+kind = "field"
+value = 0x82
+groups = ["pluginsdk"]
+evidence_ref = "g02_g03_g14:game.field.monster_record_hand_itemtype_secondary"
+
+
+# ── G02 pluginsdk: GenerateUnitCastId / SetUnitCastId / TryGetMonumodConstant (2004-2006) ───
+
+[[binding]]
+name = "game.field.game_cast_group_counter"
+kind = "field"
+value = 0x16c
+groups = ["pluginsdk"]
+evidence_ref = "g02_g03_g14:game.field.game_cast_group_counter"
+
+[[binding]]
+name = "game.field.unit_cast_id"
+kind = "field"
+value = 0x12c
+groups = ["pluginsdk"]
+evidence_ref = "g02_g03_g14:game.field.unit_cast_id"
+
+[[binding]]
+name = "game.field.data_tables_monumod_row_count"
+kind = "field"
+value = 0x1450
+groups = ["pluginsdk"]
+evidence_ref = "g02_g03_g14:game.field.data_tables_monumod_row_count"
+
+[[binding]]
+name = "game.field.data_tables_monumod_rows"
+kind = "field"
+value = 0x1448
+groups = ["pluginsdk"]
+evidence_ref = "g02_g03_g14:game.field.data_tables_monumod_rows"
+
+[[binding]]
+name = "game.const.monumod_row_stride"
+kind = "const"
+value = 0x20
+groups = ["pluginsdk"]
+evidence_ref = "g02_g03_g14:game.const.monumod_row_stride"
+
+[[binding]]
+name = "game.field.monumod_row_value"
+kind = "field"
+value = 0x1c
+groups = ["pluginsdk"]
+evidence_ref = "g02_g03_g14:game.field.monumod_row_value"
+
+
+# ── G02 pluginsdk: CastAmplifyDamage (2007) ───────────────────────────────────
+
+[[binding]]
+name = "game.field.game_version"
+kind = "field"
+value = 0x106
+groups = ["pluginsdk"]
+evidence_ref = "g02_g03_g14:game.field.game_version"
+
+[[binding]]
+name = "game.field.unit_monster_data"
+kind = "field"
+value = 0x10
+groups = ["pluginsdk"]
+evidence_ref = "g02_g03_g14:game.field.unit_monster_data"
+
+[[binding]]
+name = "game.field.monster_data_flags"
+kind = "field"
+value = 0x1a
+groups = ["pluginsdk"]
+evidence_ref = "g02_g03_g14:game.field.monster_data_flags"
+
+[[binding]]
+name = "game.const.monster_flags_no_amplify"
+kind = "const"
+value = 0x410
+groups = ["pluginsdk"]
+evidence_ref = "g02_g03_g14:game.const.monster_flags_no_amplify"
+
+[[binding]]
+name = "game.const.monster_flag_alt_chance"
+kind = "const"
+value = 0x800
+groups = ["pluginsdk"]
+evidence_ref = "g02_g03_g14:game.const.monster_flag_alt_chance"
+
+[[binding]]
+name = "game.const.monumod_row_amplify_chance"
+kind = "const"
+value = 0x22
+groups = ["pluginsdk"]
+evidence_ref = "g02_g03_g14:game.const.monumod_row_amplify_chance"
+
+[[binding]]
+name = "game.const.monumod_row_amplify_chance_alt"
+kind = "const"
+value = 0x23
+groups = ["pluginsdk"]
+evidence_ref = "g02_g03_g14:game.const.monumod_row_amplify_chance_alt"
+
+[[binding]]
+name = "game.const.stat_level"
+kind = "const"
+value = 0xc
+groups = ["pluginsdk", "combat"]
+evidence_ref = "g02_g03_g14:game.const.stat_level"
+
+[[binding]]
+name = "game.fn.get_skill_record"
+kind = "fn"
+rva = 0x097790
+groups = ["pluginsdk", "combat"]
+evidence_ref = "g02_g03_g14:game.fn.get_skill_record"
+
+[[binding]]
+name = "game.const.skill_amplify_damage"
+kind = "const"
+value = 0x42
+groups = ["pluginsdk"]
+evidence_ref = "g02_g03_g14:game.const.skill_amplify_damage"
+
+[[binding]]
+name = "game.field.skill_record_radius_param"
+kind = "field"
+value = 0x84
+groups = ["pluginsdk"]
+evidence_ref = "g02_g03_g14:game.field.skill_record_radius_param"
+
+[[binding]]
+name = "game.fn.eval_skill_param"
+kind = "fn"
+rva = 0x3b5160
+groups = ["pluginsdk"]
+evidence_ref = "g02_g03_g14:game.fn.eval_skill_param"
+
+[[binding]]
+name = "game.fn.apply_curse_in_radius"
+kind = "fn"
+rva = 0x4346f0
+groups = ["pluginsdk"]
+evidence_ref = "g02_g03_g14:game.fn.apply_curse_in_radius"
+
+[[binding]]
+name = "game.const.curse_apply_mode"
+kind = "const"
+value = 3
+groups = ["pluginsdk"]
+evidence_ref = "g02_g03_g14:game.const.curse_apply_mode"
+
+
+# ── G14 other: ReadPlayerFormatStatId (1229) ──────────────────────────────────
+
+[[binding]]
+name = "game.fn.bit_reader_read"
+kind = "fn"
+rva = 0xa1b6c0
+groups = ["other"]
+evidence_ref = "g02_g03_g14:game.fn.bit_reader_read"
+
+[[binding]]
+name = "game.field.bit_reader.overflow"
+kind = "field"
+value = 0x20
+groups = ["other"]
+evidence_ref = "g02_g03_g14:game.field.bit_reader.overflow"
+
+[[binding]]
+name = "game.const.player_stat_id_terminator"
+kind = "const"
+value = 0x1ff
+groups = ["other"]
+evidence_ref = "g02_g03_g14:game.const.player_stat_id_terminator"
+
+
+# ── G14 other: PlaceSecondaryBorderGroup (1355) ───────────────────────────────
+
+[[binding]]
+name = "game.field.outdoor_ctx.level"
+kind = "field"
+value = 0
+groups = ["other"]
+evidence_ref = "g02_g03_g14:game.field.outdoor_ctx.level"
+
+[[binding]]
+name = "game.field.outdoor_ctx.grid"
+kind = "field"
+value = 8
+groups = ["other"]
+evidence_ref = "g02_g03_g14:game.field.outdoor_ctx.grid"
+
+[[binding]]
+name = "game.field.outdoor_ctx.mode"
+kind = "field"
+value = 0x28
+groups = ["other"]
+evidence_ref = "g02_g03_g14:game.field.outdoor_ctx.mode"
+
+[[binding]]
+name = "game.const.outdoor_ctx_mode_adjusted"
+kind = "const"
+value = 1
+groups = ["other"]
+evidence_ref = "g02_g03_g14:game.const.outdoor_ctx_mode_adjusted"
+
+[[binding]]
+name = "game.field.level.layout_flags"
+kind = "field"
+value = 0x18
+groups = ["other"]
+evidence_ref = "g02_g03_g14:game.field.level.layout_flags"
+
+[[binding]]
+name = "game.const.border_layout_adjust_mask"
+kind = "const"
+value = 0xc
+groups = ["other"]
+evidence_ref = "g02_g03_g14:game.const.border_layout_adjust_mask"
+
+[[binding]]
+name = "game.field.border_group.span"
+kind = "field"
+value = 0x4c
+groups = ["other"]
+evidence_ref = "g02_g03_g14:game.field.border_group.span"
+
+[[binding]]
+name = "game.field.border_group.remaining"
+kind = "field"
+value = 0x44
+groups = ["other"]
+evidence_ref = "g02_g03_g14:game.field.border_group.remaining"
+
+[[binding]]
+name = "game.field.border_preset.width"
+kind = "field"
+value = 8
+groups = ["other"]
+evidence_ref = "g02_g03_g14:game.field.border_preset.width"
+
+[[binding]]
+name = "game.field.border_preset.height"
+kind = "field"
+value = 0xc
+groups = ["other"]
+evidence_ref = "g02_g03_g14:game.field.border_preset.height"
+
+[[binding]]
+name = "game.field.border_preset.variant_count"
+kind = "field"
+value = 0x14
+groups = ["other"]
+evidence_ref = "g02_g03_g14:game.field.border_preset.variant_count"
+
+[[binding]]
+name = "game.field.outdoor_grid.width"
+kind = "field"
+value = 8
+groups = ["other"]
+evidence_ref = "g02_g03_g14:game.field.outdoor_grid.width"
+
+[[binding]]
+name = "game.field.outdoor_grid.height"
+kind = "field"
+value = 0xc
+groups = ["other"]
+evidence_ref = "g02_g03_g14:game.field.outdoor_grid.height"
+
+[[binding]]
+name = "game.field.level.seed"
+kind = "field"
+value = 0x1e4
+groups = ["world", "other"]
+evidence_ref = "g02_g03_g14:game.field.level.seed"
+
+[[binding]]
+name = "game.const.seed_multiplier"
+kind = "const"
+value = 0x6ac690c5
+groups = ["combat", "world", "other"]
+evidence_ref = "g02_g03_g14:game.const.seed_multiplier"
+
+[[binding]]
+name = "game.field.level.drlg_type"
+kind = "field"
+value = 0x1f8
+groups = ["other"]
+evidence_ref = "g02_g03_g14:game.field.level.drlg_type"
+
+[[binding]]
+name = "game.const.border_skip_drlg_min"
+kind = "const"
+value = 2
+groups = ["other"]
+evidence_ref = "g02_g03_g14:game.const.border_skip_drlg_min"
+
+[[binding]]
+name = "game.const.border_skip_drlg_max"
+kind = "const"
+value = 7
+groups = ["other"]
+evidence_ref = "g02_g03_g14:game.const.border_skip_drlg_max"
+
+[[binding]]
+name = "game.fn.outdoor_border_can_place"
+kind = "fn"
+rva = 0x3f5930
+groups = ["other"]
+evidence_ref = "g02_g03_g14:game.fn.outdoor_border_can_place"
+
+[[binding]]
+name = "game.fn.outdoor_border_place"
+kind = "fn"
+rva = 0x3f5b20
+groups = ["other"]
+evidence_ref = "g02_g03_g14:game.fn.outdoor_border_place"

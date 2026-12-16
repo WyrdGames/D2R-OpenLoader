@@ -1,0 +1,79 @@
+# PRIVATE PV-BIND lane client-pick for image key d2r-91923-clean: the wide-stat state send (1334/1335) and receive (1336). Inline state bitsets, the States row no-send bit, the States row getters, the client send function and the ItemStatCost send widths and send flag bits. Provenance in evidence/g47_state_send.evidence.toml.
+
+schema = "olp-bindings/1"
+
+[image]
+key = "d2r-91923-clean"
+time_date_stamp = 0x6ab3782c
+size_of_image = 0x05643000
+image_base = 0x140000000
+
+[[binding]]
+name = "game.field.StatList.activeStates"
+kind = "field"
+value = 0xaf0
+groups = ["widestats"]
+evidence_ref = "g47_state_send:game.field.StatList.activeStates"
+
+[[binding]]
+name = "game.field.StatesRow.flags"
+kind = "field"
+value = 0x10
+groups = ["widestats"]
+evidence_ref = "g47_state_send:game.field.StatesRow.flags"
+
+[[binding]]
+name = "game.const.states_flag_nosend"
+kind = "const"
+value = 0x1
+groups = ["widestats"]
+evidence_ref = "g47_state_send:game.const.states_flag_nosend"
+
+[[binding]]
+name = "game.fn.StatesRowCount"
+kind = "fn"
+rva = 0x2141a0
+groups = ["widestats"]
+evidence_ref = "g47_state_send:game.fn.StatesRowCount"
+
+[[binding]]
+name = "game.fn.StatesRow"
+kind = "fn"
+rva = 0x21b0c0
+groups = ["widestats"]
+evidence_ref = "g47_state_send:game.fn.StatesRow"
+
+[[binding]]
+name = "game.fn.send_to_client"
+kind = "fn"
+rva = 0x4817f0
+groups = ["widestats"]
+evidence_ref = "g47_state_send:game.fn.send_to_client"
+
+[[binding]]
+name = "game.field.ItemStatCost.sendBits"
+kind = "field"
+value = 0x8
+groups = ["widestats"]
+evidence_ref = "g47_state_send:game.field.ItemStatCost.sendBits"
+
+[[binding]]
+name = "game.field.ItemStatCost.sendParamBits"
+kind = "field"
+value = 0x9
+groups = ["widestats"]
+evidence_ref = "g47_state_send:game.field.ItemStatCost.sendParamBits"
+
+[[binding]]
+name = "game.const.isc_flag_send_other"
+kind = "const"
+value = 0x1
+groups = ["widestats"]
+evidence_ref = "g47_state_send:game.const.isc_flag_send_other"
+
+[[binding]]
+name = "game.const.isc_flag_client_refresh"
+kind = "const"
+value = 0x100
+groups = ["widestats"]
+evidence_ref = "g47_state_send:game.const.isc_flag_client_refresh"

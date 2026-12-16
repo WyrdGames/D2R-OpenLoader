@@ -1,0 +1,507 @@
+# PV-BIND group G23 (launch and session): D2R-OpenLoader branch w3/compat-launch-session, ordinals 1103/1066/1067
+# (frontend) and 108/109/110/210/216 (noname session.cpp). Sources: released clean-room specs char-launch.md, session.md,
+# launch-session-addendum.md, launch-session-addendum-2.md and DECISIONS.md, plus reads of the game image itself, plus d2rAI-toolkit address notes. No D2RCore or loader code was read.
+
+schema = "olp-bindings/1"
+
+[image]
+key = "d2r-91923-clean"
+time_date_stamp = 0x69a774a9
+size_of_image = 0x03e79000
+image_base = 0x140000000
+
+[[binding]]
+name = "game.fn.native_game_create"
+kind = "fn"
+rva = 0x4049d0
+groups = ["noname"]
+evidence_ref = "g23_launch_session:game.fn.native_game_create"
+
+[[binding]]
+name = "game.field.item_data.material_quantity"
+kind = "field"
+value = 0x9c
+groups = ["noname"]
+evidence_ref = "g23_launch_session:game.field.item_data.material_quantity"
+
+[[binding]]
+name = "game.fn.save_system_get"
+kind = "fn"
+rva = 0xa0bdf0
+groups = ["frontend"]
+evidence_ref = "g23_launch_session:game.fn.save_system_get"
+
+[[binding]]
+name = "game.fn.save_container_open"
+kind = "fn"
+rva = 0xa0c030
+groups = ["frontend"]
+evidence_ref = "g23_launch_session:game.fn.save_container_open"
+
+[[binding]]
+name = "game.fn.save_container_wait_ready"
+kind = "fn"
+rva = 0xe9e10
+groups = ["frontend"]
+evidence = "game image read: 0x1400e9e10 spin-acquires the SaveContainer CRITICAL_SECTION* stored at handle +0x00"
+
+[[binding]]
+name = "game.fn.save_handle_release"
+kind = "fn"
+rva = 0xead30
+groups = ["frontend"]
+evidence = "game image read: 0x1400ead30 is std::optional<SaveHandle>::reset(), decrementing the shared_ptr control block at +0x08 only when engaged byte +0x18 != 0 and clearing +0x18 without unlocking the CRITICAL_SECTION"
+
+[[binding]]
+name = "game.fn.savefile_write"
+kind = "fn"
+rva = 0xa1e220
+groups = ["frontend"]
+evidence_ref = "g23_launch_session:game.fn.savefile_write"
+
+[[binding]]
+name = "game.fn.widget_find_child"
+kind = "fn"
+rva = 0x855c90
+groups = ["frontend", "host"]
+evidence_ref = "g23_launch_session:game.fn.widget_find_child"
+
+[[binding]]
+name = "game.var.main_menu_panel_vtable"
+kind = "var"
+rva = 0x1d437d8
+groups = ["ui", "frontend"]
+evidence_ref = "g23_launch_session:game.var.main_menu_panel_vtable"
+
+[[binding]]
+name = "game.field.save_handle.container"
+kind = "field"
+value = 0x10
+groups = ["frontend"]
+evidence = "game image read: SaveHandle stores SaveContainer* at +0x10 (0x1409f7218, 0x1400e4f4c)"
+
+[[binding]]
+name = "game.field.save_handle.lock"
+kind = "field"
+value = 0x0
+groups = ["frontend"]
+evidence = "game image read: SaveHandle stores CRITICAL_SECTION* at +0x00 (0x1400e9e10, 0x1400e9c81)"
+
+[[binding]]
+name = "game.field.save_handle.engaged"
+kind = "field"
+value = 0x18
+groups = ["frontend"]
+evidence = "game image read: 0x1400ead30 checks and clears std::optional engaged byte at +0x18 before releasing refcount"
+
+[[binding]]
+name = "game.field.save_system.records"
+kind = "field"
+value = 0xa0
+groups = ["frontend"]
+evidence_ref = "g23_launch_session:game.field.save_system.records"
+
+[[binding]]
+name = "game.field.save_system.record_count"
+kind = "field"
+value = 0xa8
+groups = ["frontend"]
+evidence_ref = "g23_launch_session:game.field.save_system.record_count"
+
+[[binding]]
+name = "game.field.save_record.name"
+kind = "field"
+value = 0x0
+groups = ["frontend"]
+evidence_ref = "g23_launch_session:game.field.save_record.name"
+
+[[binding]]
+name = "game.field.save_record.files"
+kind = "field"
+value = 0x360
+groups = ["frontend"]
+evidence_ref = "g23_launch_session:game.field.save_record.files"
+
+[[binding]]
+name = "game.field.save_record.file_count"
+kind = "field"
+value = 0x368
+groups = ["frontend"]
+evidence_ref = "g23_launch_session:game.field.save_record.file_count"
+
+[[binding]]
+name = "game.field.savefile.data"
+kind = "field"
+value = 0x8
+groups = ["frontend"]
+evidence_ref = "g23_launch_session:game.field.savefile.data"
+
+[[binding]]
+name = "game.field.savefile.size"
+kind = "field"
+value = 0x10
+groups = ["frontend"]
+evidence_ref = "g23_launch_session:game.field.savefile.size"
+
+[[binding]]
+name = "game.field.savefile.name"
+kind = "field"
+value = 0x20
+groups = ["frontend"]
+evidence_ref = "g23_launch_session:game.field.savefile.name"
+
+[[binding]]
+name = "game.field.savefile.name_len"
+kind = "field"
+value = 0x28
+groups = ["frontend"]
+evidence_ref = "g23_launch_session:game.field.savefile.name_len"
+
+[[binding]]
+name = "game.field.savefile.kept"
+kind = "field"
+value = 0x58
+groups = ["frontend"]
+evidence_ref = "g23_launch_session:game.field.savefile.kept"
+
+[[binding]]
+name = "game.field.savefile.tag"
+kind = "field"
+value = 0x60
+groups = ["frontend"]
+evidence_ref = "g23_launch_session:game.field.savefile.tag"
+
+[[binding]]
+name = "game.field.frontend_character.appearance"
+kind = "field"
+value = 0x110
+groups = ["frontend"]
+evidence_ref = "g23_launch_session:game.field.frontend_character.appearance"
+
+[[binding]]
+name = "game.field.frontend_character.class"
+kind = "field"
+value = 0x120
+groups = ["frontend", "host"]
+evidence_ref = "g23_launch_session:game.field.frontend_character.class"
+
+[[binding]]
+name = "game.field.frontend_character.level"
+kind = "field"
+value = 0x121
+groups = ["frontend", "host"]
+evidence_ref = "g23_launch_session:game.field.frontend_character.level"
+
+[[binding]]
+name = "game.field.frontend_character.header_byte"
+kind = "field"
+value = 0x128
+groups = ["frontend"]
+evidence_ref = "g23_launch_session:game.field.frontend_character.header_byte"
+
+[[binding]]
+name = "game.const.save_handle_size"
+kind = "const"
+value = 0x20
+groups = ["frontend"]
+evidence = "game image read: 0x18-byte SaveHandle plus +0x18 engaged byte read/cleared by 0x1400ead30 (0x20-byte std::optional<SaveHandle>)"
+
+[[binding]]
+name = "game.const.save_system_slot_stride"
+kind = "const"
+value = 0x120
+groups = ["frontend"]
+evidence_ref = "g23_launch_session:game.const.save_system_slot_stride"
+
+[[binding]]
+name = "game.fn.ui_toggle_automap"
+kind = "fn"
+rva = 0x119d50
+groups = ["noname"]
+evidence_ref = "g23_launch_session:game.fn.ui_toggle_automap"
+
+[[binding]]
+name = "game.fn.ui_flag_get"
+kind = "fn"
+rva = 0xce500
+groups = ["noname"]
+evidence_ref = "g23_launch_session:game.fn.ui_flag_get"
+
+[[binding]]
+name = "game.fn.showitems_state_get"
+kind = "fn"
+rva = 0x1fae30
+groups = ["noname"]
+evidence_ref = "g23_launch_session:game.fn.showitems_state_get"
+
+[[binding]]
+name = "game.fn.showitems_state_set"
+kind = "fn"
+rva = 0x1fae90
+groups = ["noname"]
+evidence_ref = "g23_launch_session:game.fn.showitems_state_set"
+
+[[binding]]
+name = "game.fn.showitems_apply_panel"
+kind = "fn"
+rva = 0xce450
+groups = ["noname"]
+evidence_ref = "g23_launch_session:game.fn.showitems_apply_panel"
+
+[[binding]]
+name = "game.fn.setting_item_name_display"
+kind = "fn"
+rva = 0xe1780
+groups = ["noname"]
+evidence_ref = "g23_launch_session:game.fn.setting_item_name_display"
+
+[[binding]]
+name = "game.fn.setting_get_value"
+kind = "fn"
+rva = 0xd2e490
+groups = ["noname"]
+evidence_ref = "g23_launch_session:game.fn.setting_get_value"
+
+[[binding]]
+name = "game.var.debug_toggle.0"
+kind = "var"
+rva = 0x2359b20
+groups = ["noname"]
+evidence_ref = "g23_launch_session:game.var.debug_toggle.0"
+
+[[binding]]
+name = "game.var.debug_toggle.1"
+kind = "var"
+rva = 0x238cfda
+groups = ["noname"]
+evidence_ref = "g23_launch_session:game.var.debug_toggle.1"
+
+[[binding]]
+name = "game.var.debug_toggle.2"
+kind = "var"
+rva = 0x2a96100
+groups = ["noname"]
+evidence_ref = "g23_launch_session:game.var.debug_toggle.2"
+
+[[binding]]
+name = "game.var.debug_toggle.3"
+kind = "var"
+rva = 0x2a96101
+groups = ["noname"]
+evidence_ref = "g23_launch_session:game.var.debug_toggle.3"
+
+[[binding]]
+name = "game.var.debug_toggle.4"
+kind = "var"
+rva = 0x2a9e030
+groups = ["noname"]
+evidence_ref = "g23_launch_session:game.var.debug_toggle.4"
+
+[[binding]]
+name = "game.var.debug_toggle.5"
+kind = "var"
+rva = 0x2aa6200
+groups = ["noname"]
+evidence_ref = "g23_launch_session:game.var.debug_toggle.5"
+
+[[binding]]
+name = "game.var.debug_toggle.6"
+kind = "var"
+rva = 0x2aa6201
+groups = ["noname"]
+evidence_ref = "g23_launch_session:game.var.debug_toggle.6"
+
+[[binding]]
+name = "game.var.debug_toggle.7"
+kind = "var"
+rva = 0x2aa6a69
+groups = ["noname"]
+evidence_ref = "g23_launch_session:game.var.debug_toggle.7"
+
+[[binding]]
+name = "game.var.debug_toggle.8"
+kind = "var"
+rva = 0x2aa6a6a
+groups = ["noname"]
+evidence_ref = "g23_launch_session:game.var.debug_toggle.8"
+
+[[binding]]
+name = "game.var.debug_toggle.9"
+kind = "var"
+rva = 0x2aa6a6c
+groups = ["noname"]
+evidence_ref = "g23_launch_session:game.var.debug_toggle.9"
+
+[[binding]]
+name = "game.var.debug_toggle.10"
+kind = "var"
+rva = 0x2aa6a6d
+groups = ["noname"]
+evidence_ref = "g23_launch_session:game.var.debug_toggle.10"
+
+[[binding]]
+name = "game.var.debug_toggle.11"
+kind = "var"
+rva = 0x2aa6a6e
+groups = ["noname"]
+evidence_ref = "g23_launch_session:game.var.debug_toggle.11"
+
+[[binding]]
+name = "game.var.debug_toggle.12"
+kind = "var"
+rva = 0x2aa6a6f
+groups = ["noname"]
+evidence_ref = "g23_launch_session:game.var.debug_toggle.12"
+
+[[binding]]
+name = "game.var.debug_toggle.13"
+kind = "var"
+rva = 0x2aa6a70
+groups = ["noname"]
+evidence_ref = "g23_launch_session:game.var.debug_toggle.13"
+
+[[binding]]
+name = "game.var.debug_toggle.14"
+kind = "var"
+rva = 0x2aa6a71
+groups = ["noname"]
+evidence_ref = "g23_launch_session:game.var.debug_toggle.14"
+
+[[binding]]
+name = "game.var.debug_toggle.15"
+kind = "var"
+rva = 0x2aa6a72
+groups = ["noname"]
+evidence_ref = "g23_launch_session:game.var.debug_toggle.15"
+
+[[binding]]
+name = "game.var.debug_toggle.16"
+kind = "var"
+rva = 0x2aaea9c
+groups = ["noname"]
+evidence_ref = "g23_launch_session:game.var.debug_toggle.16"
+
+[[binding]]
+name = "game.var.debug_toggle.17"
+kind = "var"
+rva = 0x2aaeaa4
+groups = ["noname"]
+evidence_ref = "g23_launch_session:game.var.debug_toggle.17"
+
+[[binding]]
+name = "game.var.debug_toggle.18"
+kind = "var"
+rva = 0x2aaeaa8
+groups = ["noname"]
+evidence_ref = "g23_launch_session:game.var.debug_toggle.18"
+
+[[binding]]
+name = "game.var.debug_toggle.19"
+kind = "var"
+rva = 0x2aaeaa9
+groups = ["noname"]
+evidence_ref = "g23_launch_session:game.var.debug_toggle.19"
+
+[[stub]]
+name = "game.fn.ui_set_enabled"
+policy = "off"
+groups = ["frontend"]
+reason = "main-menu tick: the released addenda name no game routine for this step. Unbound: the load-failed modal logs an ERROR and the launch buttons are left as the game sets them"
+
+[[binding]]
+name = "game.field.unit.kind"
+kind = "field"
+value = 0x0
+groups = ["noname"]
+evidence_ref = "g23_launch_session:game.field.unit.kind"
+
+[[binding]]
+name = "game.fn.ui_show_confirmation_modal"
+kind = "fn"
+rva = 0x847c40
+groups = ["frontend"]
+evidence = "released launch-modal-209.md 1.2: the only game function using OpenPanel, PanelManager, ConfirmationModal, Prompt, Confirm and Dismiss together; 11 callers; three texts in rcx, rdx, r8, messages in r9 and the 5th argument, flag 6th"
+
+[[binding]]
+name = "game.fn.ui_message_build"
+kind = "fn"
+rva = 0xbf8f0
+groups = ["frontend"]
+evidence = "released launch-modal-209.md 1.3 (B): (out, target token, command token) copies both tokens, nulls +0x110, sets +0x118 and returns out; 34 callers, mostly key-command setup. Not named ui_message_init, which items calls with one argument"
+
+[[binding]]
+name = "game.fn.ui_name_token_init"
+kind = "fn"
+rva = 0xbffa0
+groups = ["frontend"]
+evidence = "released launch-modal-209.md 1.3 (B1): (out, name) zeroes 0x88 bytes, FNV-1a interned-name lookup with assert, copies up to 127 characters, returns out; 102 callers"
+
+[[binding]]
+name = "game.fn.ui_free_block"
+kind = "fn"
+rva = 0x84bba0
+groups = ["frontend"]
+evidence = "released launch-modal-209.md 1.3 (B2): (slot, block) ignores rcx and frees rdx through the global allocator; the confirmation modal routine frees its message argument with it. Not named mem_free, whose contract takes one argument"
+
+[[binding]]
+name = "game.const.ui_name_token_size"
+kind = "const"
+value = 0x88
+groups = ["frontend"]
+evidence = "released launch-modal-209.md 1.3: name token size, matches the token builder"
+
+[[binding]]
+name = "game.const.ui_message_size"
+kind = "const"
+value = 0x120
+groups = ["frontend"]
+evidence = "released launch-modal-209.md 1.3: UI message size"
+
+[[binding]]
+name = "game.field.ui_message.argument"
+kind = "field"
+value = 0x110
+groups = ["frontend"]
+evidence = "released launch-modal-209.md 1.3: argument string pointer, nulled by the message builder and freed by the caller"
+
+[[binding]]
+name = "game.field.widget.children"
+kind = "field"
+value = 0x58
+groups = ["frontend"]
+evidence = "released launch-modal-209.md 1.1 draw order: the root child array, same value as the ui group entry"
+
+[[binding]]
+name = "game.field.widget.children_count"
+kind = "field"
+value = 0x60
+groups = ["frontend"]
+evidence = "released launch-modal-209.md 1.1 draw order: the root child count, same value as the ui group entry"
+
+[[binding]]
+name = "game.fn.key_show_items"
+kind = "fn"
+rva = 0x11b460
+groups = ["noname"]
+evidence = "released launch-session-addendum-2.md (a): the show-items key command; takes no arguments and tail-calls the shared handler"
+
+[[binding]]
+name = "game.var.client_session"
+kind = "var"
+rva = 0x2a23400
+groups = ["noname"]
+evidence = "released launch-session-addendum.md 2: the client session precondition of the 108 re-apply; same value as the pluginsdk entry"
+
+[[binding]]
+name = "game.field.client_session_active_game"
+kind = "field"
+value = 0x2e0
+groups = ["noname"]
+evidence = "released launch-session-addendum.md 2: the session active game pointer, read inline by the game; same value as the pluginsdk entry"
+
+[[binding]]
+name = "game.field.widget.active"
+kind = "field"
+value = 0x50
+groups = ["frontend"]
+evidence = "released launch-modal-209.md: the launch gate needs the 1002 walk that reaches the main menu; same value as the ui group entry"

@@ -1,0 +1,10 @@
+# PRIVATE PV-BIND lane: the game's per-item repair price function that widestats ordinal 1340 calls.
+
+schema = "olp-bindings/1"
+
+[[binding]]
+name = "game.fn.ItemRepairCost"
+kind = "fn"
+rva = 0x36f0c0
+groups = ["widestats"]
+evidence_ref = "g33_repair_cost:game.fn.ItemRepairCost"

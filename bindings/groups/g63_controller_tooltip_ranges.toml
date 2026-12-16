@@ -1,0 +1,23 @@
+# Game-image-verified controller held-RT stat-range tooltip bindings for d2r-91923-clean.
+
+schema = "olp-bindings/1"
+
+[image]
+key = "d2r-91923-clean"
+time_date_stamp = 0x6ab3782c
+size_of_image = 0x05643000
+image_base = 0x140000000
+
+[[binding]]
+name = "game.fn.input_controller_button_down"
+kind = "fn"
+rva = 0x13ca70
+groups = ["items"]
+evidence = "d2r-91923-clean.exe 0x14013ca70: bool __fastcall(void* input_mgr, uint32_t controller_index, uint32_t button_mask); bounds-checks controller_index < 8, indexes input_mgr + controller_index * 0x1c8, Murmur3-hashes button_mask into held-button bucket chain, returns setne al. Prologue 48 89 5c 24 10 48 89 74 24 18 57 48 83 ec 20 8b."
+
+[[binding]]
+name = "game.const.vk_shift"
+kind = "const"
+value = 0x10
+groups = ["items"]
+evidence = "Win32 VK_SHIFT (0x10), passed to game.fn.input_key_down (0x120a100) for keyboard stat-range tooltip modifier polling."

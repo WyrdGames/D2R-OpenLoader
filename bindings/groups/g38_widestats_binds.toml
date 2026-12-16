@@ -1,0 +1,65 @@
+# PRIVATE PV-BIND widestats binds (g38) for image key d2r-91923-clean: the effect-list head on the unit and the seven widestats constants that read as 0; provenance in bindings/evidence/g38_widestats_binds.evidence.toml.
+
+schema = "olp-bindings/1"
+
+[image]
+key = "d2r-91923-clean"
+time_date_stamp = 0x6ab3782c
+size_of_image = 0x05643000
+image_base = 0x140000000
+
+[[binding]]
+name = "game.field.Unit.effects"
+kind = "field"
+value = 0xe0
+groups = ["widestats"]
+evidence_ref = "g38_widestats_binds:game.field.Unit.effects"
+
+[[binding]]
+name = "game.const.UnitTypeObject"
+kind = "const"
+value = 2
+groups = ["widestats"]
+evidence_ref = "g38_widestats_binds:game.const.UnitTypeObject"
+
+[[binding]]
+name = "game.const.StatListCreateTimed"
+kind = "const"
+value = 0x2
+groups = ["widestats"]
+evidence_ref = "g38_widestats_binds:game.const.StatListCreateTimed"
+
+[[binding]]
+name = "game.const.CrushingBlowPlayerDivisor"
+kind = "const"
+value = 10
+groups = ["widestats"]
+evidence_ref = "g38_widestats_binds:game.const.CrushingBlowPlayerDivisor"
+
+[[binding]]
+name = "game.const.CrushingBlowHireDivisor"
+kind = "const"
+value = 10
+groups = ["widestats"]
+evidence_ref = "g38_widestats_binds:game.const.CrushingBlowHireDivisor"
+
+[[binding]]
+name = "game.const.CrushingBlowMonsterDivisor"
+kind = "const"
+value = 4
+groups = ["widestats"]
+evidence_ref = "g38_widestats_binds:game.const.CrushingBlowMonsterDivisor"
+
+[[binding]]
+name = "game.const.DamageFlagMissile"
+kind = "const"
+value = 0x1
+groups = ["widestats"]
+evidence_ref = "g38_widestats_binds:game.const.DamageFlagMissile"
+
+[[binding]]
+name = "game.const.DamageFlagCritical"
+kind = "const"
+value = 0x4
+groups = ["widestats"]
+evidence_ref = "g38_widestats_binds:game.const.DamageFlagCritical"

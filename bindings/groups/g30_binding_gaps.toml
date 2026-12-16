@@ -1,0 +1,192 @@
+# PRIVATE PV-BIND binding gaps (g30) for image key d2r-91923-clean; merge into d2r-91923-clean.toml, schema in README.md.
+# Provenance lives in bindings/evidence/g30_binding_gaps.notes.md and the restricted g30_binding_gaps.evidence.toml.
+
+schema = "olp-bindings/1"
+
+[image]
+key = "d2r-91923-clean"
+time_date_stamp = 0x6ab3782c
+size_of_image = 0x05643000
+image_base = 0x140000000
+
+[[binding]]
+name = "game.slot.monster_death_original"
+kind = "fn"
+rva = 0x4479a0
+groups = ["noname"]
+evidence_ref = "g30_binding_gaps:game.slot.monster_death_original"
+
+[[binding]]
+name = "game.slot.async_cancel_by_id"
+kind = "fn"
+rva = 0x116f330
+groups = ["noname"]
+evidence_ref = "g30_binding_gaps:game.slot.async_cancel_by_id"
+
+[[binding]]
+name = "game.field.async_manager.container"
+kind = "field"
+value = 0x8
+groups = ["noname"]
+evidence_ref = "g30_binding_gaps:game.field.async_manager.container"
+
+[[binding]]
+name = "game.fn.request_queue_withdraw"
+kind = "fn"
+rva = 0x117d1f0
+groups = ["noname"]
+evidence_ref = "g30_binding_gaps:game.fn.request_queue_withdraw"
+
+[[binding]]
+name = "game.fn.span_op_complete"
+kind = "fn"
+rva = 0x118e1f0
+groups = ["noname"]
+evidence_ref = "g30_binding_gaps:game.fn.span_op_complete"
+
+[[binding]]
+name = "game.slot.data_request_complete"
+kind = "fn"
+rva = 0x1182e60
+groups = ["noname"]
+evidence_ref = "g30_binding_gaps:game.slot.data_request_complete"
+
+[[binding]]
+name = "game.fn.payload_release"
+kind = "fn"
+rva = 0x1185380
+groups = ["noname"]
+evidence_ref = "g30_binding_gaps:game.fn.payload_release"
+
+[[binding]]
+name = "game.field.async_op.cancel_flag"
+kind = "field"
+value = 0x32
+groups = ["noname"]
+evidence_ref = "g30_binding_gaps:game.field.async_op.cancel_flag"
+
+[[binding]]
+name = "game.field.span_op.state"
+kind = "field"
+value = 0x48
+groups = ["noname"]
+evidence_ref = "g30_binding_gaps:game.field.span_op.state"
+
+[[binding]]
+name = "game.const.span_op_state_finished"
+kind = "const"
+value = 0x4
+groups = ["noname"]
+evidence_ref = "g30_binding_gaps:game.const.span_op_state_finished"
+
+[[binding]]
+name = "game.field.span_op.pending_request"
+kind = "field"
+value = 0x2e0
+groups = ["noname"]
+evidence_ref = "g30_binding_gaps:game.field.span_op.pending_request"
+
+[[binding]]
+name = "game.field.span_op.owner"
+kind = "field"
+value = 0x10
+groups = ["noname"]
+evidence_ref = "g30_binding_gaps:game.field.span_op.owner"
+
+[[binding]]
+name = "game.field.span_op.completion_interface"
+kind = "field"
+value = 0x40
+groups = ["noname"]
+evidence_ref = "g30_binding_gaps:game.field.span_op.completion_interface"
+
+[[binding]]
+name = "game.field.span_owner.request_queue"
+kind = "field"
+value = 0x450
+groups = ["noname"]
+evidence_ref = "g30_binding_gaps:game.field.span_owner.request_queue"
+
+[[binding]]
+name = "game.field.death_event.unit"
+kind = "field"
+value = 0x8
+groups = ["noname"]
+evidence_ref = "g30_binding_gaps:game.field.death_event.unit"
+
+[[binding]]
+name = "game.field.death_event.killer"
+kind = "field"
+value = 0x10
+groups = ["noname"]
+evidence_ref = "g30_binding_gaps:game.field.death_event.killer"
+
+[[binding]]
+name = "game.field.game.id"
+kind = "field"
+value = 0x8
+groups = ["noname"]
+evidence_ref = "g30_binding_gaps:game.field.game.id"
+
+[[binding]]
+name = "game.field.monster_data.level_id"
+kind = "field"
+value = 0x6c
+groups = ["noname"]
+evidence_ref = "g30_binding_gaps:game.field.monster_data.level_id"
+
+[[binding]]
+name = "game.fn.set_text_locale"
+kind = "fn"
+rva = 0x5f68d0
+groups = ["noname"]
+evidence_ref = "g30_binding_gaps:game.fn.set_text_locale"
+
+[[binding]]
+name = "game.fn.launcher_text_locale"
+kind = "fn"
+rva = 0x5f6640
+groups = ["noname"]
+evidence_ref = "g30_binding_gaps:game.fn.launcher_text_locale"
+
+[[binding]]
+name = "game.fn.locale_code_to_index"
+kind = "fn"
+rva = 0x5f5f50
+groups = ["noname"]
+evidence_ref = "g30_binding_gaps:game.fn.locale_code_to_index"
+
+[[binding]]
+name = "game.slot.load_unit_definition"
+kind = "fn"
+rva = 0x762e30
+groups = ["stash"]
+evidence_ref = "g30_binding_gaps:game.slot.load_unit_definition"
+
+[[binding]]
+name = "game.slot.translate_client_unit"
+kind = "fn"
+rva = 0x778e00
+groups = ["stash"]
+evidence_ref = "g30_binding_gaps:game.slot.translate_client_unit"
+
+[[binding]]
+name = "game.slot.release_render_entity"
+kind = "fn"
+rva = 0x766840
+groups = ["stash"]
+evidence_ref = "g30_binding_gaps:game.slot.release_render_entity"
+
+[[binding]]
+name = "game.slot.shared_stash_142"
+kind = "fn"
+rva = 0x74fbb0
+groups = ["stash"]
+evidence_ref = "g30_binding_gaps:game.slot.shared_stash_142"
+
+[[binding]]
+name = "game.slot.build_shared_tab_list"
+kind = "fn"
+rva = 0x388cc0
+groups = ["stash"]
+evidence_ref = "g30_binding_gaps:game.slot.build_shared_tab_list"

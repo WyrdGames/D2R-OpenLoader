@@ -1,0 +1,51 @@
+# Game-image-verified keybind UI bindings for d2r-91923-clean.
+
+schema = "olp-bindings/1"
+
+[image]
+key = "d2r-91923-clean"
+time_date_stamp = 0x6ab3782c
+size_of_image = 0x05643000
+image_base = 0x140000000
+
+[[binding]]
+name = "game.fn.keybind_list_add_item"
+kind = "fn"
+rva = 0x885150
+groups = ["noname"]
+evidence = "d2r-91923-clean.exe 0x885150: appends a row item to the keybind bindings list (void* (void* bindingsList))"
+
+[[binding]]
+name = "game.fn.widget_set_y"
+kind = "fn"
+rva = 0x8575c0
+groups = ["noname"]
+evidence = "d2r-91923-clean.exe 0x8575c0: sets widget Y position (void (void* widget, int32_t y))"
+
+[[binding]]
+name = "game.fn.keybind_row_init"
+kind = "fn"
+rva = 0x14d5a30
+groups = ["noname"]
+evidence = "d2r-91923-clean.exe 0x14d5a30: initializes a keybind row widget (void (void* bindingWidget, void* panel, int32_t rowIndex, int32_t actionId))"
+
+[[binding]]
+name = "game.field.keybind_panel.bindings_list"
+kind = "field"
+value = 0x188
+groups = ["noname"]
+evidence = "d2r-91923-clean.exe: keybind panel bindings list member at offset 0x188"
+
+[[binding]]
+name = "game.field.keybind_panel.rebind_action"
+kind = "field"
+value = 0x194
+groups = ["noname"]
+evidence = "d2r-91923-clean.exe: keybind panel active rebind action id at offset 0x194"
+
+[[binding]]
+name = "game.const.keybind_action_none"
+kind = "const"
+value = 0x45
+groups = ["noname"]
+evidence = "d2r-91923-clean.exe: sentinel keybind action id (0x45) representing no active rebind"

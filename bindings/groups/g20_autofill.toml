@@ -1,0 +1,67 @@
+# PV-BIND group G20 (autofill): names from the class-d coverage map, filled by read-only static analysis of the d2r-91923-clean
+# game image only. No D2RCore or loader code was read for these entries. Each one has two independent game-image
+# signals (or one game signal plus a registry entry from d2rAI-toolkit knowledge/ that was confirmed in game).
+# Candidates that did not meet that bar, or whose game layout differs from the compat contract, are left unwritten.
+
+schema = "olp-bindings/1"
+
+[image]
+key = "d2r-91923-clean"
+time_date_stamp = 0x69a774a9
+size_of_image = 0x03e79000
+image_base = 0x140000000
+
+# ── G06 tables: row strides of the affix and rare-name tables ────────────────────────────────────────────────────
+
+[[binding]]
+name = "game.const.affix_row_stride"
+kind = "const"
+value = 0x8c
+groups = ["tables"]
+evidence = "game image static, two signals: FUN 0x313440 (re)allocates the magic-affix rows at table set +0x15e8 as count*0x8c bytes; the affix loader FUN 0x319590 at 0x319e70/0x319e90 builds the prefix/suffix/automagic region pointers with imul 0x8c on the same rows. The compat TableRows multiplier is a byte stride, so this matches"
+
+[[binding]]
+name = "game.const.rare_name_row_stride"
+kind = "const"
+value = 0x48
+groups = ["tables"]
+evidence = "game image static, three signals: getter FUN 0x314310 returns rows(+0x1618) + (id-1)*0x48 after the count (+0x1620) check; FUN 0x313660 (re)allocates the rows as count*0x48; the rare-name loader FUN 0x31b230 at 0x31b5ee copies count*9*8 bytes. Byte stride, as compat TableRows expects"
+
+# ── G08 items: weapon-swap body locations and the two low qualities ──────────────────────────────────────────────
+
+[[binding]]
+name = "game.const.body_loc_right_hand_alt"
+kind = "const"
+value = 0xb
+groups = ["items"]
+evidence = "game image static: the client weapon-swap handler FUN 0x1e33a0 (D2Client UI/inv.cpp, cursor_swap_weapon_hd) reads the equipped items at body locations 4, 5, 11, 12 through FUN 0x3886d0 and passes them as the pairs (5, 12) and (4, 11) to FUN 0x15b920, so 11 is the swap of 4 (body_loc_right_hand, bound). Second signal: the server join FUN 0x483b20 (D2Game Game/Clients.cpp) sends the items at 11 and 12 as the inactive pair. Compat only uses the 11 <-> 12 opposite relation"
+
+[[binding]]
+name = "game.const.body_loc_left_hand_alt"
+kind = "const"
+value = 0xc
+groups = ["items"]
+evidence = "game image static: FUN 0x1e33a0 pairs body location 12 with 5 (body_loc_left_hand, bound) when it swaps weapons; FUN 0x483b20 sends 12 with 11 as the inactive pair. See body_loc_right_hand_alt"
+
+[[binding]]
+name = "game.const.item_quality_normal"
+kind = "const"
+value = 2
+groups = ["items"]
+evidence = "game image static: the client item-name builder FUN 0x1e1d80 (D2Client UI/inv.cpp) switches on the quality from FUN 0x36cf60 (item data +0): case 1 names from the low-quality table (FUN 0x3141c0), case 2 is the plain base name (ears, body parts, gems), case 3 adds a fixed quality prefix string, cases 4+ magic/set/rare/unique. Registry: d2rAI-toolkit item-format.md quality enum 1 inferior, 2 normal, 3 superior (save round-trip tested). Agrees with the bound set 5 / unique 7"
+
+[[binding]]
+name = "game.const.item_quality_superior"
+kind = "const"
+value = 3
+groups = ["items"]
+evidence = "game image static: FUN 0x1e1d80 case 3 formats the name with a fixed quality prefix string (id 0x6bf) and the base name; the save/network item reader stores the 3-bit inferior/superior type only for qualities 1 and 3 (d2rAI-toolkit item-format.md, round-trip tested). See item_quality_normal"
+
+# ── G11 ui: file size of an archive file object ──────────────────────────────────────────────────────────────────
+
+[[binding]]
+name = "game.fn.file_size"
+kind = "fn"
+rva = 0xa00050
+groups = ["tables", "ui"]
+evidence = "game image static, two signals: the built-in font loader FUN 0x909000 calls file_open (0xa00c60, bound) -> FUN 0xa00050(file) -> file_read (0xa00ec0, bound) with that size -> close, the same sequence compat 1007 uses; the model cache loader FUN 0xf75c60 sizes a buffer with the full 64-bit result of FUN 0xa00050(file) before the read. The body is `mov rax,[rcx]; jmp [rax+0x30]` (virtual size of classic::archive::File), so (void* file) -> u64 matches compat"

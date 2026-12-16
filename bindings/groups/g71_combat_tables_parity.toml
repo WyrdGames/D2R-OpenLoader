@@ -1,0 +1,37 @@
+# Game-image-verified combat and tables parity bindings for d2r-91923-clean.
+
+schema = "olp-bindings/1"
+
+[image]
+key = "d2r-91923-clean"
+time_date_stamp = 0x6ab3782c
+size_of_image = 0x05643000
+image_base = 0x140000000
+
+[[binding]]
+name = "game.fn.create_server_missile"
+kind = "fn"
+rva = 0x5371a0
+groups = ["combat"]
+evidence = "d2r-91923-clean.exe .text 0x5371a0 prologue 40 55 57 41 56 48 8d 6c 24 c0 48 81 ec 40 01 00; 109 direct E8 callers; rcx = game, rdx = &MissileCreateParams[0x98] (+0x08 owner, +0x20 missile_id checked against [tables+0x1128])"
+
+[[binding]]
+name = "game.fn.create_client_missile"
+kind = "fn"
+rva = 0x1b7760
+groups = ["combat"]
+evidence = "d2r-91923-clean.exe .text 0x1b7760 prologue 89 54 24 10 55 57 41 55 41 57 48 8d 6c 24 c1 48; 183 direct E8 callers; rcx = &MissileCreateParams[0x98], edx = 0 (+0x08 owner_ctx, +0x20 missile_id -> get_missile_record 0x166040, +0x00 & 1 flags -> +0x24/+0x28 x/y)"
+
+[[binding]]
+name = "game.const.rare_only_qualities"
+kind = "const"
+value = 0x340
+groups = ["tables"]
+evidence = "d2r-91923-clean.exe SelectExpansionMagicAffix 0x58cbfe..0x58cc21 (sub eax, 6; je; sub eax, 2; je; cmp eax, 1; je): bitmask (1<<6) | (1<<8) | (1<<9) = 0x340 for Rare=6, Crafted=8, Tempered=9"
+
+[[binding]]
+name = "game.fn.apply_affix"
+kind = "fn"
+rva = 0x3d3670
+groups = ["tables"]
+evidence = "d2r-91923-clean.exe .text 0x3d3670 (.pdata [0x3d3670, 0x3d3b64)) prologue 48 89 54 24 10 55 53 56 57 41 54 41 55 41 57 48; called from SelectExpansionMagicAffix 0x58ce4f..0x58ce69 and SelectClassicMagicAffix 0x58d14e..0x58d163 with (0, 0, item, affixRow*, 0, 0)"

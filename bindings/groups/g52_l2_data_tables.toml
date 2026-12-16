@@ -1,0 +1,1074 @@
+# PRIVATE PV-BIND lane L2 (DataTable family, id 8) for image key d2r-91923-clean; provenance in evidence/g52_l2_data_tables.evidence.toml.
+
+schema = "olp-bindings/1"
+
+[[binding]]
+name = "game.fn.get_data_tables"
+kind = "fn"
+rva = 0x300a90
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.fn.get_data_tables"
+
+[[binding]]
+name = "game.const.data_table.player_class.slot"
+kind = "const"
+value = 0x0
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.player_class.slot"
+
+[[binding]]
+name = "game.const.data_table.player_class.row_size"
+kind = "const"
+value = 0x34
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.player_class.row_size"
+
+[[binding]]
+name = "game.const.data_table.body_locs.slot"
+kind = "const"
+value = 0x4
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.body_locs.slot"
+
+[[binding]]
+name = "game.const.data_table.body_locs.row_size"
+kind = "const"
+value = 0x4
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.body_locs.row_size"
+
+[[binding]]
+name = "game.const.data_table.store_page.slot"
+kind = "const"
+value = 0x8
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.store_page.slot"
+
+[[binding]]
+name = "game.const.data_table.store_page.row_size"
+kind = "const"
+value = 0x4
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.store_page.row_size"
+
+[[binding]]
+name = "game.const.data_table.elem_types.slot"
+kind = "const"
+value = 0xc
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.elem_types.slot"
+
+[[binding]]
+name = "game.const.data_table.elem_types.row_size"
+kind = "const"
+value = 0x4
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.elem_types.row_size"
+
+[[binding]]
+name = "game.const.data_table.hit_class.slot"
+kind = "const"
+value = 0x10
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.hit_class.slot"
+
+[[binding]]
+name = "game.const.data_table.hit_class.row_size"
+kind = "const"
+value = 0x4
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.hit_class.row_size"
+
+[[binding]]
+name = "game.const.data_table.mon_mode.slot"
+kind = "const"
+value = 0x33e
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.mon_mode.slot"
+
+[[binding]]
+name = "game.const.data_table.mon_mode.row_size"
+kind = "const"
+value = 0x24
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.mon_mode.row_size"
+
+[[binding]]
+name = "game.const.data_table.act_code.slot"
+kind = "const"
+value = 0x1c
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.act_code.slot"
+
+[[binding]]
+name = "game.const.data_table.act_code.row_size"
+kind = "const"
+value = 0x4
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.act_code.row_size"
+
+[[binding]]
+name = "game.const.data_table.act_info.slot"
+kind = "const"
+value = 0x20
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.act_info.slot"
+
+[[binding]]
+name = "game.const.data_table.act_info.row_size"
+kind = "const"
+value = 0x8c
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.act_info.row_size"
+
+[[binding]]
+name = "game.const.data_table.skill_calc.slot"
+kind = "const"
+value = 0x23
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.skill_calc.slot"
+
+[[binding]]
+name = "game.const.data_table.skill_calc.row_size"
+kind = "const"
+value = 0x4
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.skill_calc.row_size"
+
+[[binding]]
+name = "game.const.data_table.miss_calc.slot"
+kind = "const"
+value = 0x2d
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.miss_calc.slot"
+
+[[binding]]
+name = "game.const.data_table.miss_calc.row_size"
+kind = "const"
+value = 0x4
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.miss_calc.row_size"
+
+[[binding]]
+name = "game.const.data_table.skills.slot"
+kind = "const"
+value = 0x236
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.skills.slot"
+
+[[binding]]
+name = "game.const.data_table.skills.row_size"
+kind = "const"
+value = 0x2ec
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.skills.row_size"
+
+[[binding]]
+name = "game.const.data_table.events.slot"
+kind = "const"
+value = 0x38
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.events.slot"
+
+[[binding]]
+name = "game.const.data_table.events.row_size"
+kind = "const"
+value = 0x2
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.events.row_size"
+
+[[binding]]
+name = "game.const.data_table.comp_code.slot"
+kind = "const"
+value = 0x3c
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.comp_code.slot"
+
+[[binding]]
+name = "game.const.data_table.comp_code.row_size"
+kind = "const"
+value = 0x4
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.comp_code.row_size"
+
+[[binding]]
+name = "game.const.data_table.mon_ai.slot"
+kind = "const"
+value = 0x40
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.mon_ai.slot"
+
+[[binding]]
+name = "game.const.data_table.mon_ai.row_size"
+kind = "const"
+value = 0x2
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.mon_ai.row_size"
+
+[[binding]]
+name = "game.const.data_table.properties.slot"
+kind = "const"
+value = 0x48
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.properties.slot"
+
+[[binding]]
+name = "game.const.data_table.properties.row_size"
+kind = "const"
+value = 0x30
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.properties.row_size"
+
+[[binding]]
+name = "game.const.data_table.property_groups.slot"
+kind = "const"
+value = 0x4b
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.property_groups.slot"
+
+[[binding]]
+name = "game.const.data_table.property_groups.row_size"
+kind = "const"
+value = 0xc8
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.property_groups.row_size"
+
+[[binding]]
+name = "game.const.data_table.states.slot"
+kind = "const"
+value = 0x52
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.states.slot"
+
+[[binding]]
+name = "game.const.data_table.states.row_size"
+kind = "const"
+value = 0x44
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.states.row_size"
+
+[[binding]]
+name = "game.const.data_table.hireling.slot"
+kind = "const"
+value = 0xa4
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.hireling.slot"
+
+[[binding]]
+name = "game.const.data_table.hireling.row_size"
+kind = "const"
+value = 0x150
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.hireling.row_size"
+
+[[binding]]
+name = "game.const.data_table.npc.slot"
+kind = "const"
+value = 0x1a7
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.npc.slot"
+
+[[binding]]
+name = "game.const.data_table.npc.row_size"
+kind = "const"
+value = 0x4c
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.npc.row_size"
+
+[[binding]]
+name = "game.const.data_table.colors.slot"
+kind = "const"
+value = 0x1aa
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.colors.slot"
+
+[[binding]]
+name = "game.const.data_table.colors.row_size"
+kind = "const"
+value = 0x4
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.colors.row_size"
+
+[[binding]]
+name = "game.const.data_table.mon_stats.slot"
+kind = "const"
+value = 0x1eb
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.mon_stats.slot"
+
+[[binding]]
+name = "game.const.data_table.mon_stats.row_size"
+kind = "const"
+value = 0x1fc
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.mon_stats.row_size"
+
+[[binding]]
+name = "game.const.data_table.mon_sounds.slot"
+kind = "const"
+value = 0x1ef
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.mon_sounds.slot"
+
+[[binding]]
+name = "game.const.data_table.mon_sounds.row_size"
+kind = "const"
+value = 0x94
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.mon_sounds.row_size"
+
+[[binding]]
+name = "game.const.data_table.mon_stats2.slot"
+kind = "const"
+value = 0x1f3
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.mon_stats2.slot"
+
+[[binding]]
+name = "game.const.data_table.mon_stats2.row_size"
+kind = "const"
+value = 0x128
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.mon_stats2.row_size"
+
+[[binding]]
+name = "game.const.data_table.mon_place.slot"
+kind = "const"
+value = 0x1f7
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.mon_place.slot"
+
+[[binding]]
+name = "game.const.data_table.mon_place.row_size"
+kind = "const"
+value = 0x2
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.mon_place.row_size"
+
+[[binding]]
+name = "game.const.data_table.mon_preset.slot"
+kind = "const"
+value = 0x1fb
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.mon_preset.slot"
+
+[[binding]]
+name = "game.const.data_table.mon_preset.row_size"
+kind = "const"
+value = 0x4
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.mon_preset.row_size"
+
+[[binding]]
+name = "game.const.data_table.wandering_mon.slot"
+kind = "const"
+value = 0x20c
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.wandering_mon.slot"
+
+[[binding]]
+name = "game.const.data_table.wandering_mon.row_size"
+kind = "const"
+value = 0x2
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.wandering_mon.row_size"
+
+[[binding]]
+name = "game.const.data_table.super_uniques.slot"
+kind = "const"
+value = 0x20f
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.super_uniques.slot"
+
+[[binding]]
+name = "game.const.data_table.super_uniques.row_size"
+kind = "const"
+value = 0x3c
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.super_uniques.row_size"
+
+[[binding]]
+name = "game.const.data_table.missiles.slot"
+kind = "const"
+value = 0x224
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.missiles.slot"
+
+[[binding]]
+name = "game.const.data_table.missiles.row_size"
+kind = "const"
+value = 0x1cc
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.missiles.row_size"
+
+[[binding]]
+name = "game.const.data_table.mon_lvl.slot"
+kind = "const"
+value = 0x228
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.mon_lvl.slot"
+
+[[binding]]
+name = "game.const.data_table.mon_lvl.row_size"
+kind = "const"
+value = 0x78
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.mon_lvl.row_size"
+
+[[binding]]
+name = "game.const.data_table.mon_seq.slot"
+kind = "const"
+value = 0x22b
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.mon_seq.slot"
+
+[[binding]]
+name = "game.const.data_table.mon_seq.row_size"
+kind = "const"
+value = 0x6
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.mon_seq.row_size"
+
+[[binding]]
+name = "game.const.data_table.skill_desc.slot"
+kind = "const"
+value = 0x232
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.skill_desc.slot"
+
+[[binding]]
+name = "game.const.data_table.skill_desc.row_size"
+kind = "const"
+value = 0x12c
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.skill_desc.row_size"
+
+[[binding]]
+name = "game.const.data_table.overlay.slot"
+kind = "const"
+value = 0x245
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.overlay.slot"
+
+[[binding]]
+name = "game.const.data_table.overlay.row_size"
+kind = "const"
+value = 0xe0
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.overlay.row_size"
+
+[[binding]]
+name = "game.const.data_table.char_stats.slot"
+kind = "const"
+value = 0x248
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.char_stats.slot"
+
+[[binding]]
+name = "game.const.data_table.char_stats.row_size"
+kind = "const"
+value = 0xd0
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.char_stats.row_size"
+
+[[binding]]
+name = "game.const.data_table.item_stat_cost.slot"
+kind = "const"
+value = 0x24b
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.item_stat_cost.slot"
+
+[[binding]]
+name = "game.const.data_table.item_stat_cost.row_size"
+kind = "const"
+value = 0x144
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.item_stat_cost.row_size"
+
+[[binding]]
+name = "game.const.data_table.mon_equip.slot"
+kind = "const"
+value = 0x252
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.mon_equip.slot"
+
+[[binding]]
+name = "game.const.data_table.mon_equip.row_size"
+kind = "const"
+value = 0x1c
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.mon_equip.row_size"
+
+[[binding]]
+name = "game.const.data_table.pet_type.slot"
+kind = "const"
+value = 0x25b
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.pet_type.slot"
+
+[[binding]]
+name = "game.const.data_table.pet_type.row_size"
+kind = "const"
+value = 0xc8
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.pet_type.row_size"
+
+[[binding]]
+name = "game.const.data_table.item_ui_categories.slot"
+kind = "const"
+value = 0x260
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.item_ui_categories.slot"
+
+[[binding]]
+name = "game.const.data_table.item_ui_categories.row_size"
+kind = "const"
+value = 0xc
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.item_ui_categories.row_size"
+
+[[binding]]
+name = "game.const.data_table.runeword_ui_categories.slot"
+kind = "const"
+value = 0x264
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.runeword_ui_categories.slot"
+
+[[binding]]
+name = "game.const.data_table.runeword_ui_categories.row_size"
+kind = "const"
+value = 0x8
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.runeword_ui_categories.row_size"
+
+[[binding]]
+name = "game.const.data_table.item_types.slot"
+kind = "const"
+value = 0x269
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.item_types.slot"
+
+[[binding]]
+name = "game.const.data_table.item_types.row_size"
+kind = "const"
+value = 0xe8
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.item_types.row_size"
+
+[[binding]]
+name = "game.const.data_table.sets.slot"
+kind = "const"
+value = 0x271
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.sets.slot"
+
+[[binding]]
+name = "game.const.data_table.sets.row_size"
+kind = "const"
+value = 0x160
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.sets.row_size"
+
+[[binding]]
+name = "game.const.data_table.set_items.slot"
+kind = "const"
+value = 0x275
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.set_items.slot"
+
+[[binding]]
+name = "game.const.data_table.set_items.row_size"
+kind = "const"
+value = 0x1cc
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.set_items.row_size"
+
+[[binding]]
+name = "game.const.data_table.unique_items.slot"
+kind = "const"
+value = 0x279
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.unique_items.slot"
+
+[[binding]]
+name = "game.const.data_table.unique_items.row_size"
+kind = "const"
+value = 0x15c
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.unique_items.row_size"
+
+[[binding]]
+name = "game.const.data_table.mon_prop.slot"
+kind = "const"
+value = 0x27d
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.mon_prop.slot"
+
+[[binding]]
+name = "game.const.data_table.mon_prop.row_size"
+kind = "const"
+value = 0x138
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.mon_prop.row_size"
+
+[[binding]]
+name = "game.const.data_table.mon_type.slot"
+kind = "const"
+value = 0x281
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.mon_type.slot"
+
+[[binding]]
+name = "game.const.data_table.mon_type.row_size"
+kind = "const"
+value = 0xc
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.mon_type.row_size"
+
+[[binding]]
+name = "game.const.data_table.mon_umod.slot"
+kind = "const"
+value = 0x289
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.mon_umod.slot"
+
+[[binding]]
+name = "game.const.data_table.mon_umod.row_size"
+kind = "const"
+value = 0x20
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.mon_umod.row_size"
+
+[[binding]]
+name = "game.const.data_table.levels.slot"
+kind = "const"
+value = 0x28c
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.levels.slot"
+
+[[binding]]
+name = "game.const.data_table.levels.row_size"
+kind = "const"
+value = 0x18c
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.levels.row_size"
+
+[[binding]]
+name = "game.const.data_table.level_groups.slot"
+kind = "const"
+value = 0x290
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.level_groups.slot"
+
+[[binding]]
+name = "game.const.data_table.level_groups.row_size"
+kind = "const"
+value = 0x18
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.level_groups.row_size"
+
+[[binding]]
+name = "game.const.data_table.level_defs.slot"
+kind = "const"
+value = 0x294
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.level_defs.slot"
+
+[[binding]]
+name = "game.const.data_table.level_defs.row_size"
+kind = "const"
+value = 0x9c
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.level_defs.row_size"
+
+[[binding]]
+name = "game.const.data_table.lvl_prest.slot"
+kind = "const"
+value = 0x297
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.lvl_prest.slot"
+
+[[binding]]
+name = "game.const.data_table.lvl_prest.row_size"
+kind = "const"
+value = 0x1ac
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.lvl_prest.row_size"
+
+[[binding]]
+name = "game.const.data_table.experience.slot"
+kind = "const"
+value = 0x29c
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.experience.slot"
+
+[[binding]]
+name = "game.const.data_table.experience.row_size"
+kind = "const"
+value = 0x24
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.experience.row_size"
+
+[[binding]]
+name = "game.const.data_table.difficulty_levels.slot"
+kind = "const"
+value = 0x29f
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.difficulty_levels.slot"
+
+[[binding]]
+name = "game.const.data_table.difficulty_levels.row_size"
+kind = "const"
+value = 0x84
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.difficulty_levels.row_size"
+
+[[binding]]
+name = "game.const.data_table.objects.slot"
+kind = "const"
+value = 0x2a5
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.objects.slot"
+
+[[binding]]
+name = "game.const.data_table.objects.row_size"
+kind = "const"
+value = 0x168
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.objects.row_size"
+
+[[binding]]
+name = "game.const.data_table.obj_group.slot"
+kind = "const"
+value = 0x2a8
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.obj_group.slot"
+
+[[binding]]
+name = "game.const.data_table.obj_group.row_size"
+kind = "const"
+value = 0x30
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.obj_group.row_size"
+
+[[binding]]
+name = "game.const.data_table.belts.slot"
+kind = "const"
+value = 0x2ab
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.belts.slot"
+
+[[binding]]
+name = "game.const.data_table.belts.row_size"
+kind = "const"
+value = 0x120
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.belts.row_size"
+
+[[binding]]
+name = "game.const.data_table.cube_main.slot"
+kind = "const"
+value = 0x2ae
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.cube_main.slot"
+
+[[binding]]
+name = "game.const.data_table.cube_main.row_size"
+kind = "const"
+value = 0x16c
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.cube_main.row_size"
+
+[[binding]]
+name = "game.const.data_table.inventory.slot"
+kind = "const"
+value = 0x2b1
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.inventory.slot"
+
+[[binding]]
+name = "game.const.data_table.inventory.row_size"
+kind = "const"
+value = 0xf0
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.inventory.row_size"
+
+[[binding]]
+name = "game.const.data_table.items.slot"
+kind = "const"
+value = 0x2b4
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.items.slot"
+
+[[binding]]
+name = "game.const.data_table.items.row_size"
+kind = "const"
+value = 0x1c0
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.items.row_size"
+
+[[binding]]
+name = "game.const.data_table.magic_affixes.slot"
+kind = "const"
+value = 0x2bd
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.magic_affixes.slot"
+
+[[binding]]
+name = "game.const.data_table.magic_affixes.row_size"
+kind = "const"
+value = 0x8c
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.magic_affixes.row_size"
+
+[[binding]]
+name = "game.const.data_table.quality_items.slot"
+kind = "const"
+value = 0x2c8
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.quality_items.slot"
+
+[[binding]]
+name = "game.const.data_table.quality_items.row_size"
+kind = "const"
+value = 0x2c
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.quality_items.row_size"
+
+[[binding]]
+name = "game.const.data_table.gems.slot"
+kind = "const"
+value = 0x2cb
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.gems.slot"
+
+[[binding]]
+name = "game.const.data_table.gems.row_size"
+kind = "const"
+value = 0xc0
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.gems.row_size"
+
+[[binding]]
+name = "game.const.data_table.books.slot"
+kind = "const"
+value = 0x2ce
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.books.slot"
+
+[[binding]]
+name = "game.const.data_table.books.row_size"
+kind = "const"
+value = 0x20
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.books.row_size"
+
+[[binding]]
+name = "game.const.data_table.low_quality_items.slot"
+kind = "const"
+value = 0x2d1
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.low_quality_items.slot"
+
+[[binding]]
+name = "game.const.data_table.low_quality_items.row_size"
+kind = "const"
+value = 0x22
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.low_quality_items.row_size"
+
+[[binding]]
+name = "game.const.data_table.item_ratio.slot"
+kind = "const"
+value = 0x2d4
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.item_ratio.slot"
+
+[[binding]]
+name = "game.const.data_table.item_ratio.row_size"
+kind = "const"
+value = 0x44
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.item_ratio.row_size"
+
+[[binding]]
+name = "game.const.data_table.runes.slot"
+kind = "const"
+value = 0x30c
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.runes.slot"
+
+[[binding]]
+name = "game.const.data_table.runes.row_size"
+kind = "const"
+value = 0xe8
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.runes.row_size"
+
+[[binding]]
+name = "game.const.data_table.lvl_types.slot"
+kind = "const"
+value = 0x30f
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.lvl_types.slot"
+
+[[binding]]
+name = "game.const.data_table.lvl_types.row_size"
+kind = "const"
+value = 0x781
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.lvl_types.row_size"
+
+[[binding]]
+name = "game.const.data_table.lvl_warp.slot"
+kind = "const"
+value = 0x312
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.lvl_warp.slot"
+
+[[binding]]
+name = "game.const.data_table.lvl_warp.row_size"
+kind = "const"
+value = 0x60
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.lvl_warp.row_size"
+
+[[binding]]
+name = "game.const.data_table.lvl_maze.slot"
+kind = "const"
+value = 0x318
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.lvl_maze.slot"
+
+[[binding]]
+name = "game.const.data_table.lvl_maze.row_size"
+kind = "const"
+value = 0x1c
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.lvl_maze.row_size"
+
+[[binding]]
+name = "game.const.data_table.unique_prefix.slot"
+kind = "const"
+value = 0x32a
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.unique_prefix.slot"
+
+[[binding]]
+name = "game.const.data_table.unique_prefix.row_size"
+kind = "const"
+value = 0x2
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.unique_prefix.row_size"
+
+[[binding]]
+name = "game.const.data_table.unique_suffix.slot"
+kind = "const"
+value = 0x32d
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.unique_suffix.slot"
+
+[[binding]]
+name = "game.const.data_table.unique_suffix.row_size"
+kind = "const"
+value = 0x2
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.unique_suffix.row_size"
+
+[[binding]]
+name = "game.const.data_table.unique_appellation.slot"
+kind = "const"
+value = 0x330
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.unique_appellation.slot"
+
+[[binding]]
+name = "game.const.data_table.unique_appellation.row_size"
+kind = "const"
+value = 0x2
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.unique_appellation.row_size"
+
+[[binding]]
+name = "game.const.data_table.shrines.slot"
+kind = "const"
+value = 0x336
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.shrines.slot"
+
+[[binding]]
+name = "game.const.data_table.shrines.row_size"
+kind = "const"
+value = 0x1c
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.shrines.row_size"
+
+[[binding]]
+name = "game.const.data_table.composit.slot"
+kind = "const"
+value = 0x348
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.composit.slot"
+
+[[binding]]
+name = "game.const.data_table.composit.row_size"
+kind = "const"
+value = 0x24
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.composit.row_size"
+
+[[binding]]
+name = "game.const.data_table.arm_type.slot"
+kind = "const"
+value = 0x34b
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.arm_type.slot"
+
+[[binding]]
+name = "game.const.data_table.arm_type.row_size"
+kind = "const"
+value = 0x24
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.arm_type.row_size"
+
+[[binding]]
+name = "game.const.data_table.treasure_classes.slot"
+kind = "const"
+value = 0x1af
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.treasure_classes.slot"
+
+[[binding]]
+name = "game.const.data_table.treasure_classes.row_size"
+kind = "const"
+value = 0x150
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.treasure_classes.row_size"
+
+[[binding]]
+name = "game.const.data_table.skills.id_offset"
+kind = "const"
+value = 0x0
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.skills.id_offset"
+
+[[binding]]
+name = "game.const.data_table.levels.id_offset"
+kind = "const"
+value = 0x4
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.levels.id_offset"
+
+[[binding]]
+name = "game.const.data_table.items.code_offset"
+kind = "const"
+value = 0x80
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.items.code_offset"
+
+[[binding]]
+name = "game.const.data_table.item_types.code_offset"
+kind = "const"
+value = 0x0
+groups = ["host"]
+evidence_ref = "g52_l2_data_tables:game.const.data_table.item_types.code_offset"

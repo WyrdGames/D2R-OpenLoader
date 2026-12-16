@@ -1,0 +1,72 @@
+# PV-BIND lane L10 (mod unbound names) for image key d2r-91923-clean: table row and count getters for wide stats, the room activation counter and the client-unit translation record; provenance in the evidence file of the same name.
+
+schema = "olp-bindings/1"
+
+[image]
+key = "d2r-91923-clean"
+time_date_stamp = 0x6ab3782c
+size_of_image = 0x05643000
+image_base = 0x140000000
+
+[[binding]]
+name = "game.fn.StatesRowCount"
+kind = "fn"
+rva = 0x2141a0
+groups = ["widestats"]
+evidence_ref = "g44_mxl_unbound:game.fn.StatesRowCount"
+
+[[binding]]
+name = "game.fn.StatesRow"
+kind = "fn"
+rva = 0x21b0c0
+groups = ["widestats"]
+evidence_ref = "g44_mxl_unbound:game.fn.StatesRow"
+
+[[binding]]
+name = "game.fn.CharStatsRow"
+kind = "fn"
+rva = 0xfcfc0
+groups = ["widestats"]
+evidence_ref = "g44_mxl_unbound:game.fn.CharStatsRow"
+
+[[binding]]
+name = "game.fn.ItemTypesRow"
+kind = "fn"
+rva = 0x36a4b0
+groups = ["widestats"]
+evidence_ref = "g44_mxl_unbound:game.fn.ItemTypesRow"
+
+[[binding]]
+name = "game.fn.SetRow"
+kind = "fn"
+rva = 0x194270
+groups = ["widestats"]
+evidence_ref = "g44_mxl_unbound:game.fn.SetRow"
+
+[[binding]]
+name = "game.fn.UniqueRow"
+kind = "fn"
+rva = 0x194320
+groups = ["widestats"]
+evidence_ref = "g44_mxl_unbound:game.fn.UniqueRow"
+
+[[binding]]
+name = "game.fn.AffixRow"
+kind = "fn"
+rva = 0x314250
+groups = ["widestats"]
+evidence_ref = "g44_mxl_unbound:game.fn.AffixRow"
+
+[[binding]]
+name = "game.field.level_entry.activation_count"
+kind = "field"
+value = 0x4
+groups = ["noname"]
+evidence_ref = "g44_mxl_unbound:game.field.level_entry.activation_count"
+
+[[binding]]
+name = "game.field.unit_translation.unit"
+kind = "field"
+value = 0x10
+groups = ["stash"]
+evidence_ref = "g44_mxl_unbound:game.field.unit_translation.unit"

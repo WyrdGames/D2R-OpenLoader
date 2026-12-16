@@ -1,0 +1,192 @@
+# PRIVATE PV-BIND group G16: startup-stage originals and the private compat overrides for image key d2r-91923-clean.
+# The private OpenLoaderCompatCore.dll routes each listed ordinal to the original game stage function (TITLE_STARTUP.md).
+# Provenance notes live in bindings/evidence/g16_startup_stages.notes.md.
+
+schema = "olp-bindings/1"
+
+[image]
+key = "d2r-91923-clean"
+time_date_stamp = 0x69a774a9
+size_of_image = 0x03e79000
+image_base = 0x140000000
+
+# ── startup-stage originals ──
+
+[[binding]]
+name = "host.stage.100"
+kind = "fn"
+rva = 0x7e460
+groups = []
+evidence_ref = "g16_startup_stages:host.stage.100"
+
+[[binding]]
+name = "host.stage.106"
+kind = "fn"
+rva = 0x8bd030
+groups = []
+evidence_ref = "g16_startup_stages:host.stage.106"
+
+[[binding]]
+name = "host.stage.144"
+kind = "fn"
+rva = 0x789e0
+groups = []
+evidence_ref = "g16_startup_stages:host.stage.144"
+
+[[binding]]
+name = "host.stage.145"
+kind = "fn"
+rva = 0x2ed610
+groups = []
+evidence_ref = "g16_startup_stages:host.stage.145"
+
+[[binding]]
+name = "host.stage.146"
+kind = "fn"
+rva = 0x2ee960
+groups = []
+evidence_ref = "g16_startup_stages:host.stage.146"
+
+[[binding]]
+name = "host.stage.147"
+kind = "fn"
+rva = 0x80b30
+groups = []
+evidence_ref = "g16_startup_stages:host.stage.147"
+
+[[binding]]
+name = "host.stage.148"
+kind = "fn"
+rva = 0x77530
+groups = []
+evidence_ref = "g16_startup_stages:host.stage.148"
+
+[[binding]]
+name = "host.stage.149"
+kind = "fn"
+rva = 0x78f50
+groups = []
+evidence_ref = "g16_startup_stages:host.stage.149"
+
+[[binding]]
+name = "host.stage.150"
+kind = "fn"
+rva = 0x9f3690
+groups = []
+evidence_ref = "g16_startup_stages:host.stage.150"
+
+[[binding]]
+name = "host.stage.151"
+kind = "fn"
+rva = 0x9e91e0
+groups = []
+evidence_ref = "g16_startup_stages:host.stage.151"
+
+[[binding]]
+name = "host.stage.152"
+kind = "fn"
+rva = 0x9e84c0
+groups = []
+evidence_ref = "g16_startup_stages:host.stage.152"
+
+[[binding]]
+name = "host.stage.153"
+kind = "fn"
+rva = 0x5f2c70
+groups = []
+evidence_ref = "g16_startup_stages:host.stage.153"
+
+[[binding]]
+name = "host.stage.154"
+kind = "fn"
+rva = 0x9f6cc0
+groups = []
+evidence_ref = "g16_startup_stages:host.stage.154"
+
+[[binding]]
+name = "host.stage.155"
+kind = "fn"
+rva = 0xb5f30
+groups = []
+evidence_ref = "g16_startup_stages:host.stage.155"
+
+[[binding]]
+name = "host.stage.156"
+kind = "fn"
+rva = 0x8471d0
+groups = []
+evidence_ref = "g16_startup_stages:host.stage.156"
+
+[[binding]]
+name = "host.stage.157"
+kind = "fn"
+rva = 0x2ff490
+groups = []
+evidence_ref = "g16_startup_stages:host.stage.157"
+
+[[binding]]
+name = "host.stage.158"
+kind = "fn"
+rva = 0x847650
+groups = []
+evidence_ref = "g16_startup_stages:host.stage.158"
+
+[[binding]]
+name = "host.stage.162"
+kind = "fn"
+rva = 0x5f5070
+groups = []
+evidence_ref = "g16_startup_stages:host.stage.162"
+
+[[binding]]
+name = "host.stage.163"
+kind = "fn"
+rva = 0x659370
+groups = []
+evidence_ref = "g16_startup_stages:host.stage.163"
+
+[[binding]]
+name = "host.stage.164"
+kind = "fn"
+rva = 0x659ed0
+groups = []
+evidence_ref = "g16_startup_stages:host.stage.164"
+
+[[binding]]
+name = "host.stage.204"
+kind = "fn"
+rva = 0x2ed560
+groups = []
+evidence_ref = "g16_startup_stages:host.stage.204"
+
+# ── stage 145 archive mode (launch parameters) ──
+
+[[binding]]
+name = "host.launch.archive_mode"
+kind = "field"
+value = 0xf8
+groups = []
+evidence_ref = "g16_startup_stages:host.launch.archive_mode"
+
+[[binding]]
+name = "host.launch.archive_mode_tact"
+kind = "const"
+value = 2
+groups = []
+evidence_ref = "g16_startup_stages:host.launch.archive_mode_tact"
+
+[[binding]]
+name = "host.launch.mod_name"
+kind = "field"
+value = 0x628
+groups = []
+evidence_ref = "g16_startup_stages:host.launch.mod_name"
+
+# ── UpdateWidget (ord 1002) child update ──
+
+[[binding]]
+name = "host.widget.update_vslot"
+kind = "const"
+value = 0x10
+groups = []
+evidence_ref = "g16_startup_stages:host.widget.update_vslot"

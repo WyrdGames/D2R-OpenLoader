@@ -1,0 +1,741 @@
+# PRIVATE PV-BIND lane PV-BIND-G09-G11-G12 (frontend, ui, console) for d2r-91923-clean; merged by the coordinator, evidence key in ../README.md.
+# Provenance notes live in bindings/evidence/g09_g11_g12.notes.md.
+
+schema = "olp-bindings/1"
+
+[image]
+key = "d2r-91923-clean"
+time_date_stamp = 0x6ab3782c
+size_of_image = 0x05643000
+image_base = 0x140000000
+
+# ── G09 frontend: exports 1066, 1067, 1103 ────────────────────────────────────
+
+[[binding]]
+name = "game.fn.frontend_character_at"
+kind = "fn"
+rva = 0x5ff010
+groups = ["frontend", "host"]
+evidence_ref = "g09_g11_g12:game.fn.frontend_character_at"
+
+[[binding]]
+name = "game.fn.frontend_get_selected"
+kind = "fn"
+rva = 0x5ff650
+groups = ["frontend", "host"]
+evidence_ref = "g09_g11_g12:game.fn.frontend_get_selected"
+
+[[binding]]
+name = "game.fn.frontend_select_character"
+kind = "fn"
+rva = 0x602690
+groups = ["frontend"]
+evidence_ref = "g09_g11_g12:game.fn.frontend_select_character"
+
+[[binding]]
+name = "game.fn.original_PrepareFrontendCharacterLaunchWithEnvironmentWarning"
+kind = "fn"
+rva = 0x601eb0
+groups = ["frontend"]
+evidence_ref = "g09_g11_g12:game.fn.original_PrepareFrontendCharacterLaunchWithEnvironmentWarning"
+
+[[binding]]
+name = "game.fn.original_LaunchFrontendCharacterWithEnvironmentWarning"
+kind = "fn"
+rva = 0x5ff970
+groups = ["frontend", "host"]
+evidence_ref = "g09_g11_g12:game.fn.original_LaunchFrontendCharacterWithEnvironmentWarning"
+
+[[binding]]
+name = "game.fn.original_LaunchSelectedFrontendCharacterWithEnvironmentWarning"
+kind = "fn"
+rva = 0x60a5f0
+groups = ["frontend"]
+evidence_ref = "g09_g11_g12:game.fn.original_LaunchSelectedFrontendCharacterWithEnvironmentWarning"
+
+[[binding]]
+name = "game.var.frontend_character_list"
+kind = "var"
+rva = 0x32efa10
+groups = ["frontend"]
+evidence_ref = "g09_g11_g12:game.var.frontend_character_list"
+
+[[binding]]
+name = "game.field.panel.active"
+kind = "field"
+value = 0x51
+groups = ["frontend"]
+evidence_ref = "g09_g11_g12:game.field.panel.active"
+
+[[binding]]
+name = "game.fn.ui_message_set_argument"
+kind = "fn"
+rva = 0x84bc50
+groups = ["items", "host"]
+evidence_ref = "g09_g11_g12:game.fn.ui_message_set_argument"
+
+[[binding]]
+name = "game.fn.ui_message_post"
+kind = "fn"
+rva = 0x843d90
+groups = ["items", "host"]
+evidence_ref = "g09_g11_g12:game.fn.ui_message_post"
+
+[[binding]]
+name = "game.const.char_ref_size"
+kind = "const"
+value = 0x10
+groups = ["frontend", "host"]
+evidence_ref = "g09_g11_g12:game.const.char_ref_size"
+
+[[binding]]
+name = "game.field.char_ref.kind"
+kind = "field"
+value = 0x0
+groups = ["frontend", "host"]
+evidence_ref = "g09_g11_g12:game.field.char_ref.kind"
+
+[[binding]]
+name = "game.field.char_ref.index"
+kind = "field"
+value = 0x8
+groups = ["frontend"]
+evidence_ref = "g09_g11_g12:game.field.char_ref.index"
+
+[[binding]]
+name = "game.const.char_ref_kind_list"
+kind = "const"
+value = 1
+groups = ["frontend", "host"]
+evidence_ref = "g09_g11_g12:game.const.char_ref_kind_list"
+
+[[binding]]
+name = "game.field.frontend_character.name"
+kind = "field"
+value = 0x10
+groups = ["frontend", "host"]
+evidence_ref = "g09_g11_g12:game.field.frontend_character.name"
+
+
+[[binding]]
+name = "game.field.frontend_character.tag"
+kind = "field"
+value = 0x130
+groups = ["frontend"]
+evidence_ref = "g09_g11_g12:game.field.frontend_character.tag"
+
+[[binding]]
+name = "game.field.frontend_character.progress_flags"
+kind = "field"
+value = 0x122
+groups = ["frontend", "host"]
+evidence_ref = "g09_g11_g12:game.field.frontend_character.progress_flags"
+
+[[binding]]
+name = "game.field.frontend_character.mode"
+kind = "field"
+value = 0x124
+groups = ["frontend", "host"]
+evidence_ref = "g09_g11_g12:game.field.frontend_character.mode"
+
+[[binding]]
+name = "game.const.progress_difficulty_mask"
+kind = "const"
+value = 0x1f00
+groups = ["frontend", "host"]
+evidence_ref = "g09_g11_g12:game.const.progress_difficulty_mask"
+
+[[binding]]
+name = "game.const.frontend_mode_classic"
+kind = "const"
+value = 1
+groups = ["frontend", "host"]
+evidence_ref = "g09_g11_g12:game.const.frontend_mode_classic"
+
+[[binding]]
+name = "game.const.progress_difficulty_choice_classic"
+kind = "const"
+value = 0x400
+groups = ["frontend", "host"]
+evidence_ref = "g09_g11_g12:game.const.progress_difficulty_choice_classic"
+
+[[binding]]
+name = "game.const.progress_difficulty_choice_other"
+kind = "const"
+value = 0x500
+groups = ["frontend", "host"]
+evidence_ref = "g09_g11_g12:game.const.progress_difficulty_choice_other"
+
+[[binding]]
+name = "game.field.frontend_selection.ref"
+kind = "field"
+value = 0x0
+groups = ["frontend", "host"]
+evidence_ref = "g09_g11_g12:game.field.frontend_selection.ref"
+
+[[binding]]
+name = "game.field.frontend_selection.valid"
+kind = "field"
+value = 0x10
+groups = ["frontend", "host"]
+evidence_ref = "g09_g11_g12:game.field.frontend_selection.valid"
+
+# ── G12 console: exports 1003, 1004, 1005, 1011, 1108, 1169 ───────────────────
+
+[[binding]]
+name = "game.fn.console_get"
+kind = "fn"
+rva = 0xa8650
+groups = ["console"]
+evidence_ref = "g09_g11_g12:game.fn.console_get"
+
+[[binding]]
+name = "game.fn.console_set_scroll"
+kind = "fn"
+rva = 0xa7a60
+groups = ["console"]
+evidence_ref = "g09_g11_g12:game.fn.console_set_scroll"
+
+[[binding]]
+name = "game.field.console.lines.data"
+kind = "field"
+value = 0x8
+groups = ["console"]
+evidence_ref = "g09_g11_g12:game.field.console.lines.data"
+
+[[binding]]
+name = "game.field.console.lines.count"
+kind = "field"
+value = 0x10
+groups = ["console"]
+evidence_ref = "g09_g11_g12:game.field.console.lines.count"
+
+[[binding]]
+name = "game.field.console.lines.capacity"
+kind = "field"
+value = 0x18
+groups = ["console"]
+evidence_ref = "g09_g11_g12:game.field.console.lines.capacity"
+
+[[binding]]
+name = "game.field.console.scroll_offset"
+kind = "field"
+value = 0x1580
+groups = ["console"]
+evidence_ref = "g09_g11_g12:game.field.console.scroll_offset"
+
+[[binding]]
+name = "game.const.console_line_size"
+kind = "const"
+value = 0x30
+groups = ["console"]
+evidence_ref = "g09_g11_g12:game.const.console_line_size"
+
+[[binding]]
+name = "game.const.text_color_escape"
+kind = "const"
+value = 0xe07e
+groups = ["console", "items"]
+evidence_ref = "g09_g11_g12:game.const.text_color_escape"
+
+[[binding]]
+name = "game.field.string.data"
+kind = "field"
+value = 0x0
+groups = ["console"]
+evidence_ref = "g09_g11_g12:game.field.string.data"
+
+[[binding]]
+name = "game.field.string.size"
+kind = "field"
+value = 0x8
+groups = ["console"]
+evidence_ref = "g09_g11_g12:game.field.string.size"
+
+[[binding]]
+name = "game.field.console_line.text"
+kind = "field"
+value = 0x0
+groups = ["console"]
+evidence_ref = "g09_g11_g12:game.field.console_line.text"
+
+[[binding]]
+name = "game.field.console_line.attr"
+kind = "field"
+value = 0x28
+groups = ["console"]
+evidence_ref = "g09_g11_g12:game.field.console_line.attr"
+
+[[binding]]
+name = "game.fn.original_EnqueueFormattedMessageV"
+kind = "fn"
+rva = 0xa21c30
+groups = ["console"]
+evidence_ref = "g09_g11_g12:game.fn.original_EnqueueFormattedMessageV"
+
+[[binding]]
+name = "game.fn.original_ShowTerrorZoneLevelMessage"
+kind = "fn"
+rva = 0x13aeda0
+groups = ["console"]
+evidence_ref = "g09_g11_g12:game.fn.original_ShowTerrorZoneLevelMessage"
+
+[[binding]]
+name = "game.fn.native_log_sink"
+kind = "fn"
+rva = 0x76eb0
+groups = ["console"]
+evidence_ref = "g09_g11_g12:game.fn.native_log_sink"
+
+[[binding]]
+name = "game.var.frame_advance_enabled"
+kind = "var"
+rva = 0x2a23448
+groups = ["console"]
+evidence_ref = "g09_g11_g12:game.var.frame_advance_enabled"
+
+[[binding]]
+name = "game.var.frame_advance_pending_steps"
+kind = "var"
+rva = 0x2a2344c
+groups = ["console"]
+evidence_ref = "g09_g11_g12:game.var.frame_advance_pending_steps"
+
+# ── G11 ui: overlays 1118-1124 ────────────────────────────────────────────────
+
+[[binding]]
+name = "game.var.overlay_room_bounds"
+kind = "var"
+rva = 0x2a23430
+groups = ["ui"]
+evidence_ref = "g09_g11_g12:game.var.overlay_room_bounds"
+
+[[binding]]
+name = "game.var.overlay_logical_rooms"
+kind = "var"
+rva = 0x2a23440
+groups = ["ui"]
+evidence_ref = "g09_g11_g12:game.var.overlay_logical_rooms"
+
+[[binding]]
+name = "game.var.overlay_environment_details"
+kind = "var"
+rva = 0x2a2343c
+groups = ["ui"]
+evidence_ref = "g09_g11_g12:game.var.overlay_environment_details"
+
+[[binding]]
+name = "game.var.overlay_pathing_details"
+kind = "var"
+rva = 0x2a23444
+groups = ["ui"]
+evidence_ref = "g09_g11_g12:game.var.overlay_pathing_details"
+
+[[binding]]
+name = "game.var.overlay_collision"
+kind = "var"
+rva = 0x2a233dd
+groups = ["ui"]
+evidence_ref = "g09_g11_g12:game.var.overlay_collision"
+
+# ── G11 ui: desecrated zones debug panel 1116 ─────────────────────────────────
+
+[[binding]]
+name = "game.fn.orig_DrawDesecratedZonesDebugPanel"
+kind = "fn"
+rva = 0x7c2a00
+groups = ["ui"]
+evidence_ref = "g09_g11_g12:game.fn.orig_DrawDesecratedZonesDebugPanel"
+
+[[binding]]
+name = "game.field.debug_panel_host.desecrated_zones_open"
+kind = "field"
+value = 0x7a1
+groups = ["ui"]
+evidence_ref = "g09_g11_g12:game.field.debug_panel_host.desecrated_zones_open"
+
+[[binding]]
+name = "game.fn.imgui_begin"
+kind = "fn"
+rva = 0xce2ba0
+groups = ["ui"]
+evidence_ref = "g09_g11_g12:game.fn.imgui_begin"
+
+[[binding]]
+name = "game.fn.imgui_end"
+kind = "fn"
+rva = 0xce7f00
+groups = ["ui"]
+evidence_ref = "g09_g11_g12:game.fn.imgui_end"
+
+[[binding]]
+name = "game.fn.imgui_text"
+kind = "fn"
+rva = 0xcdd4b0
+groups = ["ui", "host"]
+evidence_ref = "g09_g11_g12:game.fn.imgui_text"
+
+[[binding]]
+name = "game.fn.imgui_button"
+kind = "fn"
+rva = 0xccaf80
+groups = ["ui", "host"]
+evidence = "d2r-91923-clean.exe 0xccaf80 (45 33 c0 e9 48 05 00 00): ImGui::Button(const char* label, const ImVec2& size_arg), tail-calls ImGui::ButtonEx at 0xccb4d0 with r8d=0 (flags=0); 344 direct callers (e.g. 0xaf098 passes rcx=label, rdx=&ImVec2(0,0)). Previous 0xcd8b20 was ImGui::RadioButton(const char*, bool)"
+
+[[binding]]
+name = "game.fn.imgui_same_line"
+kind = "fn"
+rva = 0xcf77e0
+groups = ["ui", "host"]
+evidence_ref = "g09_g11_g12:game.fn.imgui_same_line"
+
+[[binding]]
+name = "game.fn.imgui_separator"
+kind = "fn"
+rva = 0xcda0a0
+groups = ["ui", "host"]
+evidence_ref = "g09_g11_g12:game.fn.imgui_separator"
+
+[[binding]]
+name = "game.fn.imgui_collapsing_header"
+kind = "fn"
+rva = 0xccc020
+groups = ["ui", "host"]
+evidence_ref = "g09_g11_g12:game.fn.imgui_collapsing_header"
+
+# ── G11 ui: ImGui font 1144, frame finalize 1372 ──────────────────────────────
+
+[[binding]]
+name = "game.fn.orig_AddDefaultImGuiFontWithUnicode"
+kind = "fn"
+rva = 0xcfe050
+groups = ["ui"]
+evidence_ref = "g09_g11_g12:game.fn.orig_AddDefaultImGuiFontWithUnicode"
+
+[[binding]]
+name = "game.fn.imgui_atlas_add_font"
+kind = "fn"
+rva = 0xcfdaa0
+groups = ["ui"]
+evidence_ref = "g09_g11_g12:game.fn.imgui_atlas_add_font"
+
+[[binding]]
+name = "game.fn.orig_FinalizeImGuiFrameWithPluginOverlays"
+kind = "fn"
+rva = 0x6590d0
+groups = ["ui"]
+evidence_ref = "g09_g11_g12:game.fn.orig_FinalizeImGuiFrameWithPluginOverlays"
+
+# ── G11 ui: texture loads 1136-1139 ───────────────────────────────────────────
+
+[[binding]]
+name = "game.fn.orig_FindOrLoadTextureForNullSafeCaller"
+kind = "fn"
+rva = 0xe893f0
+groups = ["ui"]
+evidence_ref = "g09_g11_g12:game.fn.orig_FindOrLoadTextureForNullSafeCaller"
+
+[[binding]]
+name = "game.fn.orig_FindOrLoadMeshTextureForNullSafeCaller"
+kind = "fn"
+rva = 0xe89520
+groups = ["ui"]
+evidence_ref = "g09_g11_g12:game.fn.orig_FindOrLoadMeshTextureForNullSafeCaller"
+
+[[binding]]
+name = "game.fn.orig_LoadVfxTextureWithoutInvalidSlot"
+kind = "fn"
+rva = 0xe6bc90
+groups = ["ui"]
+evidence_ref = "g09_g11_g12:game.fn.orig_LoadVfxTextureWithoutInvalidSlot"
+
+[[binding]]
+name = "game.fn.orig_LoadPopcornTextureWithoutInvalidOutput"
+kind = "fn"
+rva = 0x100f9c0
+groups = ["ui"]
+evidence_ref = "g09_g11_g12:game.fn.orig_LoadPopcornTextureWithoutInvalidOutput"
+
+[[binding]]
+name = "game.var.invalid_texture_primary"
+kind = "var"
+rva = 0x353e060
+groups = ["ui"]
+evidence_ref = "g09_g11_g12:game.var.invalid_texture_primary"
+
+[[binding]]
+name = "game.var.invalid_texture_secondary"
+kind = "var"
+rva = 0x353e068
+groups = ["ui"]
+evidence_ref = "g09_g11_g12:game.var.invalid_texture_secondary"
+
+[[binding]]
+name = "game.fn.texture_release"
+kind = "fn"
+rva = 0xe90d70
+groups = ["ui"]
+evidence_ref = "g09_g11_g12:game.fn.texture_release"
+
+# ── G11 ui: widgets and panel manager 1002, 1168 ──────────────────────────────
+
+[[binding]]
+name = "game.var.panel_manager"
+kind = "var"
+rva = 0x3440170
+groups = ["ui"]
+evidence_ref = "g09_g11_g12:game.var.panel_manager"
+
+[[binding]]
+name = "game.field.widget.name"
+kind = "field"
+value = 0x8
+groups = ["ui", "host"]
+evidence_ref = "g09_g11_g12:game.field.widget.name"
+
+[[binding]]
+name = "game.field.widget.parent"
+kind = "field"
+value = 0x30
+groups = ["ui", "host"]
+evidence_ref = "g09_g11_g12:game.field.widget.parent"
+
+[[binding]]
+name = "game.field.widget.active"
+kind = "field"
+value = 0x50
+groups = ["ui", "host"]
+evidence_ref = "g09_g11_g12:game.field.widget.active"
+
+[[binding]]
+name = "game.field.widget.visible"
+kind = "field"
+value = 0x51
+groups = ["ui", "host"]
+evidence_ref = "g09_g11_g12:game.field.widget.visible"
+
+[[binding]]
+name = "game.field.widget.children"
+kind = "field"
+value = 0x58
+groups = ["ui", "host"]
+evidence_ref = "g09_g11_g12:game.field.widget.children"
+
+[[binding]]
+name = "game.field.widget.children_count"
+kind = "field"
+value = 0x60
+groups = ["ui", "host"]
+evidence_ref = "g09_g11_g12:game.field.widget.children_count"
+
+[[binding]]
+name = "game.const.widget_vtable_update"
+kind = "const"
+value = 0x10
+groups = ["frontend", "ui"]
+evidence = "Widget::Update virtual slot offset +0x10 (matches host.widget.update_vslot = 0x10)"
+
+[[binding]]
+name = "game.field.type_node.name"
+kind = "field"
+value = 0x8
+groups = ["ui"]
+evidence_ref = "g09_g11_g12:game.field.type_node.name"
+
+[[binding]]
+name = "game.field.type_node.next"
+kind = "field"
+value = 0x10
+groups = ["ui"]
+evidence_ref = "g09_g11_g12:game.field.type_node.next"
+
+[[binding]]
+name = "game.fn.orig_DrawPanelManagerWithReloadScreen"
+kind = "fn"
+rva = 0x89f2e0
+groups = ["ui"]
+evidence_ref = "g09_g11_g12:game.fn.orig_DrawPanelManagerWithReloadScreen"
+
+[[binding]]
+name = "game.fn.panel_find_child"
+kind = "fn"
+rva = 0x89f760
+groups = ["ui"]
+evidence_ref = "g09_g11_g12:game.fn.panel_find_child"
+
+[[binding]]
+name = "game.fn.panel_create_child"
+kind = "fn"
+rva = 0x89f470
+groups = ["ui"]
+evidence_ref = "g09_g11_g12:game.fn.panel_create_child"
+
+[[binding]]
+name = "game.fn.panel_screen_rect"
+kind = "fn"
+rva = 0x1facd0
+groups = ["ui"]
+evidence_ref = "g09_g11_g12:game.fn.panel_screen_rect"
+
+# ── G11 ui: text fonts 1007-1010 ──────────────────────────────────────────────
+
+[[binding]]
+name = "game.fn.orig_ReloadTextRenderResourcesAndFonts"
+kind = "fn"
+rva = 0x902ff0
+groups = ["ui"]
+evidence_ref = "g09_g11_g12:game.fn.orig_ReloadTextRenderResourcesAndFonts"
+
+[[binding]]
+name = "game.var.builtin_font_paths"
+kind = "var"
+rva = 0x253fa20
+groups = ["ui"]
+evidence_ref = "g09_g11_g12:game.var.builtin_font_paths"
+
+[[binding]]
+name = "game.field.font_slot.face"
+kind = "field"
+value = 0x10
+groups = ["ui"]
+evidence_ref = "g09_g11_g12:game.field.font_slot.face"
+
+[[binding]]
+name = "game.field.font_slot.size"
+kind = "field"
+value = 0x0
+groups = ["ui"]
+evidence_ref = "g09_g11_g12:game.field.font_slot.size"
+
+[[binding]]
+name = "game.var.ft_library"
+kind = "var"
+rva = 0x34b2918
+groups = ["ui"]
+evidence_ref = "g09_g11_g12:game.var.ft_library"
+
+[[binding]]
+name = "game.fn.ft_new_memory_face"
+kind = "fn"
+rva = 0x1046d00
+groups = ["ui"]
+evidence_ref = "g09_g11_g12:game.fn.ft_new_memory_face"
+
+[[binding]]
+name = "game.fn.ft_done_face"
+kind = "fn"
+rva = 0x1044cf0
+groups = ["ui"]
+evidence_ref = "g09_g11_g12:game.fn.ft_done_face"
+
+[[binding]]
+name = "game.fn.game_alloc"
+kind = "fn"
+rva = 0x123afd0
+groups = ["ui"]
+evidence_ref = "g09_g11_g12:game.fn.game_alloc"
+
+[[binding]]
+name = "game.fn.game_free"
+kind = "fn"
+rva = 0x120d2f0
+groups = ["ui"]
+evidence_ref = "g09_g11_g12:game.fn.game_free"
+
+[[binding]]
+name = "game.fn.file_open"
+kind = "fn"
+rva = 0xa00c60
+groups = ["tables", "ui"]
+evidence_ref = "g09_g11_g12:game.fn.file_open"
+
+[[binding]]
+name = "game.fn.file_read"
+kind = "fn"
+rva = 0xa00ec0
+groups = ["tables", "ui"]
+evidence_ref = "g09_g11_g12:game.fn.file_read"
+
+[[binding]]
+name = "game.fn.file_close"
+kind = "fn"
+rva = 0x9ffe50
+groups = ["tables", "ui"]
+evidence_ref = "g09_g11_g12:game.fn.file_close"
+
+[[binding]]
+name = "game.fn.text_system"
+kind = "fn"
+rva = 0x846070
+groups = ["ui"]
+evidence_ref = "g09_g11_g12:game.fn.text_system"
+
+[[binding]]
+name = "game.field.text_system.font_map"
+kind = "field"
+value = 0x170
+groups = ["ui"]
+evidence_ref = "g09_g11_g12:game.field.text_system.font_map"
+
+[[binding]]
+name = "game.fn.current_language"
+kind = "fn"
+rva = 0x5f65f0
+groups = ["ui"]
+evidence_ref = "g09_g11_g12:game.fn.current_language"
+
+[[binding]]
+name = "game.fn.font_map_resolve_face"
+kind = "fn"
+rva = 0x8d8af0
+groups = ["ui"]
+evidence_ref = "g09_g11_g12:game.fn.font_map_resolve_face"
+
+[[binding]]
+name = "game.fn.ft_set_pixel_sizes"
+kind = "fn"
+rva = 0x1047960
+groups = ["ui"]
+evidence_ref = "g09_g11_g12:game.fn.ft_set_pixel_sizes"
+
+[[binding]]
+name = "game.field.ft_face.size"
+kind = "field"
+value = 0x80
+groups = ["ui"]
+evidence_ref = "g09_g11_g12:game.field.ft_face.size"
+
+[[binding]]
+name = "game.field.ft_size.ascender"
+kind = "field"
+value = 0x24
+groups = ["ui"]
+evidence_ref = "g09_g11_g12:game.field.ft_size.ascender"
+
+[[binding]]
+name = "game.field.ft_size.descender"
+kind = "field"
+value = 0x28
+groups = ["ui"]
+evidence_ref = "g09_g11_g12:game.field.ft_size.descender"
+
+[[binding]]
+name = "game.field.ft_size.height"
+kind = "field"
+value = 0x2c
+groups = ["ui"]
+evidence_ref = "g09_g11_g12:game.field.ft_size.height"
+
+[[binding]]
+name = "game.field.ft_size.max_advance"
+kind = "field"
+value = 0x30
+groups = ["ui"]
+evidence_ref = "g09_g11_g12:game.field.ft_size.max_advance"
+
+[[binding]]
+name = "game.fn.ft_get_char_index"
+kind = "fn"
+rva = 0x1044f70
+groups = ["ui"]
+evidence_ref = "g09_g11_g12:game.fn.ft_get_char_index"

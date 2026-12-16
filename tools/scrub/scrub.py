@@ -275,7 +275,7 @@ PUBLIC_RULES: tuple = (
     ),
 )
 
-STRUCTURAL_RULE_IDS = ("IMG-B64-BLOB", "IMG-EMBEDDED-PE", "MANIFEST-REALIMAGE")
+STRUCTURAL_RULE_IDS = ("IMG-B64-BLOB", "IMG-EMBEDDED-PE", "MANIFEST-REALIMAGE", "PATH-PRIVATE-DIR")
 
 TRAILER_RULE_ID = "HIST-TRAILER"
 TRAILER_PATTERNS = (
@@ -295,9 +295,12 @@ TRAILER_REGEX = re.compile("|".join(f"(?:{p})" for p in TRAILER_PATTERNS), re.IG
 BANNED_SUFFIXES = (
     ".exe", ".dll", ".pe", ".bin", ".dmp", ".pdb", ".gpr", ".decompiled.c", ".tsv",
     ".sys", ".ocx", ".drv", ".scr", ".so", ".dylib", ".lib", ".obj", ".o", ".a", ".pyc",
-    ".gzf", ".idb", ".i64", ".ilk", ".exp",
+    ".gzf", ".idb", ".i64", ".ilk", ".exp", ".olpatch",
 )
-EXT_EXEMPT_PATHS: tuple = ()
+EXT_EXEMPT_PATHS: tuple = (
+    "bindings/inventory.tsv",
+    "bindings/tools/*.tsv",
+)
 
 BINARY_ALLOWLIST = (
     (".png", b"\x89PNG\r\n\x1a\n", 256 * 1024),
@@ -334,6 +337,10 @@ ALLOW: tuple = (
     Allow("third_party/d2rl_pluginsdk/*", ("NAME-D2RL", "NAME-D2RCORE"), "vendored MIT PluginSDK"),
     Allow("compat/d2rcore/*", ("NAME-D2RCORE",), "clean-room D2RCore compatibility layer"),
     Allow("docs/specs/d2rcore-compat/*", ("NAME-D2RCORE",), "published D2RCore compatibility specs"),
+    Allow("host/*", ("NAME-D2RCORE",), "open-source OpenLoader host and launcher"),
+    Allow("bindings/*", ("NAME-D2RCORE",), "open-source binding tables and tools"),
+    Allow("bindings/README.md", ("BAN-D2RSYM",), "documents legacy symbol-import workflow"),
+    Allow("bindings/tools/merge_groups.py", ("BAN-D2RSYM",), "binding group merge tool"),
     Allow("THIRD_PARTY_NOTICES.md", ("NAME-D2RL",), "the notice names the vendored SDK path", line=r"d2rl_pluginsdk"),
 )
 
@@ -397,7 +404,7 @@ def is_allowed(allow: Sequence[Allow], path: str, rule_id: str, line_text: str) 
 IMG_FREE_RULES = (
     "IMG-*", "BIN-EXECUTABLE", "BIN-NOTALLOWED", "EXT-BANNED", "PACKER*", "BAN-KOISHI", "BAN-MAHO", "BAN-D2RSYM",
     "BAN-DASM", "BAN-DASM-DECODE", "BAN-WINLICENSE", "BAN-BNET-PATCHES",
-    "MANIFEST-*", "NAME-D2RCORE", "FILE-TOO-LARGE", "SCRUB-IO",
+    "MANIFEST-*", "PATH-PRIVATE-DIR", "NAME-D2RCORE", "FILE-TOO-LARGE", "SCRUB-IO",
 )
 
 
@@ -518,6 +525,25 @@ def real_image_manifest_problem(path: str, is_tree: bool = False) -> Optional[st
         return None
     if parts[0] == "manifests" and (len(parts) < 3 or parts[1] not in MANIFEST_ALLOWED_DIRS):
         return "only manifests/schema/ and manifests/fakegame/ are allowed under manifests/"
+    return None
+
+
+PRIVATE_DIR_PREFIXES = (
+    "owner-manifests",
+    "bindings/evidence",
+    "notes",
+    "anchors",
+    "scan-runs",
+)
+
+
+def private_dir_problem(path: str, is_tree: bool = False) -> Optional[str]:
+    norm = path.strip("/").lower()
+    if not norm:
+        return None
+    for prefix in PRIVATE_DIR_PREFIXES:
+        if norm.startswith(prefix + "/") or (is_tree and norm == prefix):
+            return f"{prefix}/ is a local-only private directory and must never be committed"
     return None
 
 
@@ -744,6 +770,7 @@ class Scrubber:
         line_offset: int = 0,
         oid: str = "",
         folded: Optional[str] = None,
+        check_allow: bool = True,
     ) -> list:
         out: list = []
         seen: set = set()
@@ -765,7 +792,7 @@ class Scrubber:
                     continue
                 if rule.exempt and rule.exempt(m):
                     continue
-                if is_allowed(self.allow, allow_path, rule.id, line_text):
+                if check_allow and is_allowed(self.allow, allow_path, rule.id, line_text):
                     continue
                 if is_protocol_name(
                     PROTOCOL_NAME_ALLOW, allow_path, rule.id, line_text, m.start() - lstart, m.end() - lstart
@@ -829,11 +856,14 @@ class Scrubber:
                     break
         out += [
             Violation(v.location, 0, v.rule, v.message, oid=oid, redact=redact)
-            for v in self.scan_text(path, self.path_rules, allow_path, loc, oid=oid)
+            for v in self.scan_text(path, self.path_rules, allow_path, loc, oid=oid, check_allow=False)
         ]
         problem = real_image_manifest_problem(path, is_tree=is_tree)
         if problem:
             out.append(Violation(loc, 0, "MANIFEST-REALIMAGE", problem, oid=oid, redact=redact))
+        priv_dir = private_dir_problem(path, is_tree=is_tree)
+        if priv_dir:
+            out.append(Violation(loc, 0, "PATH-PRIVATE-DIR", priv_dir, oid=oid, redact=redact))
         return out
 
     def check_file(

@@ -1,0 +1,305 @@
+# Game-image-verified item stat-range analysis bindings for d2r-91923-clean.
+
+schema = "olp-bindings/1"
+
+[image]
+key = "d2r-91923-clean"
+time_date_stamp = 0x6ab3782c
+size_of_image = 0x05643000
+image_base = 0x140000000
+
+[[binding]]
+name = "game.field.Property.id"
+kind = "field"
+value = 0x0
+groups = ["items"]
+evidence = "d2r-91923-clean.exe 16-byte property entry {int32_t prop (+0x0), param (+0x4), min (+0x8), max (+0xc)}; TXT loaders 0x31f1d0 (prop1 at 0x98), 0x31c2d0 (prop1 at 0x98), 0x319590 (mod1code at 0x24), 0x31b6f0 (t1code1 at 0x74)"
+
+[[binding]]
+name = "game.const.property_slot_size"
+kind = "const"
+value = 0x10
+groups = ["items"]
+evidence = "d2r-91923-clean.exe 16 bytes per {prop, param, min, max} entry (prop1 0x98 -> prop2 0xa8 in 0x31f1d0, mod1 0x24 -> mod2 0x34 in 0x319590, t1code1 0x74 -> t1code2 0x84 in 0x31b6f0)"
+
+[[binding]]
+name = "game.const.property_stat_slots"
+kind = "const"
+value = 0x7
+groups = ["items"]
+evidence = "d2r-91923-clean.exe 7 func/stat sub-entries per Properties row (func1..7 at 0x18..0x1e, stat1..7 at 0x20..0x2c in loader 0x319fb0)"
+
+[[binding]]
+name = "game.field.uniqueitems_row.props"
+kind = "field"
+value = 0x98
+groups = ["items"]
+evidence = "d2r-91923-clean.exe UniqueItems row (0x15c) prop1..12 array at 0x98..0x157 (loader 0x31f1d0: prop1 name @0x31f50c, off 0x98 @0x31f657)"
+
+[[binding]]
+name = "game.const.uniqueitems_prop_count"
+kind = "const"
+value = 0xc
+groups = ["items"]
+evidence = "d2r-91923-clean.exe 12 property entries (prop1..12, 0x98..0x157 in loader 0x31f1d0, prop12 at 0x148 @0x31fdc7)"
+
+[[binding]]
+name = "game.field.setitems_row.props"
+kind = "field"
+value = 0x98
+groups = ["items"]
+evidence = "d2r-91923-clean.exe SetItems row (0x1cc) base prop1..9 array at 0x98..0x127 (loader 0x31c2d0: prop1 name @0x31d258, off 0x98 @0x31d3cc)"
+
+[[binding]]
+name = "game.const.setitems_prop_count"
+kind = "const"
+value = 0x9
+groups = ["items"]
+evidence = "d2r-91923-clean.exe 9 base property entries (prop1..9, 0x98..0x127 in loader 0x31c2d0, max9 at 0x124 @0x31d983)"
+
+[[binding]]
+name = "game.field.affix_row.mods"
+kind = "field"
+value = 0x24
+groups = ["items"]
+evidence = "d2r-91923-clean.exe MagicAffixes row (0x8c) mod1..3 array at 0x24..0x53 (loader 0x319590: mod1code name @0x31990f, off 0x24 @0x319a76)"
+
+[[binding]]
+name = "game.const.affix_mod_count"
+kind = "const"
+value = 0x3
+groups = ["items"]
+evidence = "d2r-91923-clean.exe 3 property entries (mod1..3, 0x24..0x53 in loader 0x319590, mod3max at 0x50 @0x319c43)"
+
+[[binding]]
+name = "game.field.data_tables.runes_rows"
+kind = "field"
+value = 0x1860
+groups = ["items"]
+evidence = "d2r-91923-clean.exe DataTables qword index 0x30c (0x30c * 8 = 0x1860); 0x2324a6: mov rdx, [rax+0x1860], loader 0x31c047: lea rdi, [r14+0x1860]; pinned in tools/field_witnesses.tsv"
+
+[[binding]]
+name = "game.field.data_tables.runes_count"
+kind = "field"
+value = 0x1868
+groups = ["items"]
+evidence = "d2r-91923-clean.exe DataTables runes row count at +0x1868; 0x23249b: imul r8, [rax+0x1868], 0xe8, 0x3200c9: cmp [rax+0x1868], rbp; pinned in tools/field_witnesses.tsv"
+
+[[binding]]
+name = "game.const.runes_row_size"
+kind = "const"
+value = 0xe8
+groups = ["items"]
+evidence = "d2r-91923-clean.exe Runes row stride 0xe8 (0x23249b: imul r8, [rax+0x1868], 0xe8)"
+
+[[binding]]
+name = "game.field.runes_row.name_str_id"
+kind = "field"
+value = 0x46
+groups = ["items"]
+evidence = "d2r-91923-clean.exe uint16_t runeword string ID in Runes row (loader 0x31c0df: mov word ptr [rbx+0x46], ax; matcher 0x23254a)"
+
+[[binding]]
+name = "game.field.runes_row.props"
+kind = "field"
+value = 0x74
+groups = ["items"]
+evidence = "d2r-91923-clean.exe Runes row t1code1..7 array at 0x74..0xe3 (loader 0x31b6f0: t1code1 name @0x31b9ca, off 0x74 @0x31bb13)"
+
+[[binding]]
+name = "game.const.runes_prop_count"
+kind = "const"
+value = 0x7
+groups = ["items"]
+evidence = "d2r-91923-clean.exe 7 property entries (t1code1..7, 0x74..0xe3 in loader 0x31b6f0, t1max7 at 0xe0 @0x31bf46)"
+
+[[binding]]
+name = "game.fn.item_get_auto_affix"
+kind = "fn"
+rva = 0x36ca80
+groups = ["items"]
+evidence = "d2r-91923-clean.exe int32_t (void* item) getter reading item_data[-0x1c] (0x36cae6: mov eax, dword ptr [rax - 0x1c])"
+
+# ── Shared bindings also queried by items/item_stat_ranges.cpp ───────────────
+
+[[binding]]
+name = "game.const.ItemQualityCrafted"
+kind = "const"
+value = 0x8
+groups = ["items"]
+evidence_ref = "g04_widestats:game.const.ItemQualityCrafted"
+
+[[binding]]
+name = "game.const.ItemQualityMagic"
+kind = "const"
+value = 0x4
+groups = ["items"]
+evidence_ref = "g04_widestats:game.const.ItemQualityMagic"
+
+[[binding]]
+name = "game.const.ItemQualityRare"
+kind = "const"
+value = 0x6
+groups = ["items"]
+evidence_ref = "g04_widestats:game.const.ItemQualityRare"
+
+[[binding]]
+name = "game.const.affix_row_stride"
+kind = "const"
+value = 0x8c
+groups = ["items"]
+evidence = "game image static, two signals: FUN 0x313440 (re)allocates the magic-affix rows at table set +0x15e8 as count*0x8c bytes; the affix loader FUN 0x319590 at 0x319e70/0x319e90 builds the prefix/suffix/automagic region pointers with imul 0x8c on the same rows. The compat TableRows multiplier is a byte stride, so this matches"
+
+[[binding]]
+name = "game.const.properties_row_stride"
+kind = "const"
+value = 0x30
+groups = ["items"]
+evidence_ref = "g54_l2_item_service:game.const.properties_row_stride"
+
+[[binding]]
+name = "game.const.setitems_row_size"
+kind = "const"
+value = 0x1cc
+groups = ["items"]
+evidence_ref = "g15_noname:game.const.setitems_row_size"
+
+[[binding]]
+name = "game.const.uniqueitems_row_size"
+kind = "const"
+value = 0x15c
+groups = ["items"]
+evidence_ref = "g15_noname:game.const.uniqueitems_row_size"
+
+[[binding]]
+name = "game.field.Property.max"
+kind = "field"
+value = 0xc
+groups = ["items"]
+evidence_ref = "g04_widestats:game.field.Property.max"
+
+[[binding]]
+name = "game.field.Property.min"
+kind = "field"
+value = 0x8
+groups = ["items"]
+evidence_ref = "g04_widestats:game.field.Property.min"
+
+[[binding]]
+name = "game.field.Property.param"
+kind = "field"
+value = 0x4
+groups = ["items"]
+evidence_ref = "g04_widestats:game.field.Property.param"
+
+[[binding]]
+name = "game.field.data_tables.properties_count"
+kind = "field"
+value = 0x248
+groups = ["items"]
+evidence_ref = "g54_l2_item_service:game.field.data_tables.properties_count"
+
+[[binding]]
+name = "game.field.data_tables.properties_rows"
+kind = "field"
+value = 0x240
+groups = ["items"]
+evidence_ref = "g54_l2_item_service:game.field.data_tables.properties_rows"
+
+[[binding]]
+name = "game.field.data_tables.setitems_count"
+kind = "field"
+value = 0x13b0
+groups = ["items"]
+evidence_ref = "g15_noname:game.field.data_tables.setitems_count"
+
+[[binding]]
+name = "game.field.data_tables.setitems_rows"
+kind = "field"
+value = 0x13a8
+groups = ["items"]
+evidence_ref = "g15_noname:game.field.data_tables.setitems_rows"
+
+[[binding]]
+name = "game.field.data_tables.uniqueitems_count"
+kind = "field"
+value = 0x13d0
+groups = ["items"]
+evidence_ref = "g15_noname:game.field.data_tables.uniqueitems_count"
+
+[[binding]]
+name = "game.field.data_tables.uniqueitems_rows"
+kind = "field"
+value = 0x13c8
+groups = ["items"]
+evidence_ref = "g15_noname:game.field.data_tables.uniqueitems_rows"
+
+[[binding]]
+name = "game.field.property_row.funcs"
+kind = "field"
+value = 0x18
+groups = ["items"]
+evidence_ref = "g54_l2_item_service:game.field.property_row.funcs"
+
+[[binding]]
+name = "game.field.property_row.stats"
+kind = "field"
+value = 0x20
+groups = ["items"]
+evidence_ref = "g54_l2_item_service:game.field.property_row.stats"
+
+[[binding]]
+name = "game.field.tables.magic_affixes.count"
+kind = "field"
+value = 0x15f0
+groups = ["items"]
+evidence_ref = "g06_tables:game.field.tables.magic_affixes.count"
+
+[[binding]]
+name = "game.field.tables.magic_affixes.rows"
+kind = "field"
+value = 0x15e8
+groups = ["items"]
+evidence_ref = "g06_tables:game.field.tables.magic_affixes.rows"
+
+[[binding]]
+name = "game.fn.FormatStatLine"
+kind = "fn"
+rva = 0x2d6520
+groups = ["items"]
+evidence_ref = "g04_widestats:game.fn.FormatStatLine"
+
+[[binding]]
+name = "game.fn.ItemStatCostRow"
+kind = "fn"
+rva = 0x2d9730
+groups = ["items"]
+evidence_ref = "g04_widestats:game.fn.ItemStatCostRow"
+
+[[binding]]
+name = "game.fn.ScaleStatDisplayValue"
+kind = "fn"
+rva = 0x2db700
+groups = ["items"]
+evidence_ref = "g04_widestats:game.fn.ScaleStatDisplayValue"
+
+[[binding]]
+name = "game.fn.get_data_tables"
+kind = "fn"
+rva = 0x300a90
+groups = ["items"]
+evidence_ref = "g00_base:game.fn.get_data_tables"
+
+[[binding]]
+name = "game.fn.item_get_prefix"
+kind = "fn"
+rva = 0x36cd50
+groups = ["items"]
+evidence_ref = "g06_tables:game.fn.item_get_prefix"
+
+[[binding]]
+name = "game.fn.item_get_suffix"
+kind = "fn"
+rva = 0x36cde0
+groups = ["items"]
+evidence_ref = "g06_tables:game.fn.item_get_suffix"

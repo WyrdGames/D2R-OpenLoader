@@ -1,0 +1,15 @@
+# G26 cube row slot layout (lane uipanels-exit): compat 1178 addresses cube input slot i at row + cube_row.input + i * cube_input_stride.
+
+[[binding]]
+name = "game.field.cube_row.input"
+kind = "field"
+value = 0x14
+groups = ["tables"]
+evidence_ref = "g26_cube_slots:game.field.cube_row.input"
+
+[[binding]]
+name = "game.const.cube_input_stride"
+kind = "const"
+value = 10
+groups = ["tables"]
+evidence_ref = "g26_cube_slots:game.const.cube_input_stride"

@@ -1,0 +1,205 @@
+# PRIVATE PV-BIND lane L7 (wide-stat op engine) for image key d2r-91923-clean: ItemStatCost row flag bits, op byte and array fields, Unit.act, CharStats ratios and the day-time functions. hasOpSource (+0x4d) and hasOpInputs (+0x4e) stay unbound until the activation slice.
+
+schema = "olp-bindings/1"
+
+[image]
+key = "d2r-91923-clean"
+time_date_stamp = 0x6ab3782c
+size_of_image = 0x05643000
+image_base = 0x140000000
+
+[[binding]]
+name = "game.const.isc_flag_damagerelated"
+kind = "const"
+value = 0x4
+groups = ["widestats"]
+evidence = "ItemStatCost column descriptor 'damagerelated' in 0x31e310: type 0x1d, offset 4, bit index 2. The game stat sum 0x2f8b5b tests byte [row+4] against the bit-2 mask global (0x1d996d8 = 4) and skips inactive modifier lists (flag 0x40000000) when it is set"
+
+[[binding]]
+name = "game.const.isc_flag_fmin"
+kind = "const"
+value = 0x200
+groups = ["widestats"]
+evidence = "ItemStatCost column descriptor 'fmin' in 0x31e310: type 0x1d, offset 4, bit index 9. The game base reader 0x2f9a80 tests byte [row+5] against the bit-1 mask global (0x1d996d4 = 2), then only for an extended list (flags sign bit, [list+0x1c] < 0) before clamping to minAccr"
+
+[[binding]]
+name = "game.const.isc_flag_fcallback"
+kind = "const"
+value = 0x400
+groups = ["widestats"]
+evidence = "ItemStatCost column descriptor 'fcallback' in 0x31e310: type 0x1d, offset 4, bit index 10. The game full-entry writer 0x2fa219 (and its recompute sibling 0x2fa48a) tests byte [row+5] against the bit-2 mask global (0x1d996d8 = 4) before calling the list's statChangeCallback at [list+0x2af0]"
+
+[[binding]]
+name = "game.const.isc_flag_queue_changed"
+kind = "const"
+value = 0x800
+groups = ["widestats"]
+evidence = "ItemStatCost column descriptor in 0x31e310: type 0x1d, offset 4, bit index 11, labelled 'saved' there; the compat name queueChanged follows its use. The game stat-gain queue gate 0x2f9bb0 skips stats 6, 8, 10, 13 and 14, then tests byte [row+5] against the bit-3 mask global (0x1d996dc = 8) before it queues a change"
+
+[[binding]]
+name = "game.field.ItemStatCost.keepZero"
+kind = "field"
+value = 0x4c
+groups = ["widestats"]
+evidence = "ItemStatCost column descriptor 'keepzero' in 0x31e310: type 4 (byte) at 0x4c. The game full-entry writer 0x2fa219 compares byte [row+0x4c] with the new value (al) before it removes a zero entry"
+
+[[binding]]
+name = "game.field.ItemStatCost.recomputeOnChange"
+kind = "field"
+value = 0x4f
+groups = ["widestats"]
+evidence = "Not a txt column (the descriptors skip 0x4d..0x4f; the game fills them while loading the table). The game full-entry writer 0x2fa219 tests byte [row+0x4f] for a positive new value and then sets [list+0x1c] |= 0x20000000, the same flag the recompute pass 0x2fa48a consumes"
+
+[[binding]]
+name = "game.field.ItemStatCost.op"
+kind = "field"
+value = 0x50
+groups = ["widestats"]
+evidence = "ItemStatCost column descriptor 'op' in 0x31e310: type 4 (byte) at 0x50; the game reads it as movzx byte [row+0x50] at 0x2f76c0"
+
+[[binding]]
+name = "game.field.ItemStatCost.opStat"
+kind = "field"
+value = 0x54
+groups = ["widestats"]
+evidence = "Array base of three uint16 stat ids: column descriptors 'op stat1/2/3' in 0x31e310 are type 0x16 (stat id, 16 bit) at 0x54, 0x56 and 0x58. The game recompute 0x2fa48a walks [row+0x54] two bytes at a time for three entries and stops at 0xffff"
+
+[[binding]]
+name = "game.field.ItemStatCost.dependents"
+kind = "field"
+value = 0x5a
+groups = ["widestats"]
+evidence = "Array base of uint16 stat ids filled by the game while loading the table (no txt column). The game recompute 0x2fa48a walks [row+0x5a] two bytes at a time for up to 0x40 entries (cmp r13d, 0x40 at 0x2fa9f2) and stops at 0xffff; the ids index the same ItemStatCostRow getter"
+
+[[binding]]
+name = "game.field.ItemStatCost.opInputs"
+kind = "field"
+value = 0xda
+groups = ["widestats"]
+evidence = "Array base of 6-byte op-input records filled by the game while loading the table. The game stat sum 0x2f8b5b indexes them as i*6 from [row+0xda]: uint16 opBase at +0 (0xda), uint16 stat at +2 (0xdc), byte op at +4 (0xde) and byte param at +5 (0xdf); the loop ends at op 0 or at i = 0x10 (cmp ebx, 0x10 at 0x2f98b2), 0x13a being the end of the array in the 0x144-byte row"
+
+[[binding]]
+name = "game.const.isc_dependent_stride"
+kind = "const"
+value = 0x2
+groups = ["widestats"]
+evidence = "Entry size of ItemStatCost.dependents: the game recompute 0x2fa48a advances its dependents pointer with add r12, 2 (0x2fa9ee)"
+
+[[binding]]
+name = "game.const.isc_dependents_max"
+kind = "const"
+value = 0x40
+groups = ["widestats"]
+evidence = "Entry count of ItemStatCost.dependents: cmp r13d, 0x40 at 0x2fa9f2 in the game recompute 0x2fa48a (0x5a + 0x80 = 0xda, the start of opInputs)"
+
+[[binding]]
+name = "game.const.isc_op_input_stride"
+kind = "const"
+value = 0x6
+groups = ["widestats"]
+evidence = "Record size of ItemStatCost.opInputs: the game recompute 0x2fa48a advances its opInputs pointer with add qword ptr [rsp+0x40], 6 (0x2fa796) and the stat sum 0x2f8b5b indexes records as i*3 words"
+
+[[binding]]
+name = "game.const.isc_op_inputs_max"
+kind = "const"
+value = 0x10
+groups = ["widestats"]
+evidence = "Record count of ItemStatCost.opInputs: cmp ebx, 0x10 at 0x2f98b2 closes the game stat sum loop 0x2f8b5b; 0xda + 16 * 6 = 0x13a"
+
+[[binding]]
+name = "game.const.isc_op_input_opBase_offset"
+kind = "const"
+value = 0x0
+groups = ["widestats"]
+evidence = "Offset of the uint16 opBase inside an opInputs record: movzx eax, word [rsi+0xda] at 0x2f8dff in the game stat sum 0x2f8b5b"
+
+[[binding]]
+name = "game.const.isc_op_input_stat_offset"
+kind = "const"
+value = 0x2
+groups = ["widestats"]
+evidence = "Offset of the uint16 source stat inside an opInputs record: movzx edx, word [r14+rcx*2+0xdc] with rcx = i*3 at 0x2f9563 and 0x2f93b7 in the game stat sum 0x2f8b5b"
+
+[[binding]]
+name = "game.const.isc_op_input_op_offset"
+kind = "const"
+value = 0x4
+groups = ["widestats"]
+evidence = "Offset of the byte op inside an opInputs record: movzx ecx, byte [r14+rax*2+0xde] with rax = i*3 at 0x2f8c27 in the game stat sum 0x2f8b5b, which then dispatches ops 1..13 through a jump table"
+
+[[binding]]
+name = "game.const.isc_op_input_param_offset"
+kind = "const"
+value = 0x5
+groups = ["widestats"]
+evidence = "Offset of the byte param inside an opInputs record: movzx ecx, byte [rsi+0xdf] at 0x2f8e9f (record at +0xda) in the game stat sum 0x2f8b5b, used as the shift count of ops 2..5"
+
+[[binding]]
+name = "game.field.Unit.act"
+kind = "field"
+value = 0x20
+groups = ["widestats"]
+evidence = "Unit accessor 0x34a1a0 (null-checks the unit, then mov rax, [rcx+0x20]) feeds the game stat sum 0x2f8b5b at 0x2f939e and 0x2f941b, whose result is passed to TimeOfDay 0x351d90"
+
+[[binding]]
+name = "game.field.CharStatsRow.lifePerVit"
+kind = "field"
+value = 0x42
+groups = ["widestats"]
+evidence = "Byte [row+0x42] of the CharStatsRow getter 0xfcfc0 result, read by the game stat sum 0x2f8b5b at 0x2f9667 (op 9, life stats)"
+
+[[binding]]
+name = "game.field.CharStatsRow.staminaPerVit"
+kind = "field"
+value = 0x43
+groups = ["widestats"]
+evidence = "Byte [row+0x43] of the CharStatsRow getter 0xfcfc0 result, read by the game stat sum 0x2f8b5b at 0x2f9660 (op 9, stamina stat 11)"
+
+[[binding]]
+name = "game.field.CharStatsRow.manaPerMagic"
+kind = "field"
+value = 0x44
+groups = ["widestats"]
+evidence = "Byte [row+0x44] of the CharStatsRow getter 0xfcfc0 result, read by the game stat sum 0x2f8b5b at 0x2f95a4 (op 8)"
+
+[[binding]]
+name = "game.fn.TimeOfDay"
+kind = "fn"
+rva = 0x351d90
+groups = ["widestats"]
+evidence = "Game image: leaf at a .pdata start, int32(act*, int32* outTime). Gets the act's environment record through 0x2ef120; null gives 0 and *outTime = 0; else *outTime = (int)float [env+8] / int [env+0x2c] (0 when the divisor is 0) and returns int [env+4]. Called by the game stat sum 0x2f8b5b at 0x2f93e3 and 0x2f9460 with the unit's act"
+
+[[binding]]
+name = "game.fn.TimeBasedStatValue"
+kind = "fn"
+rva = 0x3d4820
+groups = ["widestats"]
+evidence = "Game image: pure leaf (no .pdata entry), int32(uint32 packed, int32 unused, int32 time, uint32* outPeriod, int32* outMin, int32* outMax); the last three come from r9 and the stack at [rsp+0x28] and [rsp+0x30]. period = packed & 3, min = ((packed >> 2) & 0x3ff) - 256, max = ((packed >> 12) & 0x3ff) - 256, then the day-time interpolation over 360 degrees. Called by the game stat sum 0x2f8b5b at 0x2f93fd and 0x2f947a with (sv, TimeOfDay result, time, 0, 0, 0)"
+
+[[binding]]
+name = "game.fn.BlockStatDecrease"
+kind = "fn"
+rva = 0x2f2830
+groups = ["widestats"]
+evidence = "Game image: leaf (no .pdata entry) uint8(uint32 stat, int32 unitType) in ecx and edx, result in al only (mov al, 1 / xor al, al / movzx eax, dl). Called once, by the game stat-add 0x2f3330 at 0x2f336e as (stat, [list+8]) for an extended list (flags sign bit), where a true result with a negative delta drops the change (jle/js to the return)"
+
+[[binding]]
+name = "game.fn.EventHub"
+kind = "fn"
+rva = 0x362360
+groups = ["widestats"]
+evidence = "Game image: .pdata start, void*() with no arguments; returns the per-thread event hub singleton (reads the thread block at gs:[0x58], the slot index and offset 0x126c, builds the object on first use). Its result plus 0x5c8 is the stat-gain signal passed to 0x2f2a80 at 0x2f356a, 0x2f395d, 0x2f3b19, 0x2f3cce and 0x2f7e6b"
+
+[[binding]]
+name = "game.field.EventHub.statGain"
+kind = "field"
+value = 0x5c8
+groups = ["widestats"]
+evidence = "Offset of the stat-gain signal inside the EventHub object: every game caller of 0x362360 that signals a stat gain does lea rcx, [rax+0x5c8] before call 0x2f2a80 (0x2f356a, 0x2f395d, 0x2f3b19, 0x2f3cce, 0x2f7e6b)"
+
+[[binding]]
+name = "game.fn.StatGainQueue.push"
+kind = "fn"
+rva = 0x2f2a80
+groups = ["widestats"]
+evidence = "Game image: .pdata start, void(signal*, const record*) in rcx and rdx; walks the signal's delegate vector (qword begin [rcx], count [rcx+8], 0x30 bytes per delegate) and calls each with the record. The record is {uint64 unit @0, uint32 stat @8, int32 delta @0xc}, built on the stack before the call (0x2f3b0b stores the unit at [rbp-0x28], the stat at -0x20 and the delta at -0x1c). The first argument is EventHub()+0x5c8"

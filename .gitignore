@@ -36,5 +36,13 @@ Thumbs.db
 # Local private files and dumps
 *.dmp
 *.bin
+*.olpatch
 *.tsv
+!bindings/inventory.tsv
+!bindings/tools/*.tsv
 .scrub-private*
+owner-manifests/
+bindings/evidence/
+notes/
+anchors/
+scan-runs/

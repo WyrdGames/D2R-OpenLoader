@@ -1,0 +1,23 @@
+# PV-BIND lane L10 (mod unbound names) for image key d2r-91923-clean: the two StatList flag bits the original attach uses to mark a parent that holds a damage list; provenance in the evidence file of the same name.
+
+schema = "olp-bindings/1"
+
+[image]
+key = "d2r-91923-clean"
+time_date_stamp = 0x6ab3782c
+size_of_image = 0x05643000
+image_base = 0x140000000
+
+[[binding]]
+name = "game.const.StatListFlagHasDamage"
+kind = "const"
+value = 0x4
+groups = ["widestats"]
+evidence_ref = "g45_statlist_damage_flags:game.const.StatListFlagHasDamage"
+
+[[binding]]
+name = "game.const.StatListFlagParentHasDamage"
+kind = "const"
+value = 0x2
+groups = ["widestats"]
+evidence_ref = "g45_statlist_damage_flags:game.const.StatListFlagParentHasDamage"

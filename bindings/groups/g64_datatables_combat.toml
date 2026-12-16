@@ -1,0 +1,93 @@
+# PRIVATE PV-BIND DataTables, combat, and monster stat-74 bindings for image key d2r-91923-clean; provenance in evidence/g64_datatables_combat.evidence.toml.
+
+schema = "olp-bindings/1"
+
+# ── DataTables (host) ───────────────────────────────────────────────────────
+
+[[binding]]
+name = "game.const.data_table.plr_mode.slot"
+kind = "const"
+value = 0x18
+groups = ["host"]
+evidence_ref = "g64_datatables_combat:game.const.data_table.plr_mode.slot"
+
+[[binding]]
+name = "game.const.data_table.plr_mode.row_size"
+kind = "const"
+value = 0x4
+groups = ["host"]
+evidence_ref = "g64_datatables_combat:game.const.data_table.plr_mode.row_size"
+
+[[binding]]
+name = "game.const.data_table.mon_pet.slot"
+kind = "const"
+value = 0x255
+groups = ["host"]
+evidence_ref = "g64_datatables_combat:game.const.data_table.mon_pet.slot"
+
+[[binding]]
+name = "game.const.data_table.mon_pet.row_size"
+kind = "const"
+value = 0x44
+groups = ["host"]
+evidence_ref = "g64_datatables_combat:game.const.data_table.mon_pet.row_size"
+
+# ── Combat ──────────────────────────────────────────────────────────────────
+
+[[binding]]
+name = "game.fn.unit_is_dying"
+kind = "fn"
+rva = 0x34c2c0
+groups = ["combat"]
+evidence_ref = "g64_datatables_combat:game.fn.unit_is_dying"
+
+[[binding]]
+name = "game.fn.broadcast_stat_change"
+kind = "fn"
+rva = 0x438570
+groups = ["combat"]
+evidence_ref = "g64_datatables_combat:game.fn.broadcast_stat_change"
+
+[[binding]]
+name = "game.field.itemstatcost.item_event"
+kind = "field"
+value = 0x44
+groups = ["combat"]
+evidence_ref = "g64_datatables_combat:game.field.itemstatcost.item_event"
+
+[[binding]]
+name = "game.field.itemstatcost.item_event_func"
+kind = "field"
+value = 0x48
+groups = ["combat"]
+evidence_ref = "g64_datatables_combat:game.field.itemstatcost.item_event_func"
+
+[[binding]]
+name = "game.fn.missile_link_callback"
+kind = "fn"
+rva = 0x4362e0
+groups = ["combat"]
+evidence_ref = "g64_datatables_combat:game.fn.missile_link_callback"
+
+# ── Monster Stat 74 / widestats ─────────────────────────────────────────────
+
+[[binding]]
+name = "game.field.MonsterData.monStatsRow"
+kind = "field"
+value = 0x0
+groups = ["widestats"]
+evidence_ref = "g64_datatables_combat:game.field.MonsterData.monStatsRow"
+
+[[binding]]
+name = "game.field.MonStats.regen"
+kind = "field"
+value = 0x1f4
+groups = ["widestats"]
+evidence_ref = "g64_datatables_combat:game.field.MonStats.regen"
+
+[[binding]]
+name = "game.fn.MonsterCalcHpRegen"
+kind = "fn"
+rva = 0x542e70
+groups = ["widestats"]
+evidence_ref = "g64_datatables_combat:game.fn.MonsterCalcHpRegen"

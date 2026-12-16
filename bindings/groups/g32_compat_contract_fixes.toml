@@ -1,0 +1,185 @@
+# PRIVATE PV-BIND compat contract fixes (g32) for image key d2r-91923-clean; merge into d2r-91923-clean.toml, schema in README.md.
+# Provenance lives in bindings/evidence/g32_compat_contract_fixes.evidence.toml.
+
+schema = "olp-bindings/1"
+
+[image]
+key = "d2r-91923-clean"
+time_date_stamp = 0x6ab3782c
+size_of_image = 0x05643000
+image_base = 0x140000000
+
+[[binding]]
+name = "game.fn.unit_position_xy"
+kind = "fn"
+rva = 0x34a040
+groups = ["combat"]
+evidence_ref = "g32_compat_contract_fixes:game.fn.unit_position_xy"
+
+[[binding]]
+name = "game.var.session"
+kind = "var"
+rva = 0x23dc530
+groups = ["items"]
+evidence_ref = "g32_compat_contract_fixes:game.var.session"
+
+[[binding]]
+name = "game.var.active_session"
+kind = "var"
+rva = 0x23dc530
+groups = ["network"]
+evidence_ref = "g32_compat_contract_fixes:game.var.active_session"
+
+[[binding]]
+name = "game.field.unit.seed"
+kind = "field"
+value = 0x28
+groups = ["combat"]
+evidence_ref = "g32_compat_contract_fixes:game.field.unit.seed"
+
+[[binding]]
+name = "game.field.state_set.bits"
+kind = "field"
+value = 0xaf0
+groups = ["combat"]
+evidence_ref = "g32_compat_contract_fixes:game.field.state_set.bits"
+
+[[binding]]
+name = "game.field.unit_statlist.first_list"
+kind = "field"
+value = 0x90
+groups = ["combat"]
+evidence_ref = "g32_compat_contract_fixes:game.field.unit_statlist.first_list"
+
+[[binding]]
+name = "game.field.statlist.state"
+kind = "field"
+value = 0x20
+groups = ["combat"]
+evidence_ref = "g32_compat_contract_fixes:game.field.statlist.state"
+
+[[binding]]
+name = "game.field.statlist.source_id"
+kind = "field"
+value = 0x28
+groups = ["combat"]
+evidence_ref = "g32_compat_contract_fixes:game.field.statlist.source_id"
+
+[[binding]]
+name = "game.field.statlist.source_class"
+kind = "field"
+value = 0x2c
+groups = ["combat"]
+evidence_ref = "g32_compat_contract_fixes:game.field.statlist.source_class"
+
+[[binding]]
+name = "game.field.statlist.next"
+kind = "field"
+value = 0x68
+groups = ["combat"]
+evidence_ref = "g32_compat_contract_fixes:game.field.statlist.next"
+
+[[binding]]
+name = "game.field.data_tables.itemstatcost_rows"
+kind = "field"
+value = 0x1258
+groups = ["combat"]
+evidence_ref = "g32_compat_contract_fixes:game.field.data_tables.itemstatcost_rows"
+
+[[binding]]
+name = "game.const.itemstatcost_row_size"
+kind = "const"
+value = 0x144
+groups = ["combat"]
+evidence_ref = "g32_compat_contract_fixes:game.const.itemstatcost_row_size"
+
+[[binding]]
+name = "game.const.calc_function_last_id"
+kind = "const"
+value = 0x8
+groups = ["combat"]
+evidence_ref = "g32_compat_contract_fixes:game.const.calc_function_last_id"
+
+[[binding]]
+name = "game.const.stats_fixed_point_low_first"
+kind = "const"
+value = 0x6
+groups = ["combat"]
+evidence_ref = "g32_compat_contract_fixes:game.const.stats_fixed_point_low_first"
+
+[[binding]]
+name = "game.const.stats_fixed_point_low_count"
+kind = "const"
+value = 0x6
+groups = ["combat"]
+evidence_ref = "g32_compat_contract_fixes:game.const.stats_fixed_point_low_count"
+
+[[binding]]
+name = "game.const.stats_fixed_point_high_first"
+kind = "const"
+value = 0xd8
+groups = ["combat"]
+evidence_ref = "g32_compat_contract_fixes:game.const.stats_fixed_point_high_first"
+
+[[binding]]
+name = "game.const.stats_fixed_point_high_count"
+kind = "const"
+value = 0x2
+groups = ["combat"]
+evidence_ref = "g32_compat_contract_fixes:game.const.stats_fixed_point_high_count"
+
+[[binding]]
+name = "game.const.unit_flag_has_owner"
+kind = "const"
+value = 0x400
+groups = ["combat"]
+evidence_ref = "g32_compat_contract_fixes:game.const.unit_flag_has_owner"
+
+[[binding]]
+name = "game.field.unit.flags2"
+kind = "field"
+value = 0x128
+groups = ["combat", "items"]
+evidence = "Restated to add the group that queries it; the value is unchanged."
+
+[[binding]]
+name = "game.fn.ui_name_token_init"
+kind = "fn"
+rva = 0xbffa0
+groups = ["frontend", "items"]
+evidence = "Restated to add the group that queries it; the value is unchanged."
+
+[[binding]]
+name = "game.fn.ui_message_build"
+kind = "fn"
+rva = 0xbf8f0
+groups = ["frontend", "items"]
+evidence = "Restated to add the group that queries it; the value is unchanged."
+
+[[binding]]
+name = "game.fn.ui_free_block"
+kind = "fn"
+rva = 0x84bba0
+groups = ["frontend", "items"]
+evidence = "Restated to add the group that queries it; the value is unchanged."
+
+[[binding]]
+name = "game.field.ui_message.argument"
+kind = "field"
+value = 0x110
+groups = ["frontend", "items"]
+evidence = "Restated to add the group that queries it; the value is unchanged."
+
+[[binding]]
+name = "game.const.ui_name_token_size"
+kind = "const"
+value = 0x88
+groups = ["frontend", "items"]
+evidence = "Restated to add the group that queries it; the value is unchanged."
+
+[[binding]]
+name = "game.const.ui_message_size"
+kind = "const"
+value = 0x120
+groups = ["frontend", "items", "host"]
+evidence = "Restated to add the group that queries it; the value is unchanged."

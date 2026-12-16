@@ -1,0 +1,82 @@
+# helper[@group]	kind	verified definition (compat/d2rcore/src, read-only)
+ol_cr_bindings_get_fn	fn	seam getter
+ol_cr_bindings_get_var	var	seam getter
+ol_cr_bindings_get_field	field	seam getter
+ol_cr_bindings_get_const	const	seam getter
+ol_cr_bindings_is_bound	prefix	seam bound check; kind from OL_CR_BIND_* enum or name prefix
+ol_cr_bindings_get	any	seam generic lookup
+has_binding	any	pluginsdk.cpp: existence probe via ol_cr_bindings_get
+read_field	field	pluginsdk.hpp: offset via ol_cr_bindings_get_field
+write_field	field	pluginsdk.hpp: offset via ol_cr_bindings_get_field
+read_field_ptr	field	pluginsdk.hpp: offset via ol_cr_bindings_get_field
+gfn	fn	combat.cpp
+gf	field	combat.cpp
+gc	const	combat.cpp
+gv	var	combat.cpp
+bfn	fn	tables_internal.h
+bfld	field	tables_internal.h
+bcon	const	tables_internal.h
+bvar	var	tables_internal.h
+validate_table_common	prefix	tables_exports.cpp: field name to bfld, stride const to TableRows; kind from the name prefix
+g_fn	fn	network.cpp
+g_field	field	network.cpp
+g_const	const	network.cpp
+g_var	var	network.cpp
+get_fn	fn	ui_exports.cpp / world.cpp lambda
+get_field	field	ui_exports.cpp / world.cpp lambda / noname.cpp
+get_var	var	ui_exports.cpp / world.cpp lambda / noname.cpp
+get_const	const	world.cpp lambda / noname.cpp
+get_slot	fn	noname.cpp: ol_cr_bindings_get_fn
+get_field_binding	field	noname.cpp: ol_cr_bindings_is_bound + get_field
+get_const_binding	const	noname.cpp: ol_cr_bindings_is_bound + get_const
+toggle_overlay	var	ui_exports.cpp: arg passed to get_var
+BFn	fn	items.cpp
+BFld	field	items.cpp
+BCst	const	items.cpp
+BVar	var	items.cpp
+<init>@items	prefix	items.cpp: {name, kind} lists of the bindings an export or start-up needs; kind from the name prefix
+b_fn	fn	frontend.cpp
+b_fld	field	frontend.cpp
+b_cst	const	frontend.cpp
+b_var	var	frontend.cpp
+fn@console	fn	console.cpp lambda
+var@console	var	console.cpp lambda
+RESOLVE_FN	fn	widestats_register.cpp macro
+RESOLVE_FIELD	field	widestats_register.cpp macro
+RESOLVE_CONST	const	widestats_register.cpp macro
+RESOLVE_VAR	var	widestats_register.cpp macro
+snprintf@noname	expand	noname.cpp SRW table names, see expansions.tsv
+TableRows	const	tables_core.cpp: stride via bcon
+<init>@noname	prefix	noname.cpp: ol_cr_noname_required[], the required fn names ol_cr_first_unbound_required checks; kind from the name prefix
+log_unbound@noname	any	noname.cpp and session.cpp: names the unbound binding in its ERROR line; reads nothing
+ol_cr_record@noname	any	noname.cpp: record mode names the unbound binding; reads nothing
+ol_cr_record@frontend	any	frontend.cpp: record mode names the unbound binding; reads nothing
+forward_required_slot@noname	fn	noname.cpp: forwards slot pointer and logs unbound name via log_unbound
+log_unbound_once@noname	any	noname.cpp: names the unbound binding once in its ERROR line; reads nothing
+RangeIndex	field	tables_exports.cpp: range bound name to bfld (row pointer field)
+<init>@tables	prefix	tables_exports.cpp: ForcedTxtScope kGetLp/kMode named constants, read with bfn and ol_cr_bindings_is_bound; kind from the name prefix
+fn@saves	fn	saves_state.cpp template: ol_cr_bindings_get_fn
+fld@saves	field	saves_state.cpp lambda: ol_cr_bindings_get_field
+cst@saves	const	saves_state.cpp lambda: ol_cr_bindings_get_const
+original@saves	fn	saves_internal.hpp: ol_cr_bindings_get_fn
+need_original@saves	fn	saves_files.cpp: ol_cr_bindings_get_fn via original()
+log_unbound@saves	fn	saves_files.cpp: names the unbound binding in its ERROR line; reads nothing
+write_stash_section@saves	fn	saves_files.cpp: passes the original name to need_original
+<init>@saves	field	saves_state.cpp: kExtraTabsField constant, checked with ol_cr_bindings_is_bound(OL_CR_BIND_FIELD) before refusing a shared-tab drop
+log_unbound@frontend	fn	frontend.cpp: names the unbound binding in its ERROR line; reads nothing
+<init>@stash	field	stash.cpp: Field{off, bound, name} members, bound with ol_cr_bindings_get_field
+bind_fn@stash	fn	stash.cpp: ol_cr_bindings_get_fn into a typed pointer
+log_unbound_once@stash	any	stash.cpp: names the unbound binding in its ERROR line; reads nothing
+CubeSlot	prefix	tables_exports.cpp: base name (field or const) and stride const, kind from the name prefix
+CubeParser	fn	tables_exports.cpp: bfn of the parser name
+flag2@combat	const	d2rcore_unit_inline.hpp: reads the unit flags2 field and tests the named flag constant
+forward_stage@noname	fn	noname.cpp: logs the stage and passes the original name to forward_required_slot
+put@items	field	items.cpp lambda: BFld of a chronicle-reward command field
+Fn@host	prefix	units_inventory_game.cpp Resolver: symbol lookup; kind from the name prefix
+Var@host	prefix	units_inventory_game.cpp Resolver: symbol lookup; kind from the name prefix
+Field@host	prefix	units_inventory_game.cpp Resolver: symbol lookup; kind from the name prefix
+Const@host	prefix	units_inventory_game.cpp Resolver: symbol lookup; kind from the name prefix
+Const64@host	prefix	item_game.cpp Resolver: 64-bit const symbol lookup; kind from the name prefix
+ConstByte@host	prefix	network_game.cpp Binder: 8-bit const symbol lookup; kind from the name prefix
+Reject@host	prefix	panel_widget_game.cpp Binder: rejects an out-of-range layout field; kind from the name prefix
+Need@host	prefix	gameplay.cpp FirstMissing: records the first unresolved symbol name; kind from the name prefix

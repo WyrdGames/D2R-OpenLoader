@@ -1,0 +1,199 @@
+# PRIVATE PV-BIND render_audio aspect (g76) for image key d2r-91923-clean; merge into d2r-91923-clean.toml, schema in README.md.
+# Game sites the host's RC-03 setAspect backend hooks or calls; every entry was read from the game image's disassembly.
+
+schema = "olp-bindings/1"
+
+[image]
+key = "d2r-91923-clean"
+time_date_stamp = 0x6ab3782c
+size_of_image = 0x05643000
+image_base = 0x140000000
+
+[[binding]]
+name = "host.render_audio.mouse_clamp"
+kind = "fn"
+rva = 0x7f350
+groups = []
+evidence = "d2r-91923-clean.exe 0x7f350: maps a packed {x, y} cursor point (rcx, returned in rax) from the viewport into window pixels and, when game.fn.ui_show_modifier_hints is true, clamps x to [(W - H*k)*0.5, that + H*k] with k = 19/9 (float 0x40071c72 at 0x1cba908, 0.5 at 0x1cba900)"
+
+[[binding]]
+name = "host.render_audio.mouse_viewport"
+kind = "fn"
+rva = 0x7f540
+groups = []
+evidence = "d2r-91923-clean.exe 0x7f540: no arguments, returns the packed {width, height} cursor viewport in rax; host.render_audio.mouse_clamp calls it at 0x7f3a8 and centres it in the window size"
+
+[[binding]]
+name = "host.render_audio.window_size"
+kind = "fn"
+rva = 0x6545d0
+groups = []
+evidence = "d2r-91923-clean.exe 0x6545d0: no arguments, returns the packed {width, height} window size in rax (copied from the +8/+0xc words of a rect filled by 0x1207b20); mouse_clamp, the sidebar fill at 0x844190 and 0x843ed0 read it"
+
+[[binding]]
+name = "host.render_audio.draw_rect"
+kind = "fn"
+rva = 0x657b90
+groups = []
+evidence = "d2r-91923-clean.exe 0x657b90: void (int32 x0, int32 y0, int32 x1, int32 y1, const float* rgba, int32 flag); returns at once when x1 < x0 (0x657b93) or y1 < y0; the fifth argument is read at [rbp+0x80] and the sixth as a dword at [rbp+0x88]"
+
+[[binding]]
+name = "host.render_audio.sidebar_left_return"
+kind = "const"
+value = 0x8441e1
+groups = []
+evidence = "d2r-91923-clean.exe: return rva of the call at 0x8441dc to host.render_audio.draw_rect that fills (0, 0, barW, H) black, barW = (W - trunc(H * 19/9)) / 2 from the 19/9 float at 0x1cba908 (0x8441b7)"
+
+[[binding]]
+name = "host.render_audio.sidebar_right_return"
+kind = "const"
+value = 0x844205
+groups = []
+evidence = "d2r-91923-clean.exe: return rva of the call at 0x844200 to host.render_audio.draw_rect that fills (W - barW, 0, W, H) black with the barW of the left call"
+
+[[binding]]
+name = "host.render_audio.ui_update_resolution"
+kind = "fn"
+rva = 0x8a64f0
+groups = []
+evidence = "d2r-91923-clean.exe 0x8a64f0: void (ui root); stores the screen size at +0xbc, and in HD (+0xb9) sets scale +0x80 = height / 2160.0, logical width = trunc(width / scale + 0.5), clamps it to 0x11d0 (0x8a6635) and centres the root x by trunc((logical - clamped) * scale * 0.5) (-0.5 at 0x1cf1a40)"
+
+[[binding]]
+name = "host.render_audio.ui_set_width"
+kind = "fn"
+rva = 0x857520
+groups = []
+evidence = "d2r-91923-clean.exe 0x857520: void (widget, int32 width) writes +0x78; host.render_audio.ui_update_resolution sets the clamped logical width with it at 0x8a6644"
+
+[[binding]]
+name = "host.render_audio.ui_set_position"
+kind = "fn"
+rva = 0x856fb0
+groups = []
+evidence = "d2r-91923-clean.exe 0x856fb0: void (widget, const int32 xy[2]) writes x to +0x70 and y to +0x74; host.render_audio.ui_update_resolution places the centred root with it at 0x8a6698"
+
+[[binding]]
+name = "host.render_audio.ui_hd_setting"
+kind = "fn"
+rva = 0x650210
+groups = []
+evidence = "d2r-91923-clean.exe 0x650210: bool (void), a global float > 0; host.render_audio.ui_update_resolution takes its compact 4:3 branch at 0x8a65c3 only when this is false"
+
+[[binding]]
+name = "host.render_audio.ui_compact_layout"
+kind = "fn"
+rva = 0x77e10
+groups = []
+evidence = "d2r-91923-clean.exe 0x77e10: bool (void), a launch-parameter byte at +0xdc8 or a global byte; second term of the compact branch test at 0x8a65ab"
+
+[[binding]]
+name = "host.render_audio.ui_compact_suppressed"
+kind = "fn"
+rva = 0x847140
+groups = []
+evidence = "d2r-91923-clean.exe 0x847140: bool (void), true when the ui root global is null or its +0xd8 byte is set; the compact branch at 0x8a65b4 needs it false"
+
+[[binding]]
+name = "host.render_audio.vignette_setup"
+kind = "fn"
+rva = 0xe19d20
+groups = []
+evidence = "d2r-91923-clean.exe 0xe19d20: void (ctx, pass, list) render-pass setup of the vignette surface; allocates 0x10 bytes from the pass allocator (+0x10) with 0xf159a0, writes {float(renderer+0x11730), float(renderer+0x11734), 0x40071c72} through the returned cpu pointer and binds it to slot 0x15 with 0xf119f0; renderer is ctx+8"
+
+[[binding]]
+name = "host.render_audio.renderer"
+kind = "var"
+rva = 0x34f6480
+groups = []
+evidence = "d2r-91923-clean.exe: pointer global returned by the render context accessor 0xe21140 (loads at 0xe21167 and 0xe21186); 0xf0ef60 reads +0x11730/+0x11734 through the accessor's result, the offsets the vignette setup reads through ctx+8"
+
+[[binding]]
+name = "host.render_audio.ui.hd_flag"
+kind = "field"
+value = 0xb9
+groups = []
+evidence = "d2r-91923-clean.exe: ui root HD byte; game.fn.ui_show_modifier_hints returns it at 0x84621c and host.render_audio.ui_update_resolution tests it at 0x8a6548"
+
+[[binding]]
+name = "host.render_audio.ui.position"
+kind = "field"
+value = 0x70
+groups = []
+evidence = "d2r-91923-clean.exe: widget int32 x at +0x70 and y at +0x74, written by host.render_audio.ui_set_position (0x856fdd, 0x856fe4)"
+
+[[binding]]
+name = "host.render_audio.ui.width"
+kind = "field"
+value = 0x78
+groups = []
+evidence = "d2r-91923-clean.exe: widget int32 width at +0x78, written by host.render_audio.ui_set_width (0x857549, 0x85755c)"
+
+[[binding]]
+name = "host.render_audio.ui.scale"
+kind = "field"
+value = 0x80
+groups = []
+evidence = "d2r-91923-clean.exe: ui root float scale, set to height / 2160.0 at 0x8a6575 and read back at 0x8a658d"
+
+[[binding]]
+name = "host.render_audio.ui.screen_width"
+kind = "field"
+value = 0xbc
+groups = []
+evidence = "d2r-91923-clean.exe: ui root cached screen width (height at +0xc0), stored at 0x8a652c; the ui tick at 0x8a5feb calls host.render_audio.ui_update_resolution when the current size differs from it"
+
+[[binding]]
+name = "host.render_audio.renderer.render_width"
+kind = "field"
+value = 0x11730
+groups = []
+evidence = "d2r-91923-clean.exe: renderer uint32 render width, read by the vignette setup at 0xe19de7"
+
+[[binding]]
+name = "host.render_audio.renderer.render_height"
+kind = "field"
+value = 0x11734
+groups = []
+evidence = "d2r-91923-clean.exe: renderer uint32 render height, read by the vignette setup at 0xe19df2"
+
+[[binding]]
+name = "host.render_audio.renderer.vignette_dirty"
+kind = "field"
+value = 0x139ab8
+groups = []
+evidence = "d2r-91923-clean.exe: renderer byte that re-bakes the vignette surface; set to 1 on resize at 0xe1d146, tested at 0xe0372f and cleared at 0xe037d3"
+
+[[binding]]
+name = "host.render_audio.vignette.ctx_renderer"
+kind = "field"
+value = 0x8
+groups = []
+evidence = "d2r-91923-clean.exe: the vignette setup reads the renderer pointer from its first argument +8 (0xe19d3a, 0xe19dd0)"
+
+[[binding]]
+name = "host.render_audio.vignette.pass_allocator"
+kind = "field"
+value = 0x10
+groups = []
+evidence = "d2r-91923-clean.exe: the vignette setup passes its second argument +0x10 as the allocator of 0xf159a0 (0xe19dc7)"
+
+[[binding]]
+name = "host.render_audio.vignette.allocator_page"
+kind = "field"
+value = 0x0
+groups = []
+evidence = "d2r-91923-clean.exe 0xf159a0: the allocator's current page pointer at +0, read at 0xf159da and replaced at 0xf15a61"
+
+[[binding]]
+name = "host.render_audio.vignette.page_used"
+kind = "field"
+value = 0x18
+groups = []
+evidence = "d2r-91923-clean.exe 0xf159a0: page uint32 used bytes; the aligned offset plus the size is stored at 0xf15a6c"
+
+[[binding]]
+name = "host.render_audio.vignette.page_cpu_base"
+kind = "field"
+value = 0x20
+groups = []
+evidence = "d2r-91923-clean.exe 0xf159a0: page cpu base pointer; the returned cpu pointer is +0x20 plus the aligned offset (0xf15a79)"

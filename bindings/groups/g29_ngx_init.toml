@@ -1,0 +1,33 @@
+# PRIVATE PV-BIND group G29: the game routines and globals behind compat 2041 (D2RCore_InitializeNgxD3D12).
+# The game's NGX wrapper (entry 0x130dad0) has its first 10 bytes replaced by a jmp into the D2RCore import, so it has no
+# callable original: no orig_InitializeNgxD3D12 binding exists. The compat export reimplements the wrapper body instead.
+# Provenance notes live in bindings/evidence/g29_ngx_init.notes.md.
+
+schema = "olp-bindings/1"
+
+[image]
+key = "d2r-91923-clean"
+time_date_stamp = 0x69a774a9
+size_of_image = 0x03e79000
+image_base = 0x140000000
+
+[[binding]]
+name = "game.fn.ngx_init_prepare"
+kind = "fn"
+rva = 0x130d380
+groups = ["handoff"]
+evidence = "game image: .pdata start; the wrapper body at 0x130dada calls it with (b, c, d, flags) and continues only when it returns 1; returns 1 at once when seven NGX pointer globals are all set, else loads the NGX runtime and fills them"
+
+[[binding]]
+name = "game.var.ngx_init"
+kind = "var"
+rva = 0x35b5920
+groups = ["handoff"]
+evidence = "game image: .data pointer tested non-null by game.fn.ngx_init_prepare and called by the wrapper body at 0x130dbce as (a, b, c, flags)"
+
+[[binding]]
+name = "game.var.ngx_init_ext"
+kind = "var"
+rva = 0x35b5928
+groups = ["handoff"]
+evidence = "game image: .data pointer the wrapper body at 0x130db15 prefers; called as (a, b, c, flags, &project_info) at 0x130db91"

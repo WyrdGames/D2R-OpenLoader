@@ -1,0 +1,44 @@
+# PRIVATE PV-BIND monster spawn validation (g40) for image key d2r-91923-clean: the data-context sources and the MonStats count that ValidateWideMonsterSpawnPacket (1337) reads; provenance in bindings/evidence/g40_monster_spawn.evidence.toml.
+
+schema = "olp-bindings/1"
+
+[image]
+key = "d2r-91923-clean"
+time_date_stamp = 0x6ab3782c
+size_of_image = 0x05643000
+image_base = 0x140000000
+
+[[binding]]
+name = "game.field.launch_params.data_ctx"
+kind = "field"
+value = 0x9cf
+groups = ["widestats"]
+evidence_ref = "g40_monster_spawn:game.field.launch_params.data_ctx"
+
+[[binding]]
+name = "game.field.data_tables.monstats_count"
+kind = "field"
+value = 0xf60
+groups = ["widestats"]
+evidence_ref = "g40_monster_spawn:game.field.data_tables.monstats_count"
+
+[[binding]]
+name = "game.fn.client_local_player_index"
+kind = "fn"
+rva = 0x08b2d0
+groups = ["widestats"]
+evidence_ref = "g00_base:game.fn.client_local_player_index"
+
+[[binding]]
+name = "game.fn.client_player_by_index"
+kind = "fn"
+rva = 0x09a480
+groups = ["widestats"]
+evidence_ref = "g00_base:game.fn.client_player_by_index"
+
+[[binding]]
+name = "game.fn.get_launch_parameters"
+kind = "fn"
+rva = 0x76010
+groups = ["widestats"]
+evidence_ref = "g06_tables:game.fn.get_launch_parameters"
