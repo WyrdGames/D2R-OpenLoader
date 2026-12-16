@@ -128,7 +128,7 @@ CliArgs parseCli(int argc, const char* const* argv) {
             bool matched = false;
             for (const auto& f : kValueFlags) {
                 if (arg != f.name) continue;
-                if (i + 1 >= argc || argv[i + 1] == nullptr || std::string_view(argv[i + 1]) == "--") {
+                if (i + 1 >= argc || argv[i + 1] == nullptr || argv[i + 1][0] == '\0' || std::string_view(argv[i + 1]) == "--") {
                     args.errorMsg = "missing value for " + std::string(f.name);
                     return args;
                 }

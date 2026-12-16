@@ -18,7 +18,7 @@ std::string formatGameCommandLine(const std::string& imagePathUtf8,
                                   const std::string& modNameUtf8,
                                   const std::vector<std::string>& gameArgsUtf8);
 
-// Matches GetCommandLineW/A from kernel32, kernelbase, d2rcore, openloadercompatcore, or processenvironment api-set.
+// Matches GetCommandLineW/A from kernel32, kernelbase, or processenvironment api-set.
 bool isCommandLineImport(const char* dllName, const char* funcName, bool& isWide) noexcept;
 
 struct CommandLineIatSlot {

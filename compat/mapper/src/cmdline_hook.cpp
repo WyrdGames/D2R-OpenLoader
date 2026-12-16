@@ -241,8 +241,6 @@ bool isCommandLineImport(const char* dllName, const char* funcName, bool& isWide
     const bool dllMatch =
         iequals(leaf, "kernel32.dll") ||
         iequals(leaf, "kernelbase.dll") ||
-        iequals(leaf, "d2rcore.dll") ||
-        iequals(leaf, "openloadercompatcore.dll") ||
         istartsWith(leaf, "api-ms-win-core-processenvironment-");
 
     if (!dllMatch)

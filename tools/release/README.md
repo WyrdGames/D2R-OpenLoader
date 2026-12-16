@@ -145,8 +145,8 @@ errors, in a file as well as `stderr`.
 | Exit code 14: no `.build.info` or no CASC storage | The install is incomplete; repair or update it. Use the install's own `.build.info`. |
 | Exit code 15: `.build.info` and `Data\` differ | Repair or update the install so both describe one build. |
 | Exit code 16: data build refused | Your data policy does not allow this build. |
-| Exit code 12: manifest missing or unreadable | Check the `--manifest` path or `<D2R>\manifest`, or verify `<D2R>\OpenLoader\` or `%LOCALAPPDATA%\OpenLoader\` is writable for auto-generation. |
-| Exit code 10, 11 or 13: image does not match | `D2R.exe` does not match an explicit `--manifest` or pinned/hand-authored manifest (often after a game update). Update that manifest, or omit `--manifest` to use the auto-refreshed identity manifest. |
+| Exit code 12: manifest missing or unreadable | Check the `--manifest` path or `<D2R>\manifest`, delete `<D2R>\OpenLoader\cache\manifest` if a cached file was interrupted, or verify `<D2R>\OpenLoader\` or `%LOCALAPPDATA%\OpenLoader\` is writable for auto-generation. |
+| Exit code 10, 11 or 13: image does not match | `D2R.exe` does not match an explicit `--manifest` or pinned/hand-authored manifest (often after a game update). Update that manifest, or omit `--manifest` (and remove any pinned `<D2R>\manifest` folder) to use the auto-refreshed identity manifest. |
 | Exit code 1, naming a mod | Pass only the folder name, and check that `<D2R>\mods\<name>\` exists and is spelled that way. |
 | Exit code 1, naming a `--config` file | Correct the path, or leave `--config` out to use `<D2R>\OpenLoader\OpenLoader.toml`. |
 | Exit code 1, `unrecognised argument` | Check the option's spelling with `--help`, or pass game-only switches after `--`. |

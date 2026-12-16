@@ -188,12 +188,6 @@ void test_is_command_line_import() {
     MT_CHECK(isCommandLineImport("API-MS-WIN-CORE-PROCESSENVIRONMENT-L1-1-1.DLL", "GetCommandLineA", isWide));
     MT_CHECK(!isWide);
 
-    MT_CHECK(isCommandLineImport("d2rcore.dll", "GetCommandLineW", isWide));
-    MT_CHECK(isWide);
-
-    MT_CHECK(isCommandLineImport("OpenLoaderCompatCore.dll", "GetCommandLineA", isWide));
-    MT_CHECK(!isWide);
-
     isWide = true;
     MT_CHECK(!isCommandLineImport("user32.dll", "GetCommandLineW", isWide));
     MT_CHECK(isWide);

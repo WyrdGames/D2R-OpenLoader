@@ -238,6 +238,11 @@ static void test_mod_reconciliation() {
     auto m = parseCli(static_cast<int>(std::size(logMissingBeforeSep)), logMissingBeforeSep);
     MT_CHECK(!m.valid);
     MT_CHECK_STR_CONTAINS(m.errorMsg, "missing value for --log");
+
+    const char* emptyManifest[] = {"launch", "--image", "game.exe", "--manifest", ""};
+    auto n = parseCli(static_cast<int>(std::size(emptyManifest)), emptyManifest);
+    MT_CHECK(!n.valid);
+    MT_CHECK_STR_CONTAINS(n.errorMsg, "missing value for --manifest");
 }
 
 static void test_prescan_cli_logging() {

@@ -554,7 +554,6 @@ ResolvedManifest resolveAndValidateManifest(const uint8_t* data,
         appendUniqueNonEmpty(writeCandidates, existingCandidate);
         appendUniqueNonEmpty(writeCandidates, launcherCacheDir);
         appendUniqueNonEmpty(writeCandidates, userCacheDir);
-        appendUniqueNonEmpty(writeCandidates, imageManifestDir);
 
         std::string writtenDir;
         std::string writeErrors;
@@ -593,7 +592,6 @@ ResolvedManifest resolveAndValidateManifest(const uint8_t* data,
     std::vector<std::string> writeCandidates;
     appendUniqueNonEmpty(writeCandidates, launcherCacheDir);
     appendUniqueNonEmpty(writeCandidates, userCacheDir);
-    appendUniqueNonEmpty(writeCandidates, imageManifestDir);
 
     const std::string sha = sha256Hex(data, size);
     std::string writtenDir;

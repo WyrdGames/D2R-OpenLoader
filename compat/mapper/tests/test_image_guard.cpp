@@ -957,6 +957,30 @@ static void test_active_profile_never_generates_or_regenerates() {
     MT_CHECK_EQ(readTextFile(cacheFile), v1Text);
 }
 
+static void test_unwritable_caches_never_write_into_image_dir() {
+    const FixtureImage fx(0x50607080u);
+    const TempDir root;
+    const fs::path imageDir = root.path / "retail";
+    const fs::path imageFile = imageDir / "host_app.exe";
+    const fs::path blockingLauncher = root.path / "launcher_as_file";
+    const fs::path blockingUserCache = root.path / "user_cache_as_file";
+    fs::create_directories(imageDir);
+    writeTextFile(blockingLauncher, "not a directory");
+    writeTextFile(blockingUserCache, "not a directory");
+
+    ManifestResolveOptions opts;
+    opts.imagePathUtf8 = pathToUtf8(imageFile);
+    opts.launcherDirUtf8 = pathToUtf8(blockingLauncher);
+    opts.userCacheBaseUtf8 = pathToUtf8(blockingUserCache);
+
+    const ResolvedManifest res = resolveAndValidateManifest(fx.data.data(), fx.data.size(), fx.img, opts);
+    MT_CHECK(!res.ok);
+    MT_CHECK_EQ(res.exitCode, kExitManifestParse);
+    MT_CHECK(!res.isImageMismatch);
+    MT_CHECK(!res.generated);
+    MT_CHECK(!fs::exists(imageDir / "manifest"));
+}
+
 void run_image_guard_tests() {
     std::printf("Image Guard Tests:\n");
     MT_RUN(test_sha256_known_vector);
@@ -983,4 +1007,5 @@ void run_image_guard_tests() {
     MT_RUN(test_autogen_tampered_build_fields_fails_closed);
     MT_RUN(test_corrupt_toml_fails_closed_without_overwrite);
     MT_RUN(test_active_profile_never_generates_or_regenerates);
+    MT_RUN(test_unwritable_caches_never_write_into_image_dir);
 }
