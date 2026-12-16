@@ -2,12 +2,14 @@
 
 #include <openloader/api.h>
 #include <openloader/core/ui_thread.h>
+#include <openloader/dev_session.h>
 #include <openloader/host/backend/ui.h>
 #include <openloader/host/backend/ui_ext.h>
 #include <openloader/frontend/v1/overlay_service.h>
 #include <openloader/frontend/v1/ui_service.h>
 #include <openloader/net.h>
 #include <openloader/render_audio/render_audio_service.h>
+#include <openloader/session_policy.h>
 #include <openloader/ui_ext/ui_ext_service.h>
 
 #include <atomic>
@@ -29,11 +31,20 @@ struct ServiceTable {
 	uint32_t    version = 0;
 };
 
+struct DevSessionCallbacks {
+	void* userData = nullptr;
+	bool (*isInGame)(void* userData) noexcept = nullptr;
+	bool (*isDebugModeEnabled)(void* userData) noexcept = nullptr;
+	ol_result (*executeConsoleCommand)(void* userData, const char* command) noexcept = nullptr;
+	bool (*isUiThread)(void* userData) noexcept = nullptr;
+};
+
 // The service tables OpenLoaderCore serves to Open API plugins.
 class OpenServices : private ui_ext::UiExtEvents {
 public:
 	// One log line (OL_LOG_*) from a service; may be empty.
 	using LogFn = std::function<void(uint32_t level, const char* line)>;
+	using DevSessionCallbacks = openloader::core::DevSessionCallbacks;
 
 	OpenServices(const ol_core_api& core, uint32_t phase, LogFn log = {});
 	~OpenServices();
@@ -69,6 +80,10 @@ public:
 	// The thread the render calls must come from; until one is set every thread counts.
 	void SetRenderAudioUiThread(std::thread::id thread) noexcept;
 
+	void                               SetSessionPolicy(const ol_session_policy& policy) noexcept;
+	[[nodiscard]] ol_session_policy    SessionPolicy() const noexcept;
+	void                               SetDevSessionCallbacks(const DevSessionCallbacks& callbacks) noexcept;
+
 	// The table of a served service id, or a null table.
 	[[nodiscard]] ServiceTable Find(uint32_t serviceId) const noexcept;
 	[[nodiscard]] uint64_t     Capabilities() const noexcept;
@@ -89,17 +104,31 @@ private:
 	// Fires a host event stamped with the session's sequence; a null target reaches every subscriber.
 	void FireHostEvent(ol_plugin target, const ol_event* event) noexcept;
 	void ApplyUiThread(const UiThread& ui);
+	[[nodiscard]] bool IsUiThread() const noexcept;
+	[[nodiscard]] bool OwnsPlugin(ol_plugin self) const noexcept;
+	static ol_result   SnapshotDevSession(ol_plugin self, ol_session_policy* outPolicy,
+	                                      DevSessionCallbacks* outCallbacks, bool* outIsUiThread) noexcept;
+	static ol_result OL_CALL DevSessionIsInGame(ol_plugin self, uint8_t* outInGame) OL_NOEXCEPT;
+	static ol_result OL_CALL DevSessionIsDebugModeEnabled(ol_plugin self, uint8_t* outEnabled) OL_NOEXCEPT;
+	static ol_result OL_CALL DevSessionExecuteConsoleCommand(ol_plugin self, const char* command) OL_NOEXCEPT;
+	static ol_result OL_CALL DevSessionGetSessionPolicy(ol_plugin self, ol_session_policy* outPolicy) OL_NOEXCEPT;
 
-	const ol_core_api*      core_;
-	api::OlSession*         session_ = nullptr;
+	const ol_core_api*           core_;
+	std::atomic<api::OlSession*> session_ {nullptr};
 	LogFn                   log_;
 	std::atomic<std::thread::id> renderAudioThread_ {};
 	frontend::v1::UiService      ui_;
 	frontend::v1::OverlayService overlay_;
-	std::mutex                   uiThreadMutex_;
+	mutable std::mutex           uiThreadMutex_;
 	UiThread                     uiThread_; // the last one bound
 	std::unique_ptr<ui_ext::UiExtConfig> uiExtConfig_; // uiExt_ borrows it, so it outlives uiExt_
 	ui_ext::UiExtService         uiExt_;
+	mutable std::mutex           devSessionMutex_;
+	ol_session_policy            sessionPolicy_ {
+		OL_SESSION_POLICY_V1_SIZE, OL_SESSION_MODE_SINGLE_PLAYER, 1u, 0u, {0u, 0u}, OL_POLICY_ALLOW_ALL_DEV
+	};
+	DevSessionCallbacks          devSessionCallbacks_ {};
+	ol_dev_session_api           devSessionTable_ {};
 	// Declared last: its bindings read the members above, so it goes first.
 	render_audio::RenderAudioService renderAudio_;
 };

@@ -170,8 +170,9 @@ void hostInfoExtension() {
     constexpr uint32_t kV1 = OL_HOST_ATTACH_INFO_V1_SIZE;
     constexpr uint32_t kPartial = static_cast<uint32_t>(offsetof(ol_host_attach_info, gameBuild) + sizeof(const char*));
     constexpr uint32_t kPreBuffer = static_cast<uint32_t>(offsetof(ol_host_attach_info, manifestBuffers));
+    constexpr uint32_t kPrePolicy = static_cast<uint32_t>(offsetof(ol_host_attach_info, sessionPolicy));
     constexpr uint32_t kFull = static_cast<uint32_t>(sizeof(ol_host_attach_info));
-    for (const uint32_t size : {kV1, kPartial, kPreBuffer, kFull}) {
+    for (const uint32_t size : {kV1, kPartial, kPreBuffer, kPrePolicy, kFull}) {
         FakeHost host;
         resetDoubles();
         host.refresh();
@@ -207,6 +208,7 @@ void hostInfoExtension() {
         CHECK_EQ(snapshot.runtimeFlags, size >= kPreBuffer ? 0x5u : 0u);
         CHECK(snapshot.manifestBuffers.empty());
         CHECK(snapshot.manifestPath == "manifest-dir");
+        CHECK(!snapshot.hasSessionPolicy);
         CHECK_EQ(ol_host_detach(), OL_OK);
     }
     CHECK(VirtualFree(pages, 0, MEM_RELEASE));
@@ -590,6 +592,181 @@ void detachWaitsForHostServiceCalls() {
     worker.join();
 }
 
+void sessionPolicyOmittedAndNull() {
+    SYSTEM_INFO system{};
+    GetSystemInfo(&system);
+    const size_t page = system.dwPageSize;
+    auto* pages = static_cast<unsigned char*>(VirtualAlloc(nullptr, 2 * page, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+    CHECK(pages != nullptr);
+    DWORD previous = 0;
+    CHECK(VirtualProtect(pages + page, page, PAGE_NOACCESS, &previous));
+
+    constexpr uint32_t kV1 = OL_HOST_ATTACH_INFO_V1_SIZE;
+    constexpr uint32_t kPrePolicy = static_cast<uint32_t>(offsetof(ol_host_attach_info, sessionPolicy));
+    constexpr uint32_t kPartialPointer = static_cast<uint32_t>(sizeof(ol_host_attach_info) - 1u);
+    CHECK_EQ(kV1, 64u);
+    CHECK_EQ(kPrePolicy, 112u);
+
+    for (const uint32_t size : {kV1, kPrePolicy, kPartialPointer}) {
+        FakeHost host;
+        resetDoubles();
+        host.refresh();
+        ol_host_attach_info full = host.info;
+        full.structSize = size;
+        // Struct ends at the no-access page so reading sessionPolicy past structSize faults.
+        unsigned char* info = pages + page - size;
+        std::memcpy(info, &full, size);
+        CHECK_EQ(ol_host_attach(reinterpret_cast<const ol_host_attach_info*>(info), &host.services, &host.callbacks), OL_OK);
+        CHECK(allCallbacksSet(host.callbacks));
+        CHECK(!capturedSnapshot()->hasSessionPolicy);
+        CHECK_EQ(capturedSnapshot()->sessionPolicy.structSize, 0u);
+        CHECK_EQ(ol_host_detach(), OL_OK);
+    }
+
+    FakeHost nullPolicyHost;
+    resetDoubles();
+    nullPolicyHost.refresh();
+    nullPolicyHost.info.sessionPolicy = nullptr;
+    CHECK_EQ(ol_host_attach(&nullPolicyHost.info, &nullPolicyHost.services, &nullPolicyHost.callbacks), OL_OK);
+    CHECK(!capturedSnapshot()->hasSessionPolicy);
+    CHECK_EQ(ol_host_detach(), OL_OK);
+
+    CHECK(VirtualFree(pages, 0, MEM_RELEASE));
+}
+
+void sessionPolicyValidAccepted() {
+    const struct {
+        const char* name;
+        ol_session_policy input;
+        uint32_t expectedFlags;
+    } cases[] = {
+        {"single_player_on",
+         {OL_SESSION_POLICY_V1_SIZE, static_cast<uint32_t>(OL_SESSION_MODE_SINGLE_PLAYER), 1u, 0u, {0u, 0u}, OL_POLICY_ALLOW_ALL_DEV},
+         OL_POLICY_ALLOW_ALL_DEV},
+        {"single_player_off",
+         {OL_SESSION_POLICY_V1_SIZE, static_cast<uint32_t>(OL_SESSION_MODE_SINGLE_PLAYER), 0u, 0u, {0u, 0u}, 0u},
+         0u},
+        {"lan_host",
+         {OL_SESSION_POLICY_V1_SIZE, static_cast<uint32_t>(OL_SESSION_MODE_LAN_HOST), 1u, 0u, {0u, 0u},
+          OL_POLICY_ALLOW_CONSOLE_EXEC | OL_POLICY_ALLOW_DEBUG_MODE},
+         OL_POLICY_ALLOW_CONSOLE_EXEC | OL_POLICY_ALLOW_DEBUG_MODE},
+        {"server_managed_off",
+         {OL_SESSION_POLICY_V1_SIZE, static_cast<uint32_t>(OL_SESSION_MODE_SERVER_MANAGED), 0u, 1u, {0u, 0u}, 0u},
+         0u},
+        {"server_managed_on",
+         {OL_SESSION_POLICY_V1_SIZE, static_cast<uint32_t>(OL_SESSION_MODE_SERVER_MANAGED), 1u, 1u, {0u, 0u}, OL_POLICY_ALLOW_ALL_DEV},
+         OL_POLICY_ALLOW_ALL_DEV},
+    };
+
+    for (const auto& tc : cases) {
+        FakeHost host;
+        resetDoubles();
+        host.refresh();
+        ol_session_policy callerCopy = tc.input;
+        host.info.sessionPolicy = &callerCopy;
+        CHECK_EQ(ol_host_attach(&host.info, &host.services, &host.callbacks), OL_OK);
+        std::memset(&callerCopy, 0xFF, sizeof(callerCopy));
+        const auto& snap = *capturedSnapshot();
+        CHECK(snap.hasSessionPolicy);
+        CHECK_EQ(snap.sessionPolicy.structSize, OL_SESSION_POLICY_V1_SIZE);
+        CHECK_EQ(snap.sessionPolicy.sessionMode, tc.input.sessionMode);
+        CHECK_EQ(snap.sessionPolicy.allowDevTools, tc.input.allowDevTools);
+        CHECK_EQ(snap.sessionPolicy.serverManaged, tc.input.serverManaged);
+        CHECK_EQ(snap.sessionPolicy.reserved[0], uint8_t{0});
+        CHECK_EQ(snap.sessionPolicy.reserved[1], uint8_t{0});
+        CHECK_EQ(snap.sessionPolicy.policyFlags, tc.expectedFlags);
+        (void)tc.name;
+        CHECK_EQ(ol_host_detach(), OL_OK);
+    }
+
+    FakeHost grownHost;
+    resetDoubles();
+    grownHost.refresh();
+    struct GrownPolicy {
+        ol_session_policy v1;
+        uint64_t futureField;
+    } grown{
+        {static_cast<uint32_t>(sizeof(GrownPolicy)), static_cast<uint32_t>(OL_SESSION_MODE_LAN_HOST), 1u, 0u, {0u, 0u},
+         OL_POLICY_ALLOW_ALL_DEV},
+        0x123456789ABCDEF0ull,
+    };
+    grownHost.info.sessionPolicy = &grown.v1;
+    CHECK_EQ(ol_host_attach(&grownHost.info, &grownHost.services, &grownHost.callbacks), OL_OK);
+    CHECK(capturedSnapshot()->hasSessionPolicy);
+    CHECK_EQ(capturedSnapshot()->sessionPolicy.structSize, OL_SESSION_POLICY_V1_SIZE);
+    CHECK_EQ(capturedSnapshot()->sessionPolicy.sessionMode, static_cast<uint32_t>(OL_SESSION_MODE_LAN_HOST));
+    CHECK_EQ(ol_host_detach(), OL_OK);
+}
+
+void sessionPolicyInvalidRefused() {
+    const ol_session_policy validBase{
+        OL_SESSION_POLICY_V1_SIZE,
+        static_cast<uint32_t>(OL_SESSION_MODE_SINGLE_PLAYER),
+        1u,
+        0u,
+        {0u, 0u},
+        OL_POLICY_ALLOW_ALL_DEV,
+    };
+
+    FakeHost host;
+    const auto withPolicy = [&](auto change, int32_t expectedStatus, const char* what) {
+        host.refresh();
+        ol_session_policy policy = validBase;
+        change(policy);
+        host.info.sessionPolicy = &policy;
+        expectRefused(host, expectedStatus, what);
+    };
+
+    withPolicy([](ol_session_policy& p) { p.structSize = 0u; }, OL_ERR_BAD_STRUCT_SIZE, "policy size 0");
+    withPolicy([](ol_session_policy& p) { p.structSize = OL_SESSION_POLICY_V1_SIZE - 1u; }, OL_ERR_BAD_STRUCT_SIZE, "policy size short");
+    withPolicy([](ol_session_policy& p) { p.sessionMode = 3u; }, OL_ERR_INVALID_ARG, "policy mode 3");
+    withPolicy([](ol_session_policy& p) { p.sessionMode = 0xFFFFFFFFu; }, OL_ERR_INVALID_ARG, "policy mode max");
+    withPolicy([](ol_session_policy& p) { p.allowDevTools = 2u; }, OL_ERR_INVALID_ARG, "policy allowDevTools 2");
+    withPolicy([](ol_session_policy& p) { p.allowDevTools = 255u; }, OL_ERR_INVALID_ARG, "policy allowDevTools 255");
+    withPolicy([](ol_session_policy& p) { p.serverManaged = 2u; }, OL_ERR_INVALID_ARG, "policy serverManaged 2");
+    withPolicy([](ol_session_policy& p) { p.serverManaged = 255u; }, OL_ERR_INVALID_ARG, "policy serverManaged 255");
+    withPolicy([](ol_session_policy& p) { p.reserved[0] = 1u; }, OL_ERR_INVALID_ARG, "policy reserved[0]");
+    withPolicy([](ol_session_policy& p) { p.reserved[1] = 1u; }, OL_ERR_INVALID_ARG, "policy reserved[1]");
+    withPolicy([](ol_session_policy& p) { p.policyFlags = 0x8u; }, OL_ERR_INVALID_ARG, "policy unknown flag bit");
+    withPolicy([](ol_session_policy& p) { p.policyFlags = OL_POLICY_ALLOW_ALL_DEV | 0x80000000u; }, OL_ERR_INVALID_ARG, "policy high flag bit");
+    withPolicy([](ol_session_policy& p) {
+        p.allowDevTools = 0u;
+        p.policyFlags = OL_POLICY_ALLOW_CONSOLE_EXEC;
+    }, OL_ERR_INVALID_ARG, "allowDevTools=0 with console exec flag");
+    withPolicy([](ol_session_policy& p) {
+        p.allowDevTools = 0u;
+        p.policyFlags = OL_POLICY_ALLOW_ALL_DEV;
+    }, OL_ERR_INVALID_ARG, "allowDevTools=0 with all dev flags");
+    withPolicy([](ol_session_policy& p) {
+        p.sessionMode = static_cast<uint32_t>(OL_SESSION_MODE_SERVER_MANAGED);
+        p.serverManaged = 1u;
+        p.allowDevTools = 0u;
+        p.policyFlags = OL_POLICY_ALLOW_CONSOLE_EXEC;
+    }, OL_ERR_INVALID_ARG, "server managed allowDevTools=0 with console exec flag");
+    withPolicy([](ol_session_policy& p) {
+        p.sessionMode = static_cast<uint32_t>(OL_SESSION_MODE_SERVER_MANAGED);
+        p.serverManaged = 1u;
+        p.allowDevTools = 0u;
+        p.policyFlags = OL_POLICY_ALLOW_ALL_DEV;
+    }, OL_ERR_INVALID_ARG, "server managed allowDevTools=0 with all dev flags");
+    withPolicy([](ol_session_policy& p) {
+        p.sessionMode = static_cast<uint32_t>(OL_SESSION_MODE_SERVER_MANAGED);
+        p.serverManaged = 0u;
+    }, OL_ERR_INVALID_ARG, "server mode with serverManaged=0");
+    withPolicy([](ol_session_policy& p) {
+        p.sessionMode = static_cast<uint32_t>(OL_SESSION_MODE_SINGLE_PLAYER);
+        p.serverManaged = 1u;
+    }, OL_ERR_INVALID_ARG, "single player mode with serverManaged=1");
+    withPolicy([](ol_session_policy& p) {
+        p.sessionMode = static_cast<uint32_t>(OL_SESSION_MODE_LAN_HOST);
+        p.serverManaged = 1u;
+    }, OL_ERR_INVALID_ARG, "lan host mode with serverManaged=1");
+
+    host.refresh();
+    CHECK_EQ(host.attach(), OL_OK);
+    CHECK_EQ(ol_host_detach(), OL_OK);
+}
+
 } // namespace
 
 void* operator new(size_t size) { return allocate(size, false); }
@@ -627,6 +804,9 @@ int main(int argc, char** argv) {
         {"hook_failure_is_logged_not_fatal", hookFailureIsLoggedNotFatal},
         {"stats_struct", statsStruct},
         {"detach_waits_for_host_service_calls", detachWaitsForHostServiceCalls},
+        {"session_policy_omitted_and_null", sessionPolicyOmittedAndNull},
+        {"session_policy_valid_accepted", sessionPolicyValidAccepted},
+        {"session_policy_invalid_refused", sessionPolicyInvalidRefused},
     };
     return runAll(cases, argc, argv, reset);
 }

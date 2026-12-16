@@ -123,6 +123,7 @@ public:
     void getJoinStatus(ol_join_status* out) const noexcept;
     void getHandshakeResult(ol_handshake_result* out) const noexcept;
     void getServerPolicy(ol_server_policy* out) const noexcept;
+    [[nodiscard]] bool serverAllowsDevTools() const noexcept;
     ol_result enumPolicyScripts(ol_policy_script* out, uint32_t capacity, uint32_t* outCount) const noexcept;
     ol_result getFactsStatus(ol_facts_status* out) const noexcept;
 
@@ -161,6 +162,7 @@ public:
 
     using StateCallback = std::function<void(ol_join_state_t, ol_result)>;
     using PolicyCallback = std::function<void(const ol_server_policy&)>;
+    using DevToolsPolicyCallback = std::function<void(bool joined, bool serverAllowsDevTools)>;
     using ProfileCallback = std::function<void(uint32_t)>;
     using FactCallback = std::function<void(const ol_fact&)>;
     using FactsFrameCallback = std::function<void(const uint8_t*, uint16_t)>;
@@ -173,6 +175,7 @@ public:
 
     void setStateCallback(StateCallback cb) noexcept;
     void setPolicyCallback(PolicyCallback cb) noexcept;
+    void setDevToolsPolicyCallback(DevToolsPolicyCallback cb) noexcept;
     void setProfileCallback(ProfileCallback cb) noexcept;
     void setFactCallback(FactCallback cb) noexcept;
     void setFactsFrameCallback(FactsFrameCallback cb) noexcept;
@@ -190,6 +193,7 @@ private:
     static void runDeferred(Deferred& work) noexcept;
 
     void setState(Deferred& work, ol_join_state_t newState, ol_result result) noexcept;
+    void notifyDevToolsPolicy(Deferred& work) noexcept;
     void deferClose(Deferred& work) noexcept;
     void failProtocol(Deferred& work, ol_result result) noexcept;
     void queueManifestFragments(Deferred& work) noexcept;
@@ -263,6 +267,10 @@ private:
     /* callbacks */
     StateCallback stateCallback_;
     PolicyCallback policyCallback_;
+    DevToolsPolicyCallback devToolsPolicyCallback_;
+    bool lastDevToolsJoined_ = false;
+    bool lastDevToolsAllowed_ = false;
+    bool devToolsNotified_ = false;
     ProfileCallback profileCallback_;
     FactCallback factCallback_;
     FactsFrameCallback factsFrameCallback_;

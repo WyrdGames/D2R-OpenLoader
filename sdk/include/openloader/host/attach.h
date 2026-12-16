@@ -110,6 +110,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include <openloader/session_policy.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -254,6 +256,8 @@ typedef struct ol_host_attach_info {
     const ol_host_manifest_buffer* manifestBuffers; /* NULL = load manifestPath */
     uint32_t manifestBufferCount; /* 0 exactly when manifestBuffers is NULL */
     uint32_t reserved1;           /* must be 0 */
+    /* NULL or omitted (structSize smaller than offset end) defaults to OL_SESSION_MODE_SINGLE_PLAYER, allowDevTools=1, serverManaged=0, policyFlags=OL_POLICY_ALLOW_ALL_DEV. */
+    const ol_session_policy* sessionPolicy;
 } ol_host_attach_info;
 
 /* Defined in <openloader/host/backend/render_audio.h> and <openloader/host/backend/ui_ext.h>; including them here would be circular. */
@@ -603,6 +607,8 @@ typedef struct ol_core_callbacks {
 
 #if UINTPTR_MAX == 0xFFFFFFFFFFFFFFFFu
 OL_STATIC_ASSERT(OL_HOST_ATTACH_INFO_V1_SIZE == 64u, "ol_host_attach_info v1 layout changed");
+OL_STATIC_ASSERT(offsetof(ol_host_attach_info, sessionPolicy) == 112u, "ol_host_attach_info sessionPolicy offset changed");
+OL_STATIC_ASSERT(sizeof(ol_host_attach_info) == 120u, "ol_host_attach_info layout changed");
 OL_STATIC_ASSERT(OL_HOST_SERVICES_V1_SIZE == 40u, "ol_host_services v1 layout changed");
 OL_STATIC_ASSERT(OL_CORE_CALLBACKS_V1_SIZE == 48u, "ol_core_callbacks v1 layout changed");
 OL_STATIC_ASSERT(OL_ITEM_GRID_EVENT_V1_SIZE == 52u, "ol_item_grid_event v1 layout changed");

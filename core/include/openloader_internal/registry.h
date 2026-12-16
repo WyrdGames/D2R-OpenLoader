@@ -21,6 +21,7 @@
 //    capability sets the reason; nothing is degraded silently.
 
 #include <openloader/host/attach.h>
+#include <openloader/session_policy.h>
 
 #include <concepts>
 #include <cstddef>
@@ -98,6 +99,8 @@ struct AttachSnapshot {
     uint32_t dataBuildNumber = 0;
     uint32_t launchPlatform = 0;
     uint32_t runtimeFlags = 0;
+    bool hasSessionPolicy = false;
+    ol_session_policy sessionPolicy{};
 };
 
 // The host services as one interface. Implemented by M-L1 over the

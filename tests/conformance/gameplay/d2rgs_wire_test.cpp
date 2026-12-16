@@ -557,6 +557,44 @@ void test_policy_records_and_rules() {
     CHECK_EQ(body.size(), (size_t)108);
 }
 
+void test_policy_dev_tools_capability() {
+    PolicyConfig def;
+    CHECK(!def.allowDevTools);
+    Bytes body;
+    CHECK_EQ(buildPolicyBody(def, nullptr, &body), OL_OK);
+    CHECK_EQ(rd64(body.data() + 4) & OL_POLICY_CAP_DEV_TOOLS, UINT64_C(0));
+    ClientPolicy defRx = receivePolicy(body, {});
+    CHECK(defRx.ok);
+    CHECK_EQ(defRx.caps & OL_POLICY_CAP_DEV_TOOLS, UINT64_C(0));
+
+    PolicyConfig bareDev;
+    bareDev.allowDevTools = true;
+    CHECK_EQ(buildPolicyBody(bareDev, nullptr, &body), OL_OK);
+    CHECK_EQ(rd64(body.data() + 4), OL_POLICY_CAP_DEV_TOOLS);
+
+    crypto::SigningKey key(testSeed());
+    PolicyConfig prod = vectorPolicy();
+    prod.capabilities |= OL_POLICY_CAP_FACTS;
+    prod.endpoints.push_back({"chat", "wss://chat.example.invalid/ws"});
+    CHECK(!prod.allowDevTools);
+    CHECK_EQ(buildPolicyBody(prod, &key, &body), OL_OK);
+    const uint64_t expectedBase =
+        OL_POLICY_CAP_FACTS | OL_POLICY_CAP_UI_UPDATE | OL_POLICY_CAP_LUA | OL_POLICY_CAP_ENDPOINTS;
+    CHECK_EQ(rd64(body.data() + 4), expectedBase);
+    CHECK_EQ(rd64(body.data() + 4) & OL_POLICY_CAP_DEV_TOOLS, UINT64_C(0));
+    ClientPolicy prodRx = receivePolicy(body, {kTestFingerprint});
+    CHECK(prodRx.ok && prodRx.state == OL_LUA_POLICY_TRUSTED);
+    CHECK_EQ(prodRx.caps, expectedBase);
+
+    PolicyConfig dev = prod;
+    dev.allowDevTools = true;
+    CHECK_EQ(buildPolicyBody(dev, &key, &body), OL_OK);
+    CHECK_EQ(rd64(body.data() + 4), expectedBase | OL_POLICY_CAP_DEV_TOOLS);
+    ClientPolicy devRx = receivePolicy(body, {kTestFingerprint});
+    CHECK(devRx.ok && devRx.state == OL_LUA_POLICY_TRUSTED);
+    CHECK_EQ(devRx.caps, expectedBase | OL_POLICY_CAP_DEV_TOOLS);
+}
+
 /* ---- Pushed UI (type 18) ------------------------------------------------------ */
 
 UiUpdate hudUpdate() {
@@ -946,6 +984,7 @@ const Case kCases[] = {
     {"policy_vector_6_1", test_policy_vector_6_1},
     {"policy_receiver_trust", test_policy_receiver_trust},
     {"policy_records_and_rules", test_policy_records_and_rules},
+    {"policy_dev_tools_capability", test_policy_dev_tools_capability},
     {"push_vector_6_2", test_push_vector_6_2},
     {"push_admission", test_push_admission},
     {"script_signature_6_3", test_script_signature_6_3},

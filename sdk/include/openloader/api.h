@@ -221,6 +221,7 @@ typedef enum ol_phase {
 #define OL_SERVICE_NET           400u /* <openloader/net.h> */
 #define OL_SERVICE_GAMEPLAY      500u /* <openloader/gameplay.h>; 501..599 for its area headers */
 #define OL_SERVICE_RESEARCH      900u /* <openloader/research.h> */
+#define OL_SERVICE_DEV_SESSION   901u /* <openloader/dev_session.h> */
 
 /* ---- Events -------------------------------------------------------------- */
 
@@ -349,10 +350,11 @@ typedef struct ol_dependency {
 } ol_dependency;
 
 /* Declared intent; the core logs it and uses it for approval prompts. */
-#define OL_PLUGIN_FLAG_HOOKS    0x1u /* uses hooks.h */
-#define OL_PLUGIN_FLAG_RESEARCH 0x2u /* uses research.h; without it OL_ERR_DENIED */
-#define OL_PLUGIN_FLAG_GAMEPLAY 0x4u /* uses gameplay.h */
-#define OL_PLUGIN_FLAG_NETWORK  0x8u /* uses net.h */
+#define OL_PLUGIN_FLAG_HOOKS    0x1u  /* uses hooks.h */
+#define OL_PLUGIN_FLAG_RESEARCH 0x2u  /* uses research.h; without it OL_ERR_DENIED */
+#define OL_PLUGIN_FLAG_GAMEPLAY 0x4u  /* uses gameplay.h */
+#define OL_PLUGIN_FLAG_NETWORK  0x8u  /* uses net.h */
+#define OL_PLUGIN_FLAG_DEV_TOOL 0x10u /* dev/test tool; skipped before load when allowDevTools == 0 or OL_POLICY_ALLOW_DEV_PLUGINS is clear */
 
 typedef struct ol_plugin_manifest {
     uint32_t structSize;

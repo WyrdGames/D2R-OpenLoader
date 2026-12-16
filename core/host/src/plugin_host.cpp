@@ -1,9 +1,15 @@
+#ifdef _WIN32
+#include <excpt.h>
+#endif
+
 #include <openloader/core/host_session.h>
 #include <openloader/core/startup_settings.h>
 
 #include "companion_resources.h"
 
 #include <openloader/api/ol_dispatch.h>
+#include <openloader/compat/lifecycle_v2.hpp>
+#include <openloader/dev_session.h>
 #include <openloader/gamedata/game_rules.h>
 #include <openloader/gamedata/gamedata.h>
 #include <openloader/runtime/runtime_services.h>
@@ -201,6 +207,170 @@ runtime::RuntimeServices* SessionRuntimeServices(const Core* core) noexcept {
 	return services != nullptr && &services->Core() == core ? services : nullptr;
 }
 
+bool IsValidDevConsoleCommand(const char* command) noexcept {
+	if (command == nullptr) {
+		return false;
+	}
+	size_t length           = 0;
+	bool   hasNonWhitespace = false;
+	while (length <= OL_DEV_CONSOLE_COMMAND_MAX && command[length] != '\0') {
+		const unsigned char ch = static_cast<unsigned char>(command[length]);
+		if (ch != ' ' && ch != '\t' && ch != '\r' && ch != '\n' && ch != '\v' && ch != '\f') {
+			hasNonWhitespace = true;
+		}
+		++length;
+	}
+	return length > 0 && length <= OL_DEV_CONSOLE_COMMAND_MAX && hasNonWhitespace;
+}
+
+bool GuardedReadActiveGame(const void* clientSession, uintptr_t activeGameField, bool* outInGame) noexcept {
+	if (clientSession == nullptr || outInGame == nullptr) {
+		return false;
+	}
+	*outInGame = false;
+#ifdef _WIN32
+	__try {
+		uintptr_t activeGame = 0;
+		std::memcpy(&activeGame, static_cast<const uint8_t*>(clientSession) + activeGameField, sizeof(activeGame));
+		*outInGame = activeGame != 0;
+		return true;
+	} __except (EXCEPTION_EXECUTE_HANDLER) {
+		*outInGame = false;
+		return false;
+	}
+#else
+	uintptr_t activeGame = 0;
+	std::memcpy(&activeGame, static_cast<const uint8_t*>(clientSession) + activeGameField, sizeof(activeGame));
+	*outInGame = activeGame != 0;
+	return true;
+#endif
+}
+
+bool GuardedReadDebugMode(const uint8_t* debugDisabled, const bool* debugDisabledByMod) noexcept {
+	if (debugDisabled == nullptr) {
+		return false;
+	}
+#ifdef _WIN32
+	__try {
+		uint8_t disabledByte = 1u;
+		std::memcpy(&disabledByte, debugDisabled, sizeof(disabledByte));
+		if (disabledByte != 0u) {
+			return false;
+		}
+		if (debugDisabledByMod != nullptr) {
+			uint8_t modDisabledByte = 0u;
+			std::memcpy(&modDisabledByte, debugDisabledByMod, sizeof(modDisabledByte));
+			if (modDisabledByte != 0u) {
+				return false;
+			}
+		}
+		return true;
+	} __except (EXCEPTION_EXECUTE_HANDLER) {
+		return false;
+	}
+#else
+	uint8_t disabledByte = 1u;
+	std::memcpy(&disabledByte, debugDisabled, sizeof(disabledByte));
+	if (disabledByte != 0u) {
+		return false;
+	}
+	if (debugDisabledByMod != nullptr) {
+		uint8_t modDisabledByte = 0u;
+		std::memcpy(&modDisabledByte, debugDisabledByMod, sizeof(modDisabledByte));
+		if (modDisabledByte != 0u) {
+			return false;
+		}
+	}
+	return true;
+#endif
+}
+
+#if defined(_WIN32) || defined(_MSC_VER)
+using CompatExecConsoleFnAlias  = bool(__cdecl*)(const char*);
+using DirectExecConsoleFnAlias  = void(__cdecl*)(const char*);
+using GetCheatsEnabledFnAlias   = int32_t(__cdecl*)();
+using SetCheatsEnabledFnAlias   = void(__cdecl*)(int32_t);
+using SetCompatDevPolicyFnAlias = void(__cdecl*)(uint8_t, uint8_t);
+#else
+using CompatExecConsoleFnAlias  = bool (*)(const char*);
+using DirectExecConsoleFnAlias  = void (*)(const char*);
+using GetCheatsEnabledFnAlias   = int32_t (*)();
+using SetCheatsEnabledFnAlias   = void (*)(int32_t);
+using SetCompatDevPolicyFnAlias = void (*)(uint8_t, uint8_t);
+#endif
+
+void GuardedSetCompatDevPolicy(SetCompatDevPolicyFnAlias fn, uint8_t allowDebug, uint8_t allowConsole) noexcept {
+	if (fn == nullptr) {
+		return;
+	}
+#ifdef _WIN32
+	__try {
+		fn(allowDebug, allowConsole);
+	} __except (EXCEPTION_EXECUTE_HANDLER) {
+	}
+#else
+	fn(allowDebug, allowConsole);
+#endif
+}
+
+ol_result GuardedExecuteCompatConsole(CompatExecConsoleFnAlias fn, const char* command) noexcept {
+	if (fn == nullptr) {
+		return OL_ERR_UNAVAILABLE;
+	}
+#ifdef _WIN32
+	__try {
+		return fn(command) ? OL_OK : OL_ERR_UNAVAILABLE;
+	} __except (EXCEPTION_EXECUTE_HANDLER) {
+		return OL_ERR_INTERNAL;
+	}
+#else
+	return fn(command) ? OL_OK : OL_ERR_UNAVAILABLE;
+#endif
+}
+
+ol_result GuardedExecuteDirectConsole(DirectExecConsoleFnAlias consoleExecute, GetCheatsEnabledFnAlias getCheatsEnabled,
+                                      SetCheatsEnabledFnAlias setCheatsEnabled, const char* command) noexcept {
+	if (consoleExecute == nullptr) {
+		return OL_ERR_UNAVAILABLE;
+	}
+	const bool hasCheats = getCheatsEnabled != nullptr && setCheatsEnabled != nullptr;
+	int32_t    saved     = 0;
+#ifdef _WIN32
+	if (hasCheats) {
+		__try {
+			saved = getCheatsEnabled();
+			setCheatsEnabled(1);
+		} __except (EXCEPTION_EXECUTE_HANDLER) {
+			return OL_ERR_INTERNAL;
+		}
+	}
+	ol_result result = OL_OK;
+	__try {
+		consoleExecute(command);
+	} __except (EXCEPTION_EXECUTE_HANDLER) {
+		result = OL_ERR_INTERNAL;
+	}
+	if (hasCheats) {
+		__try {
+			setCheatsEnabled(saved);
+		} __except (EXCEPTION_EXECUTE_HANDLER) {
+			result = OL_ERR_INTERNAL;
+		}
+	}
+	return result;
+#else
+	if (hasCheats) {
+		saved = getCheatsEnabled();
+		setCheatsEnabled(1);
+	}
+	consoleExecute(command);
+	if (hasCheats) {
+		setCheatsEnabled(saved);
+	}
+	return OL_OK;
+#endif
+}
+
 }
 
 void RegisterHostVirtualResource(std::string virtualPath, std::string content) {
@@ -299,7 +469,11 @@ HostSession::HostSession(internal::Registry& registry, const internal::AttachSna
 	};
 	options.enableCrashDumps = settings_.crashDumps;
 	options.hostConfigPath   = Utf8Path(attach.configPath);
-	core_                    = std::make_unique<Core>(std::move(options));
+	core_ = std::make_unique<Core>(std::move(options));
+	core_->ConfigureSessionPolicy(attach_.hasSessionPolicy ? &attach_.sessionPolicy : nullptr,
+	                              settings_.EffectiveLocalAllowDevTools());
+	ResolveDevSessionSymbols();
+	BindDevSession();
 	tables_.Bind(core_.get());
 	workers_.onStuck = [this](const std::string& name) {
 		const std::string line = "OL-WORKER-STUCK " + name;
@@ -322,6 +496,7 @@ HostSession::HostSession(internal::Registry& registry, const internal::AttachSna
 HostSession::~HostSession() {
 	Unlink();
 	unloadAll();
+	UnbindDevSession();
 	ReleaseFamilies();
 	workers_.StopAll();
 	router_.SetAdapter(nullptr);
@@ -338,6 +513,9 @@ bool HostSession::Link() {
 	if (hub_ == nullptr || queues_ == nullptr) {
 		return false;
 	}
+	devQueues_.store(queues_, std::memory_order_release);
+	ResolveDevSessionSymbols();
+	BindDevSession();
 	router_.SetAdapter(adapter_);
 	patching_.SetApi(registry_.findAs<internal::PatchApi>());
 	if (adapter_ == nullptr) {
@@ -410,6 +588,7 @@ void HostSession::Unlink() noexcept {
 	patching_.SetApi(nullptr);
 	hub_ = nullptr;
 	unloadAll();
+	UnbindDevSession();
 	// After the plugins: their overrides are gone, so clearing the user aspect hands the host back stock.
 	if (core_ != nullptr) {
 		core_->UnbindRenderAudio();
@@ -510,8 +689,10 @@ void HostSession::OpenLifecycleSink::onFrame(uint64_t frameIndex) noexcept {
 
 void HostSession::OpenLifecycleSink::onUiFrame(uint64_t frameIndex) noexcept {
 	// First, so whatever this frame calls sees the thread and the work queued for it.
+	const std::thread::id currentThread = std::this_thread::get_id();
+	session_.uiThreadId_.store(currentThread, std::memory_order_release);
 	if (session_.core_ != nullptr) {
-		session_.core_->SetUiThreadId(std::this_thread::get_id());
+		session_.core_->SetUiThreadId(currentThread);
 	}
 	session_.DrainUiTasks();
 	// GameJoined, GameLeft and the other gameplay events dispatch here, on the UI thread only.
@@ -819,6 +1000,158 @@ void HostSession::OnPluginDisabled(const PluginRuntime& runtime) noexcept {
 
 void HostSession::OnPluginUnloading(const PluginRuntime& runtime) noexcept {
 	ReleaseOwnerResources(runtime);
+}
+
+void HostSession::ResolveDevSessionSymbols() noexcept {
+	DevSessionNative resolved {};
+	resolved.clientSession = symbols_.Var("game.var.client_session");
+	if (const std::optional<uintptr_t> field = symbols_.Field("game.field.client_session_active_game")) {
+		resolved.activeGameField    = *field;
+		resolved.hasActiveGameField = true;
+	}
+	resolved.debugDisabled      = static_cast<const uint8_t*>(symbols_.Var("game.var.debug_disabled"));
+	resolved.debugDisabledByMod = static_cast<const bool*>(symbols_.Var("core.var.debug_disabled_by_mod"));
+	resolved.compatExecConsole  = symbols_.Fn<CompatExecConsoleFn>("compat.fn.execute_console_command");
+	resolved.consoleExecute     = symbols_.Fn<DirectExecConsoleFn>("game.fn.console_execute");
+	resolved.getCheatsEnabled   = symbols_.Fn<GetCheatsEnabledFn>("game.fn.get_cheats_enabled");
+	resolved.setCheatsEnabled   = symbols_.Fn<SetCheatsEnabledFn>("game.fn.set_cheats_enabled");
+	resolved.setCompatDevPolicy = symbols_.Fn<SetCompatDevPolicyFn>("compat.fn.set_dev_session_policy");
+	std::lock_guard lock(devSessionMutex_);
+	devSessionNative_ = resolved;
+}
+
+void HostSession::OnSessionPolicyChanged(const ol_session_policy& policy, void* userData) noexcept {
+	if (userData != nullptr) {
+		static_cast<const HostSession*>(userData)->PushCompatDevSessionPolicy(policy);
+	}
+}
+
+void HostSession::PushCompatDevSessionPolicy(const ol_session_policy& policy) const noexcept {
+	const DevSessionNative native = SnapshotDevSessionNative();
+	GuardedSetCompatDevPolicy(native.setCompatDevPolicy, static_cast<uint8_t>(PolicyAllowsDebugMode(policy) ? 1u : 0u),
+	                          static_cast<uint8_t>(PolicyAllowsConsoleExec(policy) ? 1u : 0u));
+}
+
+HostSession::DevSessionNative HostSession::SnapshotDevSessionNative() const noexcept {
+	std::lock_guard lock(devSessionMutex_);
+	return devSessionNative_;
+}
+
+void HostSession::BindDevSession() noexcept {
+	if (core_ != nullptr) {
+		Core::DevSessionCallbacks callbacks {};
+		callbacks.userData = this;
+		callbacks.isInGame = [](void* userData) noexcept -> bool {
+			return static_cast<HostSession*>(userData)->DevIsInGame();
+		};
+		callbacks.isDebugModeEnabled = [](void* userData) noexcept -> bool {
+			return static_cast<HostSession*>(userData)->DevIsDebugModeEnabled();
+		};
+		callbacks.executeConsoleCommand = [](void* userData, const char* command) noexcept -> ol_result {
+			return static_cast<HostSession*>(userData)->DevExecuteConsoleCommand(command);
+		};
+		callbacks.isUiThread = [](void* userData) noexcept -> bool {
+			return static_cast<HostSession*>(userData)->DevIsUiThread();
+		};
+		core_->SetDevSessionCallbacks(callbacks);
+		core_->SetSessionPolicyObserver(&HostSession::OnSessionPolicyChanged, this);
+	}
+	if (runtime::RuntimeServices* services = SessionRuntimeServices(core_.get())) {
+		runtime::DevSessionHooks hooks {};
+		hooks.userData = this;
+		hooks.isInGame = [](void* userData) noexcept -> bool {
+			return static_cast<HostSession*>(userData)->DevIsInGame();
+		};
+		hooks.isDebugModeEnabled = [](void* userData) noexcept -> bool {
+			return static_cast<HostSession*>(userData)->DevIsDebugModeEnabled();
+		};
+		hooks.executeConsoleCommand = [](void* userData, const char* command) noexcept -> bool {
+			return OL_SUCCEEDED(static_cast<HostSession*>(userData)->DevExecuteConsoleCommand(command));
+		};
+		hooks.getSessionPolicy = [](void* userData, D2RL::Lifecycle::SessionPolicy* out) noexcept -> bool {
+			return static_cast<HostSession*>(userData)->DevGetSessionPolicy(out);
+		};
+		services->lifecycle.SetDevSessionHooks(hooks);
+	}
+}
+
+void HostSession::UnbindDevSession() noexcept {
+	devQueues_.store(nullptr, std::memory_order_release);
+	uiThreadId_.store(std::thread::id {}, std::memory_order_release);
+	if (core_ != nullptr) {
+		core_->SetSessionPolicyObserver(nullptr, nullptr);
+		core_->SetDevSessionCallbacks({});
+	}
+	if (runtime::RuntimeServices* services = SessionRuntimeServices(core_.get())) {
+		services->lifecycle.SetDevSessionHooks({});
+	}
+}
+
+bool HostSession::DevIsInGame() const noexcept {
+	const DevSessionNative native = SnapshotDevSessionNative();
+	if (native.clientSession != nullptr && native.hasActiveGameField) {
+		bool inGame = false;
+		return GuardedReadActiveGame(native.clientSession, native.activeGameField, &inGame) && inGame;
+	}
+	const runtime::RuntimeServices* services = SessionRuntimeServices(core_.get());
+	return services != nullptr && services->lifecycle.InActiveGame();
+}
+
+bool HostSession::DevIsDebugModeEnabled() const noexcept {
+	if (core_ == nullptr || !PolicyAllowsDebugMode(core_->SessionPolicy())) {
+		return false;
+	}
+	const DevSessionNative native = SnapshotDevSessionNative();
+	return GuardedReadDebugMode(native.debugDisabled, native.debugDisabledByMod);
+}
+
+bool HostSession::DevIsUiThread() const noexcept {
+	const std::thread::id         latched = uiThreadId_.load(std::memory_order_acquire);
+	const internal::ThreadQueues* queues  = devQueues_.load(std::memory_order_acquire);
+	if (latched != std::thread::id {}) {
+		return latched == std::this_thread::get_id() && (queues == nullptr || queues->isUiThread());
+	}
+	return queues != nullptr && queues->isUiThread();
+}
+
+ol_result HostSession::DevExecuteConsoleCommand(const char* command) noexcept {
+	if (core_ == nullptr || !PolicyAllowsConsoleExec(core_->SessionPolicy())) {
+		return OL_ERR_DENIED;
+	}
+	if (!IsValidDevConsoleCommand(command)) {
+		return OL_ERR_INVALID_ARG;
+	}
+	if (!DevIsUiThread()) {
+		return OL_ERR_WRONG_THREAD;
+	}
+	const DevSessionNative native = SnapshotDevSessionNative();
+	if (native.compatExecConsole != nullptr) {
+		return GuardedExecuteCompatConsole(native.compatExecConsole, command);
+	}
+	if (native.consoleExecute != nullptr) {
+		return GuardedExecuteDirectConsole(native.consoleExecute, native.getCheatsEnabled, native.setCheatsEnabled, command);
+	}
+	return OL_ERR_UNAVAILABLE;
+}
+
+bool HostSession::DevGetSessionPolicy(D2RL::Lifecycle::SessionPolicy* out) const noexcept {
+	if (core_ == nullptr || out == nullptr || out->structSize < D2RL::Lifecycle::SessionPolicyRequiredSize) {
+		return false;
+	}
+	const uint32_t callerSize = out->structSize;
+	if (callerSize > D2RL::Lifecycle::SessionPolicySize) {
+		std::memset(reinterpret_cast<uint8_t*>(out) + D2RL::Lifecycle::SessionPolicySize, 0,
+		            callerSize - D2RL::Lifecycle::SessionPolicySize);
+	}
+	const ol_session_policy policy = core_->SessionPolicy();
+	out->structSize                = D2RL::Lifecycle::SessionPolicySize;
+	out->sessionMode               = static_cast<D2RL::Lifecycle::SessionMode>(policy.sessionMode);
+	out->allowDevTools             = policy.allowDevTools;
+	out->serverManaged             = policy.serverManaged;
+	out->reserved[0]               = 0u;
+	out->reserved[1]               = 0u;
+	out->policyFlags               = policy.policyFlags;
+	return true;
 }
 
 void HostSession::OnPluginUnloaded(const PluginRuntime& runtime) noexcept {

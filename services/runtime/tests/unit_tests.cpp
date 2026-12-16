@@ -4,12 +4,14 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 
+#include <openloader/compat/lifecycle_v2.hpp>
 #include <openloader/core/core.h>
 #include <openloader/core/crash_dump.h>
 #include <openloader/runtime/runtime_services.h>
 
 #include <chrono>
 #include <condition_variable>
+#include <cstddef>
 #include <cstdio>
 #include <filesystem>
 #include <cstring>
@@ -177,6 +179,7 @@ void Tables() {
 	};
 	const Expect expected[] = {
 		{ServiceId::Lifecycle, 1, 0x38, 6},
+		{ServiceId::Lifecycle, 2, 0x58, 10},
 		{ServiceId::Resource, 1, 0x20, 3},
 		{ServiceId::SharedEvent, 1, 0x28, 4},
 		{ServiceId::Thread, 1, 0x18, 2},
@@ -193,7 +196,15 @@ void Tables() {
 		for (size_t i = 0; i < e.slots; ++i) {
 			CHECK(slots[i] != nullptr);
 		}
-		CHECK(env.core->Services().Query(&owner.context, e.id, e.version + 1, &table) == ServiceQueryResult::UnsupportedVersion);
+		if (e.id == ServiceId::Lifecycle) {
+			const uint32_t unsupportedVersion = e.version == 1 ? 0u : 3u;
+			CHECK(env.core->Services().Query(&owner.context, e.id, unsupportedVersion, &table)
+			      == ServiceQueryResult::UnsupportedVersion);
+			CHECK(table == nullptr);
+		} else {
+			CHECK(env.core->Services().Query(&owner.context, e.id, e.version + 1, &table)
+			      == ServiceQueryResult::UnsupportedVersion);
+		}
 	}
 	CHECK(env.core->Options().dependencies == &env.rt->communication);
 }
@@ -1266,6 +1277,309 @@ void GameplayHooksIndependent() {
 	CHECK_EQ(reader.reads, 2);
 }
 
+void LifecycleV2AbiAndCoexistence() {
+	static_assert(sizeof(D2RL::LifecycleService) == 56);
+	static_assert(sizeof(D2RL::LifecycleServiceV2) == 88);
+	static_assert(sizeof(D2RL::Lifecycle::SessionPolicy) == 16);
+	static_assert(offsetof(D2RL::LifecycleServiceV2, serviceSize) == offsetof(D2RL::LifecycleService, serviceSize));
+	static_assert(offsetof(D2RL::LifecycleServiceV2, serviceVersion) == offsetof(D2RL::LifecycleService, serviceVersion));
+	static_assert(offsetof(D2RL::LifecycleServiceV2, registerDataTablesLoadedListener)
+	              == offsetof(D2RL::LifecycleService, registerDataTablesLoadedListener));
+	static_assert(offsetof(D2RL::LifecycleServiceV2, unregisterDataTablesLoadedListener)
+	              == offsetof(D2RL::LifecycleService, unregisterDataTablesLoadedListener));
+	static_assert(offsetof(D2RL::LifecycleServiceV2, registerGameplayEventListener)
+	              == offsetof(D2RL::LifecycleService, registerGameplayEventListener));
+	static_assert(offsetof(D2RL::LifecycleServiceV2, unregisterGameplayEventListener)
+	              == offsetof(D2RL::LifecycleService, unregisterGameplayEventListener));
+	static_assert(offsetof(D2RL::LifecycleServiceV2, registerMonsterDeathListener)
+	              == offsetof(D2RL::LifecycleService, registerMonsterDeathListener));
+	static_assert(offsetof(D2RL::LifecycleServiceV2, unregisterMonsterDeathListener)
+	              == offsetof(D2RL::LifecycleService, unregisterMonsterDeathListener));
+	static_assert(offsetof(D2RL::LifecycleServiceV2, isInGame) == sizeof(D2RL::LifecycleService));
+
+	const uint32_t isInGameEnd =
+	    static_cast<uint32_t>(offsetof(D2RL::LifecycleServiceV2, isInGame) + sizeof(L::IsInGameFn));
+	const uint32_t debugEnd =
+	    static_cast<uint32_t>(offsetof(D2RL::LifecycleServiceV2, isDebugModeEnabled) + sizeof(L::IsDebugModeEnabledFn));
+	const uint32_t fullV2Size = D2RL::LifecycleServiceV2RequiredSize;
+
+	CHECK(!D2RL::HasLifecycleServiceV2Field(nullptr, fullV2Size));
+
+	D2RL::LifecycleServiceV2 v1Header {};
+	v1Header.serviceSize    = D2RL::LifecycleServiceSize;
+	v1Header.serviceVersion = D2RL::LifecycleService::AbiVersion;
+	CHECK(!D2RL::HasLifecycleServiceV2Field(&v1Header, isInGameEnd));
+	CHECK(!D2RL::HasLifecycleServiceV2Field(&v1Header, fullV2Size));
+	v1Header.serviceSize = fullV2Size;
+	CHECK(!D2RL::HasLifecycleServiceV2Field(&v1Header, fullV2Size));
+
+	D2RL::LifecycleServiceV2 v2Full {};
+	v2Full.serviceSize    = fullV2Size;
+	v2Full.serviceVersion = D2RL::LifecycleServiceV2::AbiVersion;
+	CHECK(D2RL::HasLifecycleServiceV2Field(&v2Full, isInGameEnd));
+	CHECK(D2RL::HasLifecycleServiceV2Field(&v2Full, fullV2Size));
+
+	D2RL::LifecycleServiceV2 v2Short {};
+	v2Short.serviceSize    = isInGameEnd;
+	v2Short.serviceVersion = D2RL::LifecycleServiceV2::AbiVersion;
+	CHECK(D2RL::HasLifecycleServiceV2Field(&v2Short, isInGameEnd));
+	CHECK(!D2RL::HasLifecycleServiceV2Field(&v2Short, debugEnd));
+	CHECK(!D2RL::HasLifecycleServiceV2Field(&v2Short, fullV2Size));
+	v2Short.serviceSize = fullV2Size - 1;
+	CHECK(!D2RL::HasLifecycleServiceV2Field(&v2Short, fullV2Size));
+
+	D2RL::LifecycleServiceV2 v3Future {};
+	v3Future.serviceSize    = fullV2Size + 8;
+	v3Future.serviceVersion = 3;
+	CHECK(D2RL::HasLifecycleServiceV2Field(&v3Future, fullV2Size));
+	v3Future.serviceSize = fullV2Size;
+	CHECK(D2RL::HasLifecycleServiceV2Field(&v3Future, fullV2Size));
+
+	Env   env;
+	Owner owner(env, "life.v2.coexist");
+
+	CHECK_EQ(env.rt->lifecycle.Version(), uint32_t {1});
+	CHECK(!env.rt->lifecycle.SupportsVersion(0));
+	CHECK(env.rt->lifecycle.SupportsVersion(1));
+	CHECK(env.rt->lifecycle.SupportsVersion(2));
+	CHECK(!env.rt->lifecycle.SupportsVersion(3));
+	CHECK(env.rt->lifecycle.TableForVersion(0) == nullptr);
+	CHECK(env.rt->lifecycle.TableForVersion(3) == nullptr);
+	CHECK(env.rt->lifecycle.Table() == env.rt->lifecycle.TableForVersion(1));
+
+	const auto* v1 = env.Table<D2RL::LifecycleService>(ServiceId::Lifecycle, 1, &owner.context);
+	const auto* v2 = env.Table<D2RL::LifecycleServiceV2>(ServiceId::Lifecycle, 2, &owner.context);
+	CHECK_EQ(v1->serviceSize, uint32_t {56});
+	CHECK_EQ(v1->serviceVersion, uint32_t {1});
+	CHECK_EQ(v2->serviceSize, uint32_t {88});
+	CHECK_EQ(v2->serviceVersion, uint32_t {2});
+	CHECK(D2RL::HasLifecycleServiceV2Field(v2, fullV2Size));
+
+	CHECK(v2->registerDataTablesLoadedListener == v1->registerDataTablesLoadedListener);
+	CHECK(v2->unregisterDataTablesLoadedListener == v1->unregisterDataTablesLoadedListener);
+	CHECK(v2->registerGameplayEventListener == v1->registerGameplayEventListener);
+	CHECK(v2->unregisterGameplayEventListener == v1->unregisterGameplayEventListener);
+	CHECK(v2->registerMonsterDeathListener == v1->registerMonsterDeathListener);
+	CHECK(v2->unregisterMonsterDeathListener == v1->unregisterMonsterDeathListener);
+	CHECK(v2->isInGame != nullptr);
+	CHECK(v2->isDebugModeEnabled != nullptr);
+	CHECK(v2->executeConsoleCommand != nullptr);
+	CHECK(v2->getSessionPolicy != nullptr);
+
+	LifecycleLog                 log;
+	L::DataTablesLoadedListener  listener {L::DataTablesLoadedListenerSize, 0, OnTables, &log};
+	L::ListenerHandle            handle = 0;
+	CHECK(v2->registerDataTablesLoadedListener(&owner.context, &listener, &handle) == L::Result::Success);
+	CHECK(handle != L::InvalidHandle);
+	CHECK(v1->unregisterDataTablesLoadedListener(&owner.context, handle) == L::Result::Success);
+}
+
+void LifecycleV2DefaultBehavior() {
+	Env         env;
+	Owner       owner(env, "life.v2.default");
+	const auto* v2 = env.Table<D2RL::LifecycleServiceV2>(ServiceId::Lifecycle, 2, &owner.context);
+
+	CHECK(!env.rt->lifecycle.InActiveGame());
+	CHECK(!v2->isInGame());
+	env.rt->lifecycle.OnGameCreate(1);
+	CHECK(env.rt->lifecycle.InActiveGame());
+	CHECK(v2->isInGame());
+	env.rt->lifecycle.OnGameDestroy(1);
+	CHECK(!env.rt->lifecycle.InActiveGame());
+	CHECK(!v2->isInGame());
+
+	// Consume the host create/destroy epoch before testing a standalone poll-driven game.
+	env.rt->lifecycle.PollGameplay(GameplaySnapshot {});
+	env.rt->lifecycle.PollGameplay(InGame(0xB0, 1, 0, 1));
+	CHECK(env.rt->lifecycle.InActiveGame());
+	CHECK(v2->isInGame());
+	env.rt->lifecycle.PollGameplay(GameplaySnapshot {});
+	CHECK(!env.rt->lifecycle.InActiveGame());
+	CHECK(!v2->isInGame());
+
+	CHECK(!v2->isDebugModeEnabled());
+	CHECK(!v2->executeConsoleCommand("help"));
+	CHECK(!v2->executeConsoleCommand(nullptr));
+
+	CHECK(!v2->getSessionPolicy(nullptr));
+
+	L::SessionPolicy shortPolicy {};
+	shortPolicy.structSize = 0;
+	CHECK(!v2->getSessionPolicy(&shortPolicy));
+	shortPolicy.structSize = L::SessionPolicyRequiredSize - 1;
+	CHECK(!v2->getSessionPolicy(&shortPolicy));
+
+	L::SessionPolicy policy {};
+	std::memset(&policy, 0xCC, sizeof(policy));
+	policy.structSize = L::SessionPolicySize;
+	CHECK(!v2->getSessionPolicy(&policy));
+	CHECK_EQ(policy.structSize, L::SessionPolicySize);
+
+	struct ExtendedSessionPolicy {
+		L::SessionPolicy base;
+		uint8_t          trailing[16];
+	};
+	ExtendedSessionPolicy extended {};
+	std::memset(&extended, 0xA5, sizeof(extended));
+	extended.base.structSize = static_cast<uint32_t>(sizeof(extended));
+	CHECK(!v2->getSessionPolicy(&extended.base));
+	CHECK_EQ(extended.base.structSize, static_cast<uint32_t>(sizeof(extended)));
+	for (uint8_t byte : extended.trailing) {
+		CHECK_EQ(byte, uint8_t {0xA5});
+	}
+}
+
+void LifecycleV2HookedBehavior() {
+	struct FakeDevHooks {
+		bool             inGame         = false;
+		bool             debugEnabled   = false;
+		bool             consoleAllowed = false;
+		L::SessionPolicy policy {
+		    L::SessionPolicySize, L::SessionMode::SinglePlayer, 1, 0, {0, 0}, OL_POLICY_ALLOW_ALL_DEV,
+		};
+		int  inGameCalls   = 0;
+		int  debugCalls    = 0;
+		int  consoleCalls  = 0;
+		int  policyCalls   = 0;
+		char lastCmd[64]   = {};
+
+		static bool HookIsInGame(void* userData) noexcept {
+			auto* self = static_cast<FakeDevHooks*>(userData);
+			++self->inGameCalls;
+			return self->inGame;
+		}
+		static bool HookIsDebugModeEnabled(void* userData) noexcept {
+			auto* self = static_cast<FakeDevHooks*>(userData);
+			++self->debugCalls;
+			return self->debugEnabled;
+		}
+		static bool HookExecuteConsoleCommand(void* userData, const char* command) noexcept {
+			auto* self = static_cast<FakeDevHooks*>(userData);
+			++self->consoleCalls;
+			std::snprintf(self->lastCmd, sizeof(self->lastCmd), "%s", command != nullptr ? command : "<null>");
+			return self->consoleAllowed;
+		}
+		static bool HookGetSessionPolicy(void* userData, L::SessionPolicy* out) noexcept {
+			auto* self = static_cast<FakeDevHooks*>(userData);
+			++self->policyCalls;
+			const uint32_t callerSize = out->structSize;
+			if (callerSize > L::SessionPolicySize) {
+				std::memset(reinterpret_cast<uint8_t*>(out) + L::SessionPolicySize, 0, callerSize - L::SessionPolicySize);
+			}
+			*out            = self->policy;
+			out->structSize = L::SessionPolicySize;
+			return true;
+		}
+	};
+
+	Env          env;
+	Owner        owner(env, "life.v2.hooked");
+	const auto*  v2 = env.Table<D2RL::LifecycleServiceV2>(ServiceId::Lifecycle, 2, &owner.context);
+	FakeDevHooks state;
+	state.inGame         = true;
+	state.debugEnabled   = true;
+	state.consoleAllowed = true;
+	state.policy         = {
+	    L::SessionPolicySize,
+	    L::SessionMode::LanHost,
+	    1,
+	    0,
+	    {0, 0},
+	    OL_POLICY_ALLOW_CONSOLE_EXEC | OL_POLICY_ALLOW_DEBUG_MODE,
+	};
+
+	DevSessionHooks hooks {};
+	hooks.userData              = &state;
+	hooks.isInGame              = &FakeDevHooks::HookIsInGame;
+	hooks.isDebugModeEnabled    = &FakeDevHooks::HookIsDebugModeEnabled;
+	hooks.executeConsoleCommand = &FakeDevHooks::HookExecuteConsoleCommand;
+	hooks.getSessionPolicy      = &FakeDevHooks::HookGetSessionPolicy;
+	env.rt->lifecycle.SetDevSessionHooks(hooks);
+
+	CHECK(!env.rt->lifecycle.InActiveGame());
+	CHECK(v2->isInGame());
+	CHECK_EQ(state.inGameCalls, 1);
+
+	CHECK(v2->isDebugModeEnabled());
+	CHECK_EQ(state.debugCalls, 1);
+
+	CHECK(v2->executeConsoleCommand("fps"));
+	CHECK_EQ(state.consoleCalls, 1);
+	CHECK(std::strcmp(state.lastCmd, "fps") == 0);
+	CHECK(!v2->executeConsoleCommand(nullptr));
+	CHECK_EQ(state.consoleCalls, 1);
+
+	L::SessionPolicy policy {};
+	policy.structSize = L::SessionPolicySize;
+	CHECK(v2->getSessionPolicy(&policy));
+	CHECK_EQ(state.policyCalls, 1);
+	CHECK_EQ(policy.structSize, uint32_t {16});
+	CHECK(policy.sessionMode == L::SessionMode::LanHost);
+	CHECK_EQ(policy.allowDevTools, uint8_t {1});
+	CHECK_EQ(policy.serverManaged, uint8_t {0});
+	CHECK_EQ(policy.reserved[0], uint8_t {0});
+	CHECK_EQ(policy.reserved[1], uint8_t {0});
+	CHECK_EQ(policy.policyFlags, uint32_t {OL_POLICY_ALLOW_CONSOLE_EXEC | OL_POLICY_ALLOW_DEBUG_MODE});
+
+	struct ExtendedSessionPolicy {
+		L::SessionPolicy base;
+		uint8_t          trailing[16];
+	};
+	ExtendedSessionPolicy extended {};
+	std::memset(&extended, 0xA5, sizeof(extended));
+	extended.base.structSize = static_cast<uint32_t>(sizeof(extended));
+	CHECK(v2->getSessionPolicy(&extended.base));
+	CHECK_EQ(state.policyCalls, 2);
+	CHECK_EQ(extended.base.structSize, uint32_t {16});
+	CHECK(extended.base.sessionMode == L::SessionMode::LanHost);
+	CHECK_EQ(extended.base.allowDevTools, uint8_t {1});
+	CHECK_EQ(extended.base.serverManaged, uint8_t {0});
+	CHECK_EQ(extended.base.reserved[0], uint8_t {0});
+	CHECK_EQ(extended.base.reserved[1], uint8_t {0});
+	CHECK_EQ(extended.base.policyFlags, uint32_t {OL_POLICY_ALLOW_CONSOLE_EXEC | OL_POLICY_ALLOW_DEBUG_MODE});
+	for (uint8_t byte : extended.trailing) {
+		CHECK_EQ(byte, uint8_t {0});
+	}
+
+	// ServerManaged session denies dev tools and console execution.
+	state.inGame         = true;
+	state.debugEnabled   = false;
+	state.consoleAllowed = false;
+	state.policy         = {L::SessionPolicySize, L::SessionMode::ServerManaged, 0, 1, {0, 0}, 0};
+
+	CHECK(v2->isInGame());
+	CHECK(!v2->isDebugModeEnabled());
+	CHECK(!v2->executeConsoleCommand("help"));
+	CHECK(std::strcmp(state.lastCmd, "help") == 0);
+	CHECK_EQ(state.consoleCalls, 2);
+
+	policy            = {};
+	policy.structSize = L::SessionPolicySize;
+	CHECK(v2->getSessionPolicy(&policy));
+	CHECK_EQ(state.policyCalls, 3);
+	CHECK_EQ(policy.structSize, uint32_t {16});
+	CHECK(policy.sessionMode == L::SessionMode::ServerManaged);
+	CHECK_EQ(policy.serverManaged, uint8_t {1});
+	CHECK_EQ(policy.allowDevTools, uint8_t {0});
+	CHECK_EQ(policy.reserved[0], uint8_t {0});
+	CHECK_EQ(policy.reserved[1], uint8_t {0});
+	CHECK_EQ(policy.policyFlags, uint32_t {0});
+
+	CHECK(!v2->getSessionPolicy(nullptr));
+	policy.structSize = L::SessionPolicyRequiredSize - 1;
+	CHECK(!v2->getSessionPolicy(&policy));
+	CHECK_EQ(state.policyCalls, 3);
+
+	env.rt->lifecycle.SetDevSessionHooks({});
+	CHECK(!v2->isInGame());
+	CHECK(!v2->isDebugModeEnabled());
+	CHECK(!v2->executeConsoleCommand("help"));
+	policy            = {};
+	policy.structSize = L::SessionPolicySize;
+	CHECK(!v2->getSessionPolicy(&policy));
+	CHECK_EQ(state.policyCalls, 3);
+}
+
 // --- thread -----------------------------------------------------------------
 
 namespace T = D2RL::Threads;
@@ -2092,6 +2406,9 @@ int main() {
 		{"gameplay_invalid_and_transient", GameplayInvalidAndTransient},
 		{"gameplay_reentrant_poll", GameplayReentrantPoll},
 		{"gameplay_hooks_independent", GameplayHooksIndependent},
+		{"lifecycle_v2_abi_coexistence", LifecycleV2AbiAndCoexistence},
+		{"lifecycle_v2_default_behavior", LifecycleV2DefaultBehavior},
+		{"lifecycle_v2_hooked_behavior", LifecycleV2HookedBehavior},
 		{"threads", Threads},
 		{"localization", Localization},
 		{"resources", Resources},

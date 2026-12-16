@@ -33,6 +33,12 @@ namespace RE = D2RL::Reimplementations;
 namespace ps = ol::cr::pluginsdk;
 namespace fs = std::filesystem;
 
+extern "C" {
+bool ol_compat_execute_console_command(const char* command) noexcept;
+void ol_compat_set_dev_session_policy(uint8_t allow_debug_mode,
+                                      uint8_t allow_console_exec) noexcept;
+}
+
 template <typename Fn>
 static Fn get_export(ol::cr::ExportTable& t, uint32_t ord) {
     return reinterpret_cast<Fn>(
@@ -1309,6 +1315,61 @@ static void test_debug_mode_command(ol::cr::ExportTable& t,
     }
 }
 
+static void test_dev_session_policy(ol::cr::ExportTable& t,
+                                    ol::cr::Bindings& b,
+                                    int32_t& debug_flag) {
+    auto is_debug = get_export<CE::IsDebugModeEnabledFn>(t, 3);
+    auto exec_cmd = get_export<CE::ExecuteConsoleCommandFn>(t, 14);
+    auto& st = ps::get_state();
+
+    debug_flag = 0;
+    b.set_var("game.var.debug_disabled", &debug_flag);
+    st.config.debug_marker_present = false;
+    st.ui_thread_set = true;
+    st.ui_thread = std::this_thread::get_id();
+
+    ol_compat_set_dev_session_policy(1, 1);
+    CR_CHECK(is_debug() == true);
+    g_cheat_flag = 0;
+    g_saved_cmd = {};
+    CR_CHECK(exec_cmd("hello"));
+    CR_CHECK(g_saved_cmd.valid);
+    CR_CHECK(g_cheat_flag == 0);
+    g_saved_cmd = {};
+    CR_CHECK(ol_compat_execute_console_command("hello"));
+    CR_CHECK(g_saved_cmd.valid);
+
+    ol_compat_set_dev_session_policy(0, 0);
+    CR_CHECK(is_debug() == false);
+    g_cheat_flag = 0;
+    g_saved_cmd = {};
+    CR_CHECK(!exec_cmd("hello"));
+    CR_CHECK(!g_saved_cmd.valid);
+    CR_CHECK(g_cheat_flag == 0);
+    CR_CHECK(!ol_compat_execute_console_command("hello"));
+    CR_CHECK(!g_saved_cmd.valid);
+
+    ol_compat_set_dev_session_policy(1, 0);
+    CR_CHECK(is_debug() == true);
+    CR_CHECK(!exec_cmd("hello"));
+    CR_CHECK(!ol_compat_execute_console_command("hello"));
+
+    ol_compat_set_dev_session_policy(0, 1);
+    CR_CHECK(is_debug() == false);
+    g_saved_cmd = {};
+    CR_CHECK(exec_cmd("hello"));
+    CR_CHECK(g_saved_cmd.valid);
+
+    ol_compat_set_dev_session_policy(1, 1);
+    CR_CHECK(is_debug() == true);
+    g_saved_cmd = {};
+    CR_CHECK(exec_cmd("hello"));
+    CR_CHECK(g_saved_cmd.valid);
+    g_saved_cmd = {};
+    CR_CHECK(ol_compat_execute_console_command("hello"));
+    CR_CHECK(g_saved_cmd.valid);
+}
+
 static void test_prepare_host(ol::cr::ExportTable& t) {
     auto fn = get_export<CE::PrepareHostEnvironmentFn>(t, 15);
     auto& st = ps::get_state();
@@ -2030,6 +2091,7 @@ int main() {
     test_is_in_game(exports, bindings);
     test_execute_console(exports);
     test_debug_mode_command(exports, bindings);
+    test_dev_session_policy(exports, bindings, debug_flag);
     test_prepare_host(exports);
     test_get_level_from_unit(exports);
     test_get_level_from_room(exports);

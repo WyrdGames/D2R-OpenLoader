@@ -34,6 +34,10 @@ public:
 	// Table returned to plugins. It must stay valid for the core's lifetime.
 	// Null reports Unavailable.
 	[[nodiscard]] virtual const void* Table() const noexcept = 0;
+	[[nodiscard]] virtual bool SupportsVersion(uint32_t version) const noexcept { return version == Version(); }
+	[[nodiscard]] virtual const void* TableForVersion(uint32_t version) const noexcept {
+		return version == Version() ? Table() : nullptr;
+	}
 	// Called after a successful lookup while the owner use is still held
 	// (the reference Overlay query sets a core-global flag here).
 	virtual void OnQueried(const OwnerSnapshot& owner) noexcept { (void)owner; }

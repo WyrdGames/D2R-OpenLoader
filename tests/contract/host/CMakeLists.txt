@@ -272,7 +272,8 @@ foreach(scenario IN ITEMS unknown_service_ids ui_without_backend ui_rejects_work
         ui_ext_rebind_keeps_old_thread ui_ext_stopped_plugin_is_drained overlay_and_capabilities
         overlay_quiesce_and_ui_thread_destroy overlay_fault_isolation render_audio_capabilities
         render_aspect_stacking render_wrong_thread render_events_reach_session ui_ext_config
-        ui_ext_settings_applied_is_targeted ui_ext_page_title_fallback ui_ext_close_removes_pages)
+        ui_ext_settings_applied_is_targeted ui_ext_page_title_fallback ui_ext_close_removes_pages
+        dev_session_query_and_policy dev_session_debug_and_console resolve_session_policy_truth_table)
     add_test(NAME contract.open_services.${scenario} COMMAND ol_open_services_contract_tests ${scenario})
     set_tests_properties(contract.open_services.${scenario} PROPERTIES TIMEOUT 60 LABELS "CONTRACT")
 endforeach()

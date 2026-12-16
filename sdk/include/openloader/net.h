@@ -340,6 +340,7 @@ typedef struct ol_must_match {
 /* Server capability bits past v1's (bits 0..3). */
 #define OL_POLICY_CAP_LUA       (UINT64_C(1) << 4) /* the block carries a LUA record */
 #define OL_POLICY_CAP_ENDPOINTS (UINT64_C(1) << 5) /* the block carries an ENDPOINTS record */
+#define OL_POLICY_CAP_DEV_TOOLS (UINT64_C(1) << 6) /* server operator explicitly enabled dev tools (default OFF) */
 
 /* Client-computed policy flags past v1's; a server sends them as 0 and a
  * client clears them on receipt. */

@@ -7,6 +7,7 @@
 #endif
 
 #include <algorithm>
+#include <new>
 
 namespace openloader::runtime {
 
@@ -33,10 +34,45 @@ namespace {
 thread_local const LifecycleServiceProvider::Registration* t_current       = nullptr;
 thread_local uint32_t                                      t_dispatchDepth = 0;
 
+struct DevSessionState {
+	std::mutex                mutex;
+	LifecycleServiceProvider* standaloneOwner = nullptr;
+};
+
+// Immortal storage prevents static destruction order races with global RuntimeServices.
+DevSessionState& DevSession() noexcept {
+	alignas(DevSessionState) static unsigned char storage[sizeof(DevSessionState)];
+	static DevSessionState* state = ::new (static_cast<void*>(storage)) DevSessionState();
+	return *state;
+}
+
 LifecycleServiceProvider* Provider() noexcept {
 	RuntimeServices* services = Services();
 	return services != nullptr ? &services->lifecycle : nullptr;
 }
+
+}
+
+struct DevSessionBridge {
+	static bool Snapshot(DevSessionHooks& outHooks, bool* outFallbackInGame) noexcept {
+		auto&           state = DevSession();
+		std::lock_guard lock(state.mutex);
+		LifecycleServiceProvider* owner = Provider();
+		if (owner == nullptr) {
+			owner = state.standaloneOwner;
+		}
+		if (owner == nullptr) {
+			return false;
+		}
+		outHooks = owner->devSessionHooks_;
+		if (outFallbackInGame != nullptr && outHooks.isInGame == nullptr) {
+			*outFallbackInGame = owner->InActiveGame();
+		}
+		return true;
+	}
+};
+
+namespace {
 
 Result __cdecl RegisterDataTablesLoaded(const D2RL::PluginContext* context, const L::DataTablesLoadedListener* listener,
                                         L::ListenerHandle* handle) noexcept {
@@ -111,6 +147,48 @@ Result __cdecl UnregisterListener(const D2RL::PluginContext* context, L::Listene
 	return provider != nullptr ? provider->Unregister(context, K, handle) : Result::Unavailable;
 }
 
+bool __cdecl ThIsInGame() noexcept {
+	DevSessionHooks hooks {};
+	bool            fallbackInGame = false;
+	if (!DevSessionBridge::Snapshot(hooks, &fallbackInGame)) {
+		return false;
+	}
+	if (hooks.isInGame != nullptr) {
+		return hooks.isInGame(hooks.userData);
+	}
+	return fallbackInGame;
+}
+
+bool __cdecl ThIsDebugModeEnabled() noexcept {
+	DevSessionHooks hooks {};
+	if (!DevSessionBridge::Snapshot(hooks, nullptr) || hooks.isDebugModeEnabled == nullptr) {
+		return false;
+	}
+	return hooks.isDebugModeEnabled(hooks.userData);
+}
+
+bool __cdecl ThExecuteConsoleCommand(const char* command) noexcept {
+	if (command == nullptr) {
+		return false;
+	}
+	DevSessionHooks hooks {};
+	if (!DevSessionBridge::Snapshot(hooks, nullptr) || hooks.executeConsoleCommand == nullptr) {
+		return false;
+	}
+	return hooks.executeConsoleCommand(hooks.userData, command);
+}
+
+bool __cdecl ThGetSessionPolicy(L::SessionPolicy* out) noexcept {
+	if (out == nullptr || out->structSize < L::SessionPolicyRequiredSize) {
+		return false;
+	}
+	DevSessionHooks hooks {};
+	if (!DevSessionBridge::Snapshot(hooks, nullptr) || hooks.getSessionPolicy == nullptr) {
+		return false;
+	}
+	return hooks.getSessionPolicy(hooks.userData, out);
+}
+
 const D2RL::LifecycleService g_table {
 	.serviceSize                        = D2RL::LifecycleServiceSize,
 	.serviceVersion                     = D2RL::LifecycleService::AbiVersion,
@@ -120,6 +198,21 @@ const D2RL::LifecycleService g_table {
 	.unregisterGameplayEventListener    = UnregisterListener<LifecycleServiceProvider::Kind::Gameplay>,
 	.registerMonsterDeathListener       = RegisterMonsterDeath,
 	.unregisterMonsterDeathListener     = UnregisterListener<LifecycleServiceProvider::Kind::MonsterDeath>,
+};
+
+const D2RL::LifecycleServiceV2 g_table_v2 {
+	.serviceSize                        = D2RL::LifecycleServiceV2Size,
+	.serviceVersion                     = D2RL::LifecycleServiceV2::AbiVersion,
+	.registerDataTablesLoadedListener   = RegisterDataTablesLoaded,
+	.unregisterDataTablesLoadedListener = UnregisterListener<LifecycleServiceProvider::Kind::DataTables>,
+	.registerGameplayEventListener      = RegisterGameplayEvent,
+	.unregisterGameplayEventListener    = UnregisterListener<LifecycleServiceProvider::Kind::Gameplay>,
+	.registerMonsterDeathListener       = RegisterMonsterDeath,
+	.unregisterMonsterDeathListener     = UnregisterListener<LifecycleServiceProvider::Kind::MonsterDeath>,
+	.isInGame                           = ThIsInGame,
+	.isDebugModeEnabled                 = ThIsDebugModeEnabled,
+	.executeConsoleCommand              = ThExecuteConsoleCommand,
+	.getSessionPolicy                   = ThGetSessionPolicy,
 };
 
 const char* GameplayEventName(L::GameplayEventKind kind) noexcept {
@@ -172,11 +265,41 @@ const char* KindWhat(LifecycleServiceProvider::Kind kind) noexcept {
 
 }
 
-LifecycleServiceProvider::LifecycleServiceProvider()  = default;
-LifecycleServiceProvider::~LifecycleServiceProvider() = default;
+LifecycleServiceProvider::LifecycleServiceProvider() {
+	auto&           state = DevSession();
+	std::lock_guard lock(state.mutex);
+	if (core::Core::Active() == nullptr) {
+		state.standaloneOwner = this;
+	}
+}
+
+LifecycleServiceProvider::~LifecycleServiceProvider() {
+	auto&           state = DevSession();
+	std::lock_guard lock(state.mutex);
+	devSessionHooks_ = {};
+	if (state.standaloneOwner == this) {
+		state.standaloneOwner = nullptr;
+	}
+}
 
 const void* LifecycleServiceProvider::Table() const noexcept {
 	return &g_table;
+}
+
+const void* LifecycleServiceProvider::TableForVersion(uint32_t version) const noexcept {
+	if (version == D2RL::LifecycleService::AbiVersion) {
+		return &g_table;
+	}
+	if (version == D2RL::LifecycleServiceV2::AbiVersion) {
+		return &g_table_v2;
+	}
+	return nullptr;
+}
+
+void LifecycleServiceProvider::SetDevSessionHooks(const DevSessionHooks& hooks) noexcept {
+	auto&           state = DevSession();
+	std::lock_guard lock(state.mutex);
+	devSessionHooks_ = hooks;
 }
 
 Result LifecycleServiceProvider::Register(const D2RL::PluginContext* context, Kind kind, uint32_t gameplayKind,

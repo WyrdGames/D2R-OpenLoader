@@ -164,6 +164,8 @@ int main() {
     const char* byId = "compat.fn.get_namespaced_string_by_id";
     const char* byKey = "compat.fn.resolve_namespaced_string_key";
     check(resolveGameSymbol(byId, OL_SYM_FN, &v, nullptr) == OL_SYM_NOT_FOUND &&
+              resolveGameSymbol("compat.fn.execute_console_command", OL_SYM_FN, &v, nullptr) == OL_SYM_NOT_FOUND &&
+              resolveGameSymbol("compat.fn.set_dev_session_policy", OL_SYM_FN, &v, nullptr) == OL_SYM_NOT_FOUND &&
               resolveGameSymbol("core.fn.tcpip_listener_state", OL_SYM_FN, &v, nullptr) == OL_SYM_NOT_FOUND && v == 9,
           "a compat name is not found before the compat module is bound");
     const HMODULE compat = LoadLibraryW(L"OpenLoaderCompatCore.dll");
@@ -201,6 +203,16 @@ int main() {
     check(resolveGameSymbol("compat.fn.are_saves_idle", OL_SYM_FN, &v, nullptr) == OL_SYM_OK && v &&
               v == areSavesIdle,
           "compat.fn.are_saves_idle");
+    v = 0;
+    const auto execConsole = reinterpret_cast<uintptr_t>(GetProcAddress(compat, "ol_compat_execute_console_command"));
+    check(resolveGameSymbol("compat.fn.execute_console_command", OL_SYM_FN, &v, nullptr) == OL_SYM_OK && v &&
+              v == execConsole,
+          "compat.fn.execute_console_command");
+    v = 0;
+    const auto setDevPolicy = reinterpret_cast<uintptr_t>(GetProcAddress(compat, "ol_compat_set_dev_session_policy"));
+    check(resolveGameSymbol("compat.fn.set_dev_session_policy", OL_SYM_FN, &v, nullptr) == OL_SYM_OK && v &&
+              v == setDevPolicy,
+          "compat.fn.set_dev_session_policy");
     const struct {
         const char* name;
         const char* exportName;
@@ -221,7 +233,10 @@ int main() {
     check(resolveGameSymbol("compat.fn.GetNamespacedStringById", OL_SYM_FN, &v, nullptr) == OL_SYM_NOT_FOUND &&
               resolveGameSymbol("compat.var.get_namespaced_string_by_id", OL_SYM_VAR, &v, nullptr) == OL_SYM_NOT_FOUND &&
               resolveGameSymbol(byId, OL_SYM_VAR, &v, nullptr) == OL_SYM_NOT_FOUND &&
-              resolveGameSymbol("compat.fn.are_saves_idle", OL_SYM_VAR, &v, nullptr) == OL_SYM_NOT_FOUND && v == 9,
+              resolveGameSymbol("compat.fn.are_saves_idle", OL_SYM_VAR, &v, nullptr) == OL_SYM_NOT_FOUND &&
+              resolveGameSymbol("compat.fn.execute_console_command", OL_SYM_VAR, &v, nullptr) == OL_SYM_NOT_FOUND &&
+              resolveGameSymbol("compat.fn.set_dev_session_policy", OL_SYM_VAR, &v, nullptr) == OL_SYM_NOT_FOUND &&
+              v == 9,
           "unknown compat names and non-fn kinds are not found");
     const char* missing = bindCompatSymbols(GetModuleHandleW(L"kernel32.dll"));
     check(missing && std::strcmp(missing, "GetNamespacedStringById") == 0, "a module without the export is named");
@@ -247,7 +262,9 @@ int main() {
     unbindGameSymbols();
     check(resolveGameSymbol("game.fn.alpha", OL_SYM_FN, &v, nullptr) == OL_SYM_NOT_FOUND &&
               resolveGameSymbol(byId, OL_SYM_FN, &v, nullptr) == OL_SYM_NOT_FOUND &&
-              resolveGameSymbol("compat.fn.are_saves_idle", OL_SYM_FN, &v, nullptr) == OL_SYM_NOT_FOUND,
+              resolveGameSymbol("compat.fn.are_saves_idle", OL_SYM_FN, &v, nullptr) == OL_SYM_NOT_FOUND &&
+              resolveGameSymbol("compat.fn.execute_console_command", OL_SYM_FN, &v, nullptr) == OL_SYM_NOT_FOUND &&
+              resolveGameSymbol("compat.fn.set_dev_session_policy", OL_SYM_FN, &v, nullptr) == OL_SYM_NOT_FOUND,
           "after unbind nothing resolves");
     olp_bindings_free(table);
 

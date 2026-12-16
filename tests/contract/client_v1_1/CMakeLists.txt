@@ -13,6 +13,8 @@ set(ol_client_v1_1_headers
   client/world_view.h
   client/client.h
   net.h
+  session_policy.h
+  dev_session.h
   host/backend/ui_ext.h
   host/backend/stash_ui.h
   host/backend/strings_ui.h

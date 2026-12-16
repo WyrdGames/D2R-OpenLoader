@@ -45,6 +45,22 @@ Each script entry:
 | 4 | 64 | name: module name (NUL-padded) |
 | 68 | 72 | sha256: 64 lowercase hex digits of the script content (NUL-padded) |
 
+### Capability bits (`OL_POLICY_CAP_*`)
+
+| Bit | Constant | Meaning |
+|---|---|---|
+| 0 | `OL_POLICY_CAP_PLUGIN_CHANNEL` (`1ULL << 0`) | Server supports the plugin channel (envelope types 1..5). |
+| 1 | `OL_POLICY_CAP_FACTS` (`1ULL << 1`) | Server sends declared-facts frames (envelope type 17). |
+| 2 | `OL_POLICY_CAP_UI_UPDATE` (`1ULL << 2`) | Server may send pushed Lua UI updates (envelope type 18). |
+| 3 | `OL_POLICY_CAP_SCRIPT_RELOAD` (`1ULL << 3`) | Server allows hot-reloading listed scripts while joined. |
+| 4 | `OL_POLICY_CAP_LUA` (`1ULL << 4`) | The v1.1 `OLPX` extension block carries a `LUA` record. |
+| 5 | `OL_POLICY_CAP_ENDPOINTS` (`1ULL << 5`) | The v1.1 `OLPX` extension block carries an `ENDPOINTS` record. |
+| 6 | `OL_POLICY_CAP_DEV_TOOLS` (`1ULL << 6`) | Server operator explicitly enabled client-side dev tools. |
+
+`OL_POLICY_CAP_DEV_TOOLS` defaults **OFF** for production `ServerManaged` servers; dev/staging servers opt in explicitly by setting bit 6. On the client, `JoinSession::serverAllowsDevTools()` fails closed (`false`) whenever disconnected, before a `ServerPolicy` arrives, or when bit 6 is clear. Hosts using `olnet::JoinSession` wire live transitions to the core via `Core::BindJoinSession(session)` (or `JoinSession::setDevToolsPolicyCallback(...)` directly), propagating join, policy-update, and leave transitions to `Core::SetServerPolicyOverride(...)` (offline `OL_SERVICE_NET` serves `OfflineNetTable()`).
+
+`OL_PLUGIN_FLAG_DEV_TOOL` gating runs at plugin activation/load time (skipped when `allowDevTools == 0` or `OL_POLICY_ALLOW_DEV_PLUGINS` is clear); server-managed realms should pass `ol_host_attach_info::sessionPolicy` (`OL_SESSION_MODE_SERVER_MANAGED`, `allowDevTools = 0`) at attach time so dev plugins never load, while a mid-session `d2rgs` join immediately locks down `isDebugModeEnabled` and `executeConsoleCommand` for the duration of the joined session (already-loaded plugins remain loaded until restart/unload). Enforcement against local `OpenLoader.toml` settings (`[core] allow_dev_tools`, `[core] test_harness`) is strictly **tighten-only**: local configuration may disable dev tools when the server permits them, but can never override or weaken a server operator's OFF setting.
+
 ## Trust model
 
 **ServerPolicy trust is local.** The only way a signing key is trusted is when

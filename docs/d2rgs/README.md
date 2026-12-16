@@ -161,7 +161,7 @@ it. A bad frame never ends the join.
 The body states:
 
 - what the server does (`capabilities`: plugin channel, facts, UI update,
-  Lua, endpoints);
+  Lua, endpoints, dev tools);
 - the facts version and the largest frame it accepts;
 - the wire profile echo;
 - the scripts it lists, as `(name, sha256, flags)` entries;
@@ -200,12 +200,41 @@ config.signingSeed = serverSecretSeed;  // 32 bytes, kept on the server
 - it clears the bits only the client may set (`PRESENT`, `VERIFIED`,
   `KEY_TRUSTED`, `EXT_*`);
 - it adds `OL_POLICY_CAP_LUA` and `OL_POLICY_CAP_ENDPOINTS` from the records
-  present;
+  present, and `OL_POLICY_CAP_DEV_TOOLS` (`1ULL << 6`) when
+  `d2rgs::PolicyConfig::allowDevTools` is `true`;
 - it writes the key fingerprint, `hex(SHA-256(publicKey))`;
 - it orders the records with `SIGNATURE` last, and signs.
 
 Without a key, it sends no `SIGNING_KEY` and no `SIGNATURE`. Asking for
 `OL_POLICY_SIGNED` without a key is `OL_ERR_INVALID_ARG`.
+
+**Dev tools (`OL_POLICY_CAP_DEV_TOOLS`).**
+
+- `OL_POLICY_CAP_DEV_TOOLS` (`1ULL << 6`) in `ServerPolicy.capabilities` is the
+  server-operator switch for client-side dev tools (console execution, debug
+  mode, and `OL_PLUGIN_FLAG_DEV_TOOL` plugins).
+- `d2rgs::PolicyConfig::allowDevTools` defaults to `false` so production
+  `ServerManaged` servers keep dev tools off by default. Dev or staging servers
+  opt in explicitly by setting `policy.allowDevTools = true`.
+- On the client, `JoinSession::serverAllowsDevTools()` reflects this bit and
+  fails closed (`false`) whenever the client is disconnected, has not received
+  a `ServerPolicy`, or `OL_POLICY_CAP_DEV_TOOLS` is clear. Calling
+  `Core::BindJoinSession(session)` (or registering
+  `JoinSession::setDevToolsPolicyCallback(...)` directly) propagates join,
+  policy-update, and leave transitions straight to
+  `Core::SetServerPolicyOverride(...)`. Because offline `OL_SERVICE_NET` serves
+  `OfflineNetTable()`, hosts using `olnet::JoinSession` bind it with
+  `Core::BindJoinSession`.
+- `OL_PLUGIN_FLAG_DEV_TOOL` skipping runs at plugin activation/load time (when
+  `allowDevTools == 0` or `OL_POLICY_ALLOW_DEV_PLUGINS` is clear).
+  Server-managed realms should pass `ol_host_attach_info::sessionPolicy`
+  (`OL_SESSION_MODE_SERVER_MANAGED`, `allowDevTools = 0`) at attach time so dev
+  plugins never load, while a mid-session `d2rgs` join immediately locks down
+  `isDebugModeEnabled` and `executeConsoleCommand` for the duration of the
+  joined session (already-loaded plugins remain loaded until restart/unload).
+- Local client configuration (`OpenLoader.toml`) is strictly tighten-only: a
+  client may further restrict or disable dev tools locally, but can never
+  weaken a server operator's OFF setting.
 
 **Keys and trust.**
 

@@ -9,12 +9,52 @@
 #include <openloader/presentation.h>
 #include <openloader/research.h>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstring>
+#include <new>
+#include <vector>
 
 namespace openloader::core {
 
 namespace {
+
+struct OpenServicesRegistry {
+	std::mutex                 mutex;
+	std::vector<OpenServices*> instances;
+};
+
+// Immortal storage prevents static-teardown order issues if an instance outlives module exit.
+OpenServicesRegistry* ServicesRegistry() noexcept {
+	static OpenServicesRegistry* const registry = new (std::nothrow) OpenServicesRegistry();
+	return registry;
+}
+
+ol_session_policy NormalizeSessionPolicy(const ol_session_policy& policy) noexcept {
+	ol_session_policy out {};
+	out.structSize    = OL_SESSION_POLICY_V1_SIZE;
+	out.sessionMode   = policy.sessionMode;
+	out.allowDevTools = policy.allowDevTools != 0u ? 1u : 0u;
+	out.serverManaged = policy.serverManaged != 0u ? 1u : 0u;
+	out.reserved[0]   = 0u;
+	out.reserved[1]   = 0u;
+	out.policyFlags   = out.allowDevTools != 0u ? (policy.policyFlags & OL_POLICY_ALLOW_ALL_DEV) : 0u;
+	return out;
+}
+
+bool IsValidConsoleCommand(const char* command) noexcept {
+	if (command == nullptr) return false;
+	size_t len = 0;
+	bool hasNonWhitespace = false;
+	while (len <= OL_DEV_CONSOLE_COMMAND_MAX && command[len] != '\0') {
+		const char ch = command[len];
+		if (ch != ' ' && ch != '\t' && ch != '\r' && ch != '\n') {
+			hasNonWhitespace = true;
+		}
+		++len;
+	}
+	return len > 0 && len <= OL_DEV_CONSOLE_COMMAND_MAX && hasNonWhitespace;
+}
 
 // Writes one output record under the structSize convention: the caller's bytes are zeroed, the
 // fields are copied and structSize is the number of bytes written.
@@ -187,6 +227,7 @@ bool IsAssignedServiceId(uint32_t serviceId) noexcept {
 	case OL_SERVICE_GAMEPLAY + 11u:
 	case OL_SERVICE_GAMEPLAY + 12u:
 	case OL_SERVICE_RESEARCH:
+	case OL_SERVICE_DEV_SESSION:
 	case OL_SERVICE_UI_EXT:
 	case OL_SERVICE_STASH_UI:
 	case OL_SERVICE_STRINGS_UI:
@@ -225,20 +266,38 @@ OpenServices::OpenServices(const ol_core_api& core, uint32_t phase, LogFn log) :
 		}
 	};
 	renderAudio_.setCoreBindings(bindings);
+	devSessionTable_.structSize            = OL_DEV_SESSION_API_V1_SIZE;
+	devSessionTable_.version               = OL_DEV_SESSION_VERSION;
+	devSessionTable_.isInGame              = DevSessionIsInGame;
+	devSessionTable_.isDebugModeEnabled    = DevSessionIsDebugModeEnabled;
+	devSessionTable_.executeConsoleCommand = DevSessionExecuteConsoleCommand;
+	devSessionTable_.getSessionPolicy      = DevSessionGetSessionPolicy;
+	if (auto* registry = ServicesRegistry(); registry != nullptr) {
+		std::lock_guard lock(registry->mutex);
+		registry->instances.push_back(this);
+	}
 }
 
 OpenServices::~OpenServices() {
+	if (auto* registry = ServicesRegistry(); registry != nullptr) {
+		try {
+			std::lock_guard lock(registry->mutex);
+			auto& instances = registry->instances;
+			instances.erase(std::remove(instances.begin(), instances.end(), this), instances.end());
+		} catch (...) {
+		}
+	}
 	UnbindRenderAudio();
 	uiExt_.Uninstall();
-	if (session_ != nullptr) {
+	if (api::OlSession* session = session_.load(std::memory_order_acquire); session != nullptr) {
 		uiExt_.Unbind(); // waits out the host's calls, which may be running a plugin's
-		session_->onClosePlugin = nullptr;
-		session_->onPluginIdle  = nullptr;
+		session->onClosePlugin = nullptr;
+		session->onPluginIdle  = nullptr;
 	}
 }
 
 void OpenServices::Connect(api::OlSession& session) {
-	session_              = &session;
+	session_.store(&session, std::memory_order_release);
 	session.onClosePlugin = [this](ol_plugin plugin) {
 		uiExt_.ClosePlugin(plugin);
 		uiExt_.RemovePluginPages(plugin);
@@ -316,19 +375,20 @@ void OpenServices::raise(uint64_t target, const ol_event* event) noexcept {
 }
 
 void OpenServices::FireHostEvent(ol_plugin target, const ol_event* event) noexcept {
-	if (session_ == nullptr || event == nullptr || event->structSize < sizeof(ol_event)) return;
+	api::OlSession* session = session_.load(std::memory_order_acquire);
+	if (session == nullptr || event == nullptr || event->structSize < sizeof(ol_event)) return;
 	// The core stamps the sequence, so the event is copied first.
 	alignas(std::max_align_t) unsigned char copy[256];
 	if (event->structSize > sizeof(copy)) return;
 	std::memcpy(copy, event, event->structSize);
 	auto* stamped     = reinterpret_cast<ol_event*>(copy);
 	stamped->source   = ol_plugin {0};
-	stamped->sequence = session_->Events().NextSequence();
+	stamped->sequence = session->Events().NextSequence();
 	try {
 		if (OL_HANDLE_IS_NULL(target)) {
-			session_->Events().Fire(stamped);
+			session->Events().Fire(stamped);
 		} else {
-			session_->Events().FireTo(target, *stamped);
+			session->Events().FireTo(target, *stamped);
 		}
 	} catch (...) {
 	}
@@ -355,12 +415,144 @@ void OpenServices::SetRenderAudioUiThread(std::thread::id thread) noexcept {
 	if (thread != std::thread::id {} && renderAudioThread_.load() != thread) renderAudioThread_.store(thread);
 }
 
+void OpenServices::SetSessionPolicy(const ol_session_policy& policy) noexcept {
+	const ol_session_policy normalized = NormalizeSessionPolicy(policy);
+	std::lock_guard lock(devSessionMutex_);
+	sessionPolicy_ = normalized;
+}
+
+ol_session_policy OpenServices::SessionPolicy() const noexcept {
+	std::lock_guard lock(devSessionMutex_);
+	return sessionPolicy_;
+}
+
+void OpenServices::SetDevSessionCallbacks(const DevSessionCallbacks& callbacks) noexcept {
+	std::lock_guard lock(devSessionMutex_);
+	devSessionCallbacks_ = callbacks;
+}
+
+bool OpenServices::IsUiThread() const noexcept {
+	std::thread::id ui = renderAudioThread_.load();
+	if (ui == std::thread::id {}) {
+		try {
+			std::lock_guard lock(uiThreadMutex_);
+			ui = uiThread_.id;
+		} catch (...) {
+		}
+	}
+	return ui == std::thread::id {} || ui == std::this_thread::get_id();
+}
+
+bool OpenServices::OwnsPlugin(ol_plugin self) const noexcept {
+	const api::OlSession* session = session_.load(std::memory_order_acquire);
+	if (session == nullptr || OL_HANDLE_IS_NULL(self)) return false;
+	try {
+		const auto plugins = session->Plugins();
+		for (const auto& r : plugins) {
+			if (r.handle.value == self.value) return true;
+		}
+	} catch (...) {
+	}
+	return false;
+}
+
+ol_result OpenServices::SnapshotDevSession(ol_plugin self, ol_session_policy* outPolicy,
+                                           DevSessionCallbacks* outCallbacks, bool* outIsUiThread) noexcept {
+	if (OL_HANDLE_IS_NULL(self)) return OL_ERR_INVALID_ARG;
+	auto* registry = ServicesRegistry();
+	if (registry == nullptr) return OL_ERR_UNAVAILABLE;
+	try {
+		std::lock_guard regLock(registry->mutex);
+		OpenServices* target = nullptr;
+		for (OpenServices* candidate : registry->instances) {
+			if (candidate->OwnsPlugin(self)) {
+				target = candidate;
+				break;
+			}
+		}
+		if (target == nullptr) {
+			if (registry->instances.empty()) return OL_ERR_UNAVAILABLE;
+			if (registry->instances.size() != 1u) return OL_ERR_INVALID_ARG;
+			target = registry->instances[0];
+		}
+		// Lock order: registry mutex -> devSessionMutex_, then release before uiThreadMutex_ via IsUiThread().
+		if (outPolicy != nullptr || outCallbacks != nullptr) {
+			std::lock_guard devLock(target->devSessionMutex_);
+			if (outPolicy != nullptr) *outPolicy = target->sessionPolicy_;
+			if (outCallbacks != nullptr) *outCallbacks = target->devSessionCallbacks_;
+		}
+		if (outIsUiThread != nullptr) {
+			*outIsUiThread = target->IsUiThread();
+		}
+		return OL_OK;
+	} catch (...) {
+		return OL_ERR_UNAVAILABLE;
+	}
+}
+
+ol_result OL_CALL OpenServices::DevSessionIsInGame(ol_plugin self, uint8_t* outInGame) OL_NOEXCEPT {
+	if (outInGame == nullptr) return OL_ERR_INVALID_ARG;
+	DevSessionCallbacks cb {};
+	const ol_result rc = SnapshotDevSession(self, nullptr, &cb, nullptr);
+	if (rc != OL_OK) return rc;
+	const bool inGame = cb.isInGame != nullptr ? cb.isInGame(cb.userData) : false;
+	*outInGame        = inGame ? 1u : 0u;
+	return OL_OK;
+}
+
+ol_result OL_CALL OpenServices::DevSessionIsDebugModeEnabled(ol_plugin self, uint8_t* outEnabled) OL_NOEXCEPT {
+	if (outEnabled == nullptr) return OL_ERR_INVALID_ARG;
+	ol_session_policy policy {};
+	DevSessionCallbacks cb {};
+	const ol_result rc = SnapshotDevSession(self, &policy, &cb, nullptr);
+	if (rc != OL_OK) return rc;
+	if (policy.allowDevTools == 0u || (policy.policyFlags & OL_POLICY_ALLOW_DEBUG_MODE) == 0u) {
+		*outEnabled = 0u;
+		return OL_OK;
+	}
+	const bool enabled = cb.isDebugModeEnabled != nullptr ? cb.isDebugModeEnabled(cb.userData) : false;
+	*outEnabled        = enabled ? 1u : 0u;
+	return OL_OK;
+}
+
+ol_result OL_CALL OpenServices::DevSessionExecuteConsoleCommand(ol_plugin self, const char* command) OL_NOEXCEPT {
+	ol_session_policy policy {};
+	DevSessionCallbacks cb {};
+	bool fallbackUiThread = false;
+	const ol_result rc = SnapshotDevSession(self, &policy, &cb, &fallbackUiThread);
+	if (rc != OL_OK) return rc;
+	if (policy.allowDevTools == 0u || (policy.policyFlags & OL_POLICY_ALLOW_CONSOLE_EXEC) == 0u) {
+		return OL_ERR_DENIED;
+	}
+	if (!IsValidConsoleCommand(command)) {
+		return OL_ERR_INVALID_ARG;
+	}
+	const bool onUiThread = cb.isUiThread != nullptr ? cb.isUiThread(cb.userData) : fallbackUiThread;
+	if (!onUiThread) {
+		return OL_ERR_WRONG_THREAD;
+	}
+	if (cb.executeConsoleCommand == nullptr) {
+		return OL_ERR_UNAVAILABLE;
+	}
+	return cb.executeConsoleCommand(cb.userData, command);
+}
+
+ol_result OL_CALL OpenServices::DevSessionGetSessionPolicy(ol_plugin self, ol_session_policy* outPolicy) OL_NOEXCEPT {
+	if (outPolicy == nullptr) return OL_ERR_INVALID_ARG;
+	ol_session_policy policy {};
+	const ol_result rc = SnapshotDevSession(self, &policy, nullptr, nullptr);
+	if (rc != OL_OK) return rc;
+	return WriteRecord(outPolicy, policy);
+}
+
 ServiceTable OpenServices::Find(uint32_t serviceId) const noexcept {
 	switch (serviceId) {
 	case OL_SERVICE_CORE:
 		return {core_, OL_API_VERSION};
 	case OL_SERVICE_NET:
 		return {&OfflineNetTable(), OL_NET_VERSION_1_1};
+	case OL_SERVICE_DEV_SESSION:
+		return {&devSessionTable_, OL_DEV_SESSION_VERSION};
 	case OL_SERVICE_UI:
 		return ui_.HasBackend() ? ServiceTable {ui_.Table(), OL_UI_VERSION} : ServiceTable {};
 	case OL_SERVICE_OVERLAY:

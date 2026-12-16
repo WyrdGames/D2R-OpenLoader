@@ -5,6 +5,7 @@
 
 #include <openloader/api.h>
 #include <openloader/client/ui_ext.h>
+#include <openloader/dev_session.h>
 #include <openloader/net.h>
 #include <openloader/presentation.h>
 
@@ -74,6 +75,12 @@
 #ifndef OPEN_REQUIRED_CAPS
 #define OPEN_REQUIRED_CAPS 0
 #endif
+#ifndef OPEN_DEV_TOOL
+#define OPEN_DEV_TOOL 0
+#endif
+#ifndef OPEN_DEV_PROBE
+#define OPEN_DEV_PROBE 0
+#endif
 
 namespace {
 
@@ -107,6 +114,9 @@ ol_plugin_manifest MakeManifest() {
 	manifest.name         = "Open Fixture";
 	manifest.version      = "1.0.0";
 	manifest.requiredCaps = OPEN_REQUIRED_CAPS;
+#if OPEN_DEV_TOOL
+	manifest.flags |= OL_PLUGIN_FLAG_DEV_TOOL;
+#endif
 #ifdef OPEN_REQUIRES
 	manifest.dependencies    = kDependencies;
 	manifest.dependencyCount = 1;
@@ -313,6 +323,31 @@ void ProbeConfig() {
 }
 #endif
 
+#if OPEN_DEV_TOOL || OPEN_DEV_PROBE
+void ProbeDevSession() {
+	const void* table = nullptr;
+	const ol_result qRes = g_api->queryService(g_self, OL_SERVICE_DEV_SESSION, OL_DEV_SESSION_VERSION, &table);
+	if (OL_FAILED(qRes) || table == nullptr) {
+		Record("opendev:" OPEN_ID ":query=" + std::to_string(qRes));
+		return;
+	}
+	const auto* dev = static_cast<const ol_dev_session_api*>(table);
+	ol_session_policy policy {};
+	policy.structSize = sizeof(policy);
+	const ol_result policyRes = dev->getSessionPolicy(g_self, &policy);
+	uint8_t inGame = 0u;
+	const ol_result inGameRes = dev->isInGame(g_self, &inGame);
+	uint8_t debugEnabled = 0u;
+	const ol_result debugRes = dev->isDebugModeEnabled(g_self, &debugEnabled);
+	const ol_result execRes = dev->executeConsoleCommand(g_self, "fixture.probe");
+	Record("opendev:" OPEN_ID ":query=" + std::to_string(qRes) + ":policy=" + std::to_string(policyRes) + ":"
+	       + std::to_string(policy.sessionMode) + ":" + std::to_string(policy.allowDevTools) + ":"
+	       + std::to_string(policy.serverManaged) + ":" + std::to_string(policy.policyFlags) + ":ingame="
+	       + std::to_string(inGameRes) + ":" + std::to_string(inGame) + ":debug=" + std::to_string(debugRes) + ":"
+	       + std::to_string(debugEnabled) + ":exec=" + std::to_string(execRes));
+}
+#endif
+
 OL_PLUGIN_EXPORT const ol_plugin_manifest* OL_CALL ol_plugin_query(void) OL_NOEXCEPT {
 	if (OPEN_QUERY == 1) {
 		return nullptr;
@@ -374,6 +409,9 @@ OL_PLUGIN_EXPORT ol_result OL_CALL ol_plugin_load(const ol_load_params* params) 
 #endif
 #if OPEN_CONFIG
 	ProbeConfig();
+#endif
+#if OPEN_DEV_TOOL || OPEN_DEV_PROBE
+	ProbeDevSession();
 #endif
 	if (OPEN_LOAD == 1) {
 		return OL_ERR_DENIED;

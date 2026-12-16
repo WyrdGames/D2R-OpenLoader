@@ -2,6 +2,7 @@
 
 #include <openloader/core/services.h>
 #include <openloader/runtime/game_hooks.h>
+#include <openloader/compat/lifecycle_v2.hpp>
 
 #include <D2RLPlugin/lifecycle_events.h>
 
@@ -14,7 +15,15 @@
 
 namespace openloader::runtime {
 
-// LifecycleService v1. One registration vector for all three
+struct DevSessionHooks {
+	void* userData = nullptr;
+	bool (*isInGame)(void* userData) noexcept = nullptr;
+	bool (*isDebugModeEnabled)(void* userData) noexcept = nullptr;
+	bool (*executeConsoleCommand)(void* userData, const char* command) noexcept = nullptr;
+	bool (*getSessionPolicy)(void* userData, D2RL::Lifecycle::SessionPolicy* out) noexcept = nullptr;
+};
+
+// LifecycleService v1/v2. One registration vector for all three
 // listener kinds, one handle counter, one registration mutex.
 class LifecycleServiceProvider final : public core::ServiceProvider {
 public:
@@ -24,6 +33,11 @@ public:
 	[[nodiscard]] D2RL::ServiceId Id() const noexcept override { return D2RL::ServiceId::Lifecycle; }
 	[[nodiscard]] uint32_t Version() const noexcept override { return D2RL::LifecycleService::AbiVersion; }
 	[[nodiscard]] const void* Table() const noexcept override;
+	[[nodiscard]] bool SupportsVersion(uint32_t version) const noexcept override {
+		return version == D2RL::LifecycleService::AbiVersion || version == D2RL::LifecycleServiceV2::AbiVersion;
+	}
+	[[nodiscard]] const void* TableForVersion(uint32_t version) const noexcept override;
+	void SetDevSessionHooks(const DevSessionHooks& hooks) noexcept;
 
 	// PublishOwnerLifecycleListeners, QuiesceOwnerLifecycleListeners
 	// FinalizeOwnerLifecycleListeners.
@@ -129,6 +143,9 @@ private:
 	// Starts at 1 like the reference session generation, so
 	// the first game is session 2 in both.
 	std::atomic<uint64_t> session_ {1};
+	DevSessionHooks       devSessionHooks_ {};
+
+	friend struct DevSessionBridge;
 };
 
 }
