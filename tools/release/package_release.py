@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Package and verify the OpenLoader release: OpenLoader.zip, OpenLoader-SDK.zip and SHA256SUMS.txt."""
+"""Package and verify the OpenLoader release: OpenLoader.zip and SHA256SUMS.txt."""
 
 from __future__ import annotations
 
@@ -22,9 +22,8 @@ import scrub  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 RUNTIME_ZIP = "OpenLoader.zip"
-SDK_ZIP = "OpenLoader-SDK.zip"
 SUMS_FILE = "SHA256SUMS.txt"
-ARCHIVES = (RUNTIME_ZIP, SDK_ZIP)
+ARCHIVES = (RUNTIME_ZIP,)
 SAMPLE_CONFIG = "tools/release/sample/OpenLoader.toml"
 # Never named OpenLoader.toml, so extracting a newer release cannot overwrite a user's settings.
 CONFIG_MEMBER = "OpenLoader.toml.example"
@@ -49,21 +48,28 @@ class Binary:
     archive: str
     required: bool
     folder: str = ""
+    fallback_subdirs: tuple[str, ...] = ()
 
     @property
     def member(self) -> str:
         return f"{self.folder}/{self.name}" if self.folder else self.name
 
+    @property
+    def candidate_subdirs(self) -> tuple[str, ...]:
+        return (self.build_subdir,) + self.fallback_subdirs
+
 
 # Paths follow each target's CMAKE_CURRENT_BINARY_DIR in a single-config (Ninja) build.
 BINARIES = (
     Binary("OpenLoaderCore.dll", "core/compose", RUNTIME_ZIP, True),
-    Binary("OpenLoaderCompatCore.dll", "compat/d2rcore", RUNTIME_ZIP, False),
+    Binary("OpenLoaderCompatCore.dll", "compat/d2rcore", RUNTIME_ZIP, False, fallback_subdirs=("host", "bin", "host/bin")),
     Binary("openloader-dump.exe", "core/host", RUNTIME_ZIP, True),
     Binary("ol_mapper_launch.exe", "compat/mapper", RUNTIME_ZIP, True),
     Binary("ol_tls_host.dll", "compat/mapper", RUNTIME_ZIP, True),
     Binary("openloader-lua.dll", "plugins/openloader-lua", RUNTIME_ZIP, True, "plugins"),
-    Binary("ol_fakehost.exe", "tests/fakegame", SDK_ZIP, False),
+    Binary("ol_private_host.dll", "host", RUNTIME_ZIP, False, fallback_subdirs=("bin", "host/bin")),
+    Binary("ol_private_launch.exe", "host", RUNTIME_ZIP, False, fallback_subdirs=("bin", "host/bin")),
+    Binary("ol_fakehost.exe", "tests/fakegame", RUNTIME_ZIP, False),
 )
 
 
@@ -84,23 +90,20 @@ OPTIONAL_LEGAL = ("COPYING",)
 
 LAYOUTS = {
     RUNTIME_ZIP: Layout(
-        files=LEGAL,
-        optional_files=OPTIONAL_LEGAL,
-        trees=("docs/user", "docs/integration", "docs/d2rgs", "data"),
-        optional_trees=(),
+        files=LEGAL + ("sdk/include/openloader/LICENSE",),
+        optional_files=OPTIONAL_LEGAL + ("bindings/d2r-91923-clean.toml", "data-builds.toml"),
+        trees=(
+            "docs/user", "docs/integration", "docs/d2rgs", "data",
+            "sdk/include/openloader", "sdk/docs", "samples", "tests/conformance/gameplay", "backend/server_ref",
+        ),
+        optional_trees=("sdk/cmake",),
         renamed=(("README.md", GUIDE), (CONFIG_MEMBER, SAMPLE_CONFIG))
         + tuple((name, f"{SCRIPTS_DIR}/{name}") for name in SCRIPTS),
     ),
-    SDK_ZIP: Layout(
-        files=LEGAL + ("sdk/include/openloader/LICENSE",),
-        optional_files=OPTIONAL_LEGAL,
-        trees=("sdk/include/openloader", "sdk/docs", "samples", "tests/conformance/gameplay", "backend/server_ref"),
-        optional_trees=("sdk/cmake",),
-    ),
 }
 
-DENY_SEGMENTS = ("manifests", "private")
-DENY_NAMES = ("fakegame*", "d2r.exe")
+DENY_SEGMENTS = ("manifests", "private", "evidence", "oracle", "parity", "anchors", "scan-runs", "owner-manifests")
+DENY_NAMES = ("fakegame*", "d2r.exe", "d2r-*.exe", "*parity_driver*", "gen_clean91923_patches.py")
 DENY_SUFFIXES = (".pdb", ".exp", ".lib", ".ilk", ".obj", ".idb", ".i64", ".dmp", ".map", ".pyc")
 PACKER_SECTION_RULES = tuple(r for r in scrub.PUBLIC_RULES if r.id == "PACKER-SECTION")
 SUMS_LINE = re.compile(r"([0-9a-f]{64})  (\S+)")
@@ -486,14 +489,15 @@ def denylist_problem(name: str) -> Optional[str]:
     parts = PurePosixPath(name).parts
     lower = [p.lower() for p in parts]
     for segment in DENY_SEGMENTS:
-        if segment in lower:
+        if segment.lower() in lower:
             return f"denied path segment '{segment}'"
     for pattern in DENY_NAMES:
-        if any(fnmatch.fnmatchcase(part, pattern) for part in lower):
+        pattern_lower = pattern.lower()
+        if any(fnmatch.fnmatchcase(part, pattern_lower) for part in lower):
             return f"denied name '{pattern}'"
     base = lower[-1]
     for suffix in DENY_SUFFIXES:
-        if base.endswith(suffix):
+        if base.endswith(suffix.lower()):
             return f"denied file type '{suffix}'"
     return None
 
@@ -611,11 +615,15 @@ def collect_sources(repo: Path, rev: str, tree: dict, archive: str) -> dict:
 def collect_binaries(build_dir: Path, archive: str, allow_missing_binaries: bool) -> dict:
     members = {}
     for binary in binaries_for(archive):
-        path = build_dir / binary.build_subdir / binary.name
-        if path.is_file():
-            members[binary.member] = path.read_bytes()
+        found = next(
+            (p for subdir in binary.candidate_subdirs if (p := build_dir / subdir / binary.name).is_file()),
+            None,
+        )
+        if found is not None:
+            members[binary.member] = found.read_bytes()
         elif binary.required and not allow_missing_binaries:
-            raise ReleaseError(f"{archive}: required binary {binary.name} is missing (expected {path})")
+            expected = build_dir / binary.build_subdir / binary.name
+            raise ReleaseError(f"{archive}: required binary {binary.name} is missing (expected {expected})")
         elif binary.required:
             print(f"package_release: dry run, skipping missing {binary.name}", file=sys.stderr)
     return members
@@ -642,7 +650,7 @@ def sha256_hex(data: bytes) -> str:
 def package(
     build_dir: Path, out_dir: Path, repo: Path = REPO_ROOT, rev: str = "HEAD", allow_missing_binaries: bool = False
 ) -> dict:
-    """Write both ZIPs and SHA256SUMS.txt into out_dir; return {file name: sha256}."""
+    """Write OpenLoader.zip and SHA256SUMS.txt into out_dir; return {file name: sha256}."""
     tree = read_tree(repo, rev)
     blobs = {}
     for archive in ARCHIVES:
@@ -705,11 +713,15 @@ def _verify_members(archive: str, zf: zipfile.ZipFile, allow_missing_binaries: b
 
 
 def verify(out_dir: Path, allow_missing_binaries: bool = False) -> list:
-    """Check SHA256SUMS.txt and every member of both ZIPs; return the problems found."""
+    """Check SHA256SUMS.txt and every member of OpenLoader.zip; return the problems found."""
     sums_path = out_dir / SUMS_FILE
     if not sums_path.is_file():
         return [f"{sums_path}: missing"]
     sums, problems = parse_sums(sums_path.read_text(encoding="ascii", errors="replace"))
+    expected_archives = set(ARCHIVES)
+    for entry in sorted(out_dir.iterdir(), key=lambda p: p.name):
+        if entry.is_file() and entry.name.lower().endswith(".zip") and entry.name not in expected_archives:
+            problems.append(f"{entry.name}: unexpected archive in release directory")
     for archive in ARCHIVES:
         path = out_dir / archive
         if not path.is_file():
@@ -726,7 +738,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     p = argparse.ArgumentParser(prog="package_release.py", description=__doc__)
     p.add_argument("--verify", metavar="OUT_DIR", type=Path, help="verify a packaged release directory and exit")
     p.add_argument("--build-dir", type=Path, help="CMake build directory holding the Windows binaries")
-    p.add_argument("--out-dir", type=Path, help="directory to write the ZIPs and SHA256SUMS.txt into")
+    p.add_argument("--out-dir", type=Path, help="directory to write OpenLoader.zip and SHA256SUMS.txt into")
     p.add_argument("--repo", type=Path, default=REPO_ROOT, help="repository root (default: this checkout)")
     p.add_argument("--rev", default="HEAD", help="git revision whose committed files are packaged (default: HEAD)")
     p.add_argument(
