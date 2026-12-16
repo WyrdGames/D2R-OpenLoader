@@ -3,6 +3,7 @@
 
 #include "core_loader.h"
 #include "ol_mapper/cli.h"
+#include "ol_mapper/cmdline_hook.h"
 #include "ol_mapper/exit_hook.h"
 #include "ol_mapper/game_data.h"
 #include "ol_mapper/handoff.h"
@@ -17,7 +18,6 @@
 
 #include <openloader/host/attach.h>
 
-#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -111,6 +111,51 @@ std::string failureText(const char* headline, const std::string& detail) {
     return std::string(headline) + "\nReason: " + detail;
 }
 
+struct LogFileGuard {
+    Logger& logger;
+
+    explicit LogFileGuard(Logger& l) : logger(l) {}
+    LogFileGuard(const LogFileGuard&) = delete;
+    LogFileGuard& operator=(const LogFileGuard&) = delete;
+    ~LogFileGuard() { close(); }
+
+    void open(const std::string& utf8Path) {
+        close();
+        if (utf8Path.empty()) return;
+        g_logFile = openLogFile(utf8Path);
+        if (g_logFile) logger.setOutput(g_logFile);
+    }
+
+    void close() {
+        if (g_logFile) {
+            logger.setOutput(stderr);
+            std::fclose(g_logFile);
+            g_logFile = nullptr;
+        }
+    }
+};
+
+struct MappedImageGuard {
+    MappedImage& image;
+    const ParsedImage& parsed;
+
+    MappedImageGuard(MappedImage& imgRef, const ParsedImage& parsedRef) : image(imgRef), parsed(parsedRef) {}
+    MappedImageGuard(const MappedImageGuard&) = delete;
+    MappedImageGuard& operator=(const MappedImageGuard&) = delete;
+    ~MappedImageGuard() {
+        if (image.base) freeMappedImage(image, parsed);
+    }
+};
+
+struct CommandLineHookGuard {
+    CommandLineHook& hook;
+
+    explicit CommandLineHookGuard(CommandLineHook& hookRef) : hook(hookRef) {}
+    CommandLineHookGuard(const CommandLineHookGuard&) = delete;
+    CommandLineHookGuard& operator=(const CommandLineHookGuard&) = delete;
+    ~CommandLineHookGuard() { removeCommandLineHook(hook); }
+};
+
 } // namespace
 
 struct ShutdownContext {
@@ -158,13 +203,14 @@ static int onBeforeMappedExit(uint32_t exitCode, void* ctx) {
 
 int runLauncher(const std::vector<std::string>& argvUtf8) {
     auto& log = globalLogger();
+    LogFileGuard logGuard(log);
 
     std::vector<const char*> argv;
     argv.reserve(argvUtf8.size());
     for (const auto& a : argvUtf8) argv.push_back(a.c_str());
 
-    // Known before parsing succeeds, so a usage error honours it too.
-    const bool noDialogs = std::find(argvUtf8.begin(), argvUtf8.end(), "--no-dialogs") != argvUtf8.end();
+    const CliLogPreScan preScan = preScanCliLogging(static_cast<int>(argv.size()), argv.data());
+    const bool noDialogs = preScan.noDialogs;
     auto fatal = [noDialogs](int code, const std::string& message) {
         reportFatalError(noDialogs, kFatalTitle, message);
         return code;
@@ -172,15 +218,36 @@ int runLauncher(const std::vector<std::string>& argvUtf8) {
     auto fatalPreflight = [&fatal](const PreflightFailure& f) { return fatal(f.exitCode, formatPreflightError(f)); };
 
     CliArgs args = parseCli(static_cast<int>(argv.size()), argv.data());
-    if (!args.valid)
-        return fatal(kExitUsage, args.errorMsg + "\n\nRun ol_mapper_launch --help to list every option.");
     if (args.helpRequested) {
         std::fputs(cliUsage(), stdout);
         return kExitOk;
     }
 
+    // Relative arguments mean the folder the user launched from, not --game-dir, which is entered later.
+    std::error_code cwdEc;
+    const fs::path originalCwd = fs::current_path(cwdEc);
+
+    if (!args.valid) {
+        if (!preScan.logPath.empty()) {
+            std::string logPath = preScan.logPath;
+            if (!cwdEc) {
+                const fs::path p = pathFromUtf8(logPath);
+                if (p.is_relative()) logPath = pathToUtf8((originalCwd / p).lexically_normal());
+            }
+            logGuard.open(logPath);
+        }
+        return fatal(kExitUsage, args.errorMsg + "\n\nRun ol_mapper_launch --help to list every option.");
+    }
+
     if (noDialogs)
         SetEnvironmentVariableW(L"OPENLOADER_NO_DIALOGS", L"1");
+
+    if (cwdEc)
+        return fatal(kExitUsage, failureText("OpenLoader cannot read the current folder.", cwdEc.message()));
+    resolveCliPaths(args, originalCwd);
+
+    if (!args.logPath.empty())
+        logGuard.open(args.logPath);
 
     // Resolved first: alignProcessIdentity makes GetModuleFileNameW(NULL) name the game image.
     const auto launcherDirResolved = launcherDirectory();
@@ -190,17 +257,6 @@ int runLauncher(const std::vector<std::string>& argvUtf8) {
                                                     std::to_string(GetLastError()) + ")"));
     const std::string launcherDir = *launcherDirResolved;
 
-    // Relative arguments mean the folder the user launched from, not --game-dir, which is entered later.
-    std::error_code cwdEc;
-    const fs::path originalCwd = fs::current_path(cwdEc);
-    if (cwdEc)
-        return fatal(kExitUsage, failureText("OpenLoader cannot read the current folder.", cwdEc.message()));
-    resolveCliPaths(args, originalCwd);
-
-    if (!args.logPath.empty()) {
-        g_logFile = openLogFile(args.logPath);
-        if (g_logFile) log.setOutput(g_logFile);
-    }
     log.log(LogLevel::Info, "launcher folder: %s", launcherDir.c_str());
 
     HandoffProfile* profile = nullptr;
@@ -259,22 +315,42 @@ int runLauncher(const std::vector<std::string>& argvUtf8) {
         return fatalPreflight({PreflightError::MissingImage, kExitValidation, args.imagePath,
                                "not a usable 64-bit executable: " + vr.diagnostic});
 
-    const std::string manifestPath =
-        args.manifestPath.empty() ? pathToUtf8(pathFromUtf8(args.imagePath).parent_path() / "manifest")
-                                  : args.manifestPath;
+    ManifestResolveOptions manifestOpts;
+    manifestOpts.imagePathUtf8 = args.imagePath;
+    manifestOpts.explicitManifestPathUtf8 = args.manifestPath;
+    manifestOpts.launcherDirUtf8 = launcherDir;
+    manifestOpts.userCacheBaseUtf8 = defaultUserManifestCacheDir();
+    manifestOpts.profile = profile;
 
-    std::string parseErr;
-    auto manifest = parseManifest(manifestPath, parseErr);
-    if (!parseErr.empty())
-        return fatalPreflight({PreflightError::Manifest, kExitManifestParse, manifestPath, parseErr});
+    const ResolvedManifest resolved =
+        resolveAndValidateManifest(fileData.data(), fileData.size(), img, manifestOpts);
+    if (!resolved.ok) {
+        const PreflightError kind =
+            resolved.isImageMismatch ? PreflightError::ImageMismatch : PreflightError::Manifest;
+        return fatalPreflight({kind, resolved.exitCode, resolved.subject, resolved.diagnostic});
+    }
 
+    const std::string& manifestPath = resolved.manifestPath;
+    const ManifestData& manifest = resolved.manifest;
+    const ImageGuardResult& igr = resolved.guard;
     const std::string imageKey = hostImageKey(manifest, profile);
-    auto igr = validateImageGuard(fileData.data(), fileData.size(), img, manifest, imageKey);
-    if (!igr.ok)
-        return fatalPreflight({PreflightError::ImageMismatch, igr.exitCode, args.imagePath, igr.diagnostic});
 
+    if (resolved.generated) {
+        log.log(LogLevel::Info, "auto-generated identity manifest: path=%s key=%s sha256=%s",
+                manifestPath.c_str(), imageKey.c_str(), igr.computedHash.c_str());
+    } else if (resolved.regenerated) {
+        log.log(LogLevel::Info, "regenerated identity manifest: path=%s sha256=%s -> %s key=%s -> %s",
+                manifestPath.c_str(), resolved.previousSha256.c_str(), igr.computedHash.c_str(),
+                resolved.previousImageKey.c_str(), imageKey.c_str());
+    }
+
+    log.log(LogLevel::Info, "manifest validated: path=%s key=%s sha256=%s entries=%zu",
+            manifestPath.c_str(), imageKey.c_str(), igr.computedHash.c_str(), manifest.entryCount);
     log.log(LogLevel::Info, "image validated: %s (SHA-256: %s, key: %s%s)", args.imagePath.c_str(),
             igr.computedHash.c_str(), imageKey.c_str(), profile ? "" : ", from the hash-pinned manifest");
+
+    const std::string gameCmdLine = formatGameCommandLine(args.imagePath, args.modName, args.gameArgs);
+    log.log(LogLevel::Info, "game command line: %s", gameCmdLine.c_str());
 
     if (args.dryRun) {
         log.log(LogLevel::Info, "dry-run: validation passed");
@@ -289,27 +365,33 @@ int runLauncher(const std::vector<std::string>& argvUtf8) {
     if (!gameRoot.empty()) log.log(LogLevel::Info, "game dir: %s", gameRoot.c_str());
 
     auto mr = mapImageFile(fileRes.file, img, profile);
-    if (!mr.ok) {
-        if (mr.image.base) freeMappedImage(mr.image, img);
+    MappedImageGuard mappedGuard(mr.image, img);
+    if (!mr.ok)
         return fatal(mr.exitCode, failureText("OpenLoader could not map the game executable.", mr.diagnostic));
-    }
 
     log.log(LogLevel::Info, "image mapped at %p", mr.image.base);
 
     // Before loadCore: plugins load during attach and must already see the image as GetModuleHandleW(NULL).
     auto idRes = alignProcessIdentity(mr.image);
-    if (!idRes.ok) {
-        freeMappedImage(mr.image, img);
+    if (!idRes.ok)
         return fatal(idRes.exitCode, failureText("OpenLoader could not hand the process over to the game.",
                                                  idRes.diagnostic));
+
+    CommandLineHook cmdHook;
+    CommandLineHookGuard cmdHookGuard(cmdHook);
+    if (!installCommandLineHook(mr.image.base, mr.image.sizeOfImage, img, gameCmdLine, cmdHook)) {
+        log.log(LogLevel::Error, "failed to install command-line hook");
+        return fatal(kExitIdentity,
+                     failureText("OpenLoader could not forward command-line arguments to the game.",
+                                 "failed to install command-line hook"));
     }
+    log.log(LogLevel::Info, "installed command-line hook (%zu slot(s), PEB %s)",
+            cmdHook.patched.size(), cmdHook.pebPatched ? "patched" : "unchanged");
 
     auto cr = loadCore(launcherDir);
-    if (!cr.ok) {
-        freeMappedImage(mr.image, img);
+    if (!cr.ok)
         return fatalPreflight({PreflightError::CoreLoad, cr.exitCode,
                                pathToUtf8(pathFromUtf8(launcherDir) / "OpenLoaderCore.dll"), cr.diagnostic});
-    }
 
     uint32_t coreVer = cr.module.getVersion();
     uint32_t ifaceVer = (OL_HOST_ATTACH_INTERFACE_VERSION < coreVer)
@@ -335,7 +417,6 @@ int runLauncher(const std::vector<std::string>& argvUtf8) {
     if (profile && profile->populateAttachInfo) {
         if (profile->populateAttachInfo(&info, profile->context) != 0) {
             unloadCore(cr.module);
-            freeMappedImage(mr.image, img);
             return fatal(kExitCoreAttach, "OpenLoader could not start: the handoff profile's populateAttachInfo failed.");
         }
     }
@@ -354,7 +435,6 @@ int runLauncher(const std::vector<std::string>& argvUtf8) {
     int32_t attachResult = cr.module.attach(&info, &services, &callbacks);
     if (attachResult != OL_OK) {
         unloadCore(cr.module);
-        freeMappedImage(mr.image, img);
         return fatal(kExitCoreAttach, failureText("OpenLoaderCore.dll refused to attach.",
                                                   "ol_host_attach returned " + std::to_string(attachResult)));
     }
@@ -374,7 +454,8 @@ int runLauncher(const std::vector<std::string>& argvUtf8) {
     int result = reinterpret_cast<PeEntryFn>(entryPoint)();
 
     removeExitProcessHook(exitHook);
-    shutdownCtx.finish(/*unmapImage=*/true);
+    // Defer unmapping to mappedGuard so cmdHookGuard restores IAT slots while the image is still mapped.
+    shutdownCtx.finish(/*unmapImage=*/false);
 
     return result;
 }
