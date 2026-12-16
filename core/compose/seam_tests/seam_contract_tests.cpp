@@ -107,7 +107,8 @@ void structSizeGrowth() {
     static_assert(offsetof(ol_host_attach_info, manifestBuffers) == 96u);
     static_assert(offsetof(ol_host_attach_info, manifestBufferCount) == 104u);
     static_assert(offsetof(ol_host_attach_info, reserved1) == 108u);
-    static_assert(sizeof(ol_host_attach_info) == 112u);
+    static_assert(offsetof(ol_host_attach_info, sessionPolicy) == 112u);
+    static_assert(sizeof(ol_host_attach_info) == 120u);
     static_assert(offsetof(ol_host_manifest_buffer, name) == 0u);
     static_assert(offsetof(ol_host_manifest_buffer, bytes) == 8u);
     static_assert(offsetof(ol_host_manifest_buffer, byteLength) == 16u);
@@ -131,13 +132,17 @@ void structSizeGrowth() {
     // Appended host-info fields are optional: v1, a partial tail and the full struct are all accepted.
     constexpr size_t kPartialInfo = offsetof(ol_host_attach_info, gameBuild) + sizeof(const char*);
     constexpr size_t kPreBufferInfo = offsetof(ol_host_attach_info, manifestBuffers);
-    for (const size_t size : {size_t{OL_HOST_ATTACH_INFO_V1_SIZE}, kPartialInfo, kPreBufferInfo, sizeof(ol_host_attach_info)}) {
+    constexpr size_t kPrePolicyInfo = offsetof(ol_host_attach_info, sessionPolicy);
+    for (const size_t size :
+         {size_t{OL_HOST_ATTACH_INFO_V1_SIZE}, kPartialInfo, kPreBufferInfo, kPrePolicyInfo, sizeof(ol_host_attach_info)}) {
         HostInput input;
         input.info.structSize = static_cast<uint32_t>(size);
         CHECK(input.check() == OL_OK);
         CHECK(OL_STRUCT_HAS_FIELD(&input.info, ol_host_attach_info, gameVersion) == (size >= kPartialInfo));
         CHECK(OL_STRUCT_HAS_FIELD(&input.info, ol_host_attach_info, dataBuildNumber) == (size >= kPreBufferInfo));
-        CHECK(OL_STRUCT_HAS_FIELD(&input.info, ol_host_attach_info, manifestBuffers) == (size == sizeof(ol_host_attach_info)));
+        CHECK(OL_STRUCT_HAS_FIELD(&input.info, ol_host_attach_info, manifestBuffers) == (size >= kPrePolicyInfo));
+        CHECK(OL_STRUCT_HAS_FIELD(&input.info, ol_host_attach_info, sessionPolicy) ==
+              (size == sizeof(ol_host_attach_info)));
     }
 
     // reserved0 must be 0 when included in structSize, and ignored when structSize stops before it.
@@ -506,6 +511,92 @@ void manifestBufferRules() {
     cut.info.manifestBuffers = good;
     cut.info.manifestBufferCount = 2u;
     CHECK(cut.check() == OL_ERR_INVALID_ARG);
+}
+
+void sessionPolicyRules() {
+    const auto withPolicy = [](const ol_session_policy* policy,
+                               uint32_t infoSize = static_cast<uint32_t>(sizeof(ol_host_attach_info))) {
+        HostInput in;
+        in.info.structSize = infoSize;
+        in.info.sessionPolicy = policy;
+        return in.check();
+    };
+
+    CHECK(withPolicy(nullptr) == OL_OK);
+
+    const ol_session_policy spAllowed{
+        OL_SESSION_POLICY_V1_SIZE, OL_SESSION_MODE_SINGLE_PLAYER, 1u, 0u, {0u, 0u}, OL_POLICY_ALLOW_ALL_DEV};
+    const ol_session_policy spDenied{
+        OL_SESSION_POLICY_V1_SIZE, OL_SESSION_MODE_SINGLE_PLAYER, 0u, 0u, {0u, 0u}, 0u};
+    const ol_session_policy lanHost{
+        OL_SESSION_POLICY_V1_SIZE, OL_SESSION_MODE_LAN_HOST, 1u, 0u, {0u, 0u}, OL_POLICY_ALLOW_CONSOLE_EXEC};
+    const ol_session_policy serverDenied{
+        OL_SESSION_POLICY_V1_SIZE, OL_SESSION_MODE_SERVER_MANAGED, 0u, 1u, {0u, 0u}, 0u};
+    const ol_session_policy serverAllowed{
+        OL_SESSION_POLICY_V1_SIZE, OL_SESSION_MODE_SERVER_MANAGED, 1u, 1u, {0u, 0u},
+        OL_POLICY_ALLOW_DEBUG_MODE | OL_POLICY_ALLOW_DEV_PLUGINS};
+    CHECK(withPolicy(&spAllowed) == OL_OK);
+    CHECK(withPolicy(&spDenied) == OL_OK);
+    CHECK(withPolicy(&lanHost) == OL_OK);
+    CHECK(withPolicy(&serverDenied) == OL_OK);
+    CHECK(withPolicy(&serverAllowed) == OL_OK);
+
+    struct GrownPolicy { ol_session_policy v1; uint64_t futureField; } grownPolicy{spAllowed, 42u};
+    grownPolicy.v1.structSize = static_cast<uint32_t>(sizeof(GrownPolicy));
+    CHECK(withPolicy(&grownPolicy.v1) == OL_OK);
+
+    ol_session_policy shortZero = spAllowed;
+    shortZero.structSize = 0u;
+    CHECK(withPolicy(&shortZero) == OL_ERR_BAD_STRUCT_SIZE);
+    ol_session_policy shortByOne = spAllowed;
+    shortByOne.structSize = OL_SESSION_POLICY_V1_SIZE - 1u;
+    CHECK(withPolicy(&shortByOne) == OL_ERR_BAD_STRUCT_SIZE);
+
+    // Older structSize before sessionPolicy ignores the pointer even if invalid.
+    CHECK(withPolicy(&shortZero, static_cast<uint32_t>(offsetof(ol_host_attach_info, sessionPolicy))) == OL_OK);
+    CHECK(withPolicy(&shortZero, static_cast<uint32_t>(sizeof(ol_host_attach_info) - 1u)) == OL_OK);
+
+    for (const uint32_t mode : {3u, 0xFFFFFFFFu}) {
+        ol_session_policy bad = spAllowed;
+        bad.sessionMode = mode;
+        CHECK(withPolicy(&bad) == OL_ERR_INVALID_ARG);
+    }
+
+    for (const uint8_t badBool : {uint8_t{2}, uint8_t{255}}) {
+        ol_session_policy badAllow = spAllowed;
+        badAllow.allowDevTools = badBool;
+        CHECK(withPolicy(&badAllow) == OL_ERR_INVALID_ARG);
+
+        ol_session_policy badManaged = spAllowed;
+        badManaged.serverManaged = badBool;
+        CHECK(withPolicy(&badManaged) == OL_ERR_INVALID_ARG);
+    }
+
+    ol_session_policy badReserved0 = spAllowed;
+    badReserved0.reserved[0] = 1u;
+    CHECK(withPolicy(&badReserved0) == OL_ERR_INVALID_ARG);
+
+    ol_session_policy badReserved1 = spAllowed;
+    badReserved1.reserved[1] = 1u;
+    CHECK(withPolicy(&badReserved1) == OL_ERR_INVALID_ARG);
+
+    for (const uint32_t badFlags : {0x8u, OL_POLICY_ALLOW_ALL_DEV | 0x80000000u}) {
+        ol_session_policy bad = spAllowed;
+        bad.policyFlags = badFlags;
+        CHECK(withPolicy(&bad) == OL_ERR_INVALID_ARG);
+    }
+
+    ol_session_policy serverModeLocalFlag = serverDenied;
+    serverModeLocalFlag.serverManaged = 0u;
+    CHECK(withPolicy(&serverModeLocalFlag) == OL_ERR_INVALID_ARG);
+
+    ol_session_policy spModeServerFlag = spDenied;
+    spModeServerFlag.serverManaged = 1u;
+    CHECK(withPolicy(&spModeServerFlag) == OL_ERR_INVALID_ARG);
+
+    ol_session_policy lanModeServerFlag = lanHost;
+    lanModeServerFlag.serverManaged = 1u;
+    CHECK(withPolicy(&lanModeServerFlag) == OL_ERR_INVALID_ARG);
 }
 
 // ---- Schema v2 entry rules ----------------------------------------------------
@@ -1057,6 +1148,7 @@ int main() {
         {"freeze-4 [LH-22] image identity", &imageIdentityLh22},
         {"attach input rules", &attachInputRules},
         {"host manifest buffer rules", &manifestBufferRules},
+        {"host session policy rules", &sessionPolicyRules},
         {"schema-v2 entry rules", &manifestEntryRules},
         {"[LH-01][LH-02] chain order and admission", &chainOrderLh01Lh02},
         {"[LH-03] chain query shape", &chainQueryShapeLh03},

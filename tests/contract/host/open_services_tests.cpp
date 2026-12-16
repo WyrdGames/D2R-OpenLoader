@@ -8,12 +8,15 @@
 #include <openloader/api/ol_dispatch.h>
 #include <openloader/client/ui_ext.h>
 #include <openloader/client/client.h>
+#include <openloader/core/session_policy.h>
+#include <openloader/dev_session.h>
 #include <openloader/host/backend/render_audio.h>
 #include <openloader/gameplay.h>
 #include <openloader/hooks.h>
 #include <openloader/net.h>
 #include <openloader/presentation.h>
 #include <openloader/research.h>
+#include <openloader/session_policy.h>
 
 #include <atomic>
 #include <chrono>
@@ -203,6 +206,8 @@ void TestUnknownServiceIds() {
 	CHECK(Query(services, OL_SERVICE_OVERLAY, OL_MAKE_VERSION(2, 0)) == OL_ERR_UNSUPPORTED_VERSION);
 	CHECK(Query(services, OL_SERVICE_NET, OL_NET_VERSION_1_1) == OL_OK);
 	CHECK(Query(services, OL_SERVICE_NET, OL_MAKE_VERSION(2, 0)) == OL_ERR_UNSUPPORTED_VERSION);
+	CHECK(Query(services, OL_SERVICE_DEV_SESSION, OL_DEV_SESSION_VERSION) == OL_OK);
+	CHECK(Query(services, OL_SERVICE_DEV_SESSION, OL_MAKE_VERSION(2, 0)) == OL_ERR_UNSUPPORTED_VERSION);
 }
 
 // Without a backend the UI tables are UNSUPPORTED, as presentation.h promises.
@@ -1342,6 +1347,371 @@ void TestRenderEventsReachSession() {
 	g_aspect = nullptr;
 }
 
+void TestDevSessionQueryAndPolicy() {
+	openloader::api::OlSession session;
+	OpenServices services(session.Table(), session.Phase());
+	session.onQueryService = [&services](ol_plugin, uint32_t id, uint32_t minVersion, const void** out) {
+		return services.Query(id, minVersion, out);
+	};
+
+	CHECK(services.Capabilities() == OL_CAP_OVERLAY);
+
+	const ol_plugin self {101};
+	const void* rawTable = nullptr;
+	CHECK(session.Table().queryService(self, OL_SERVICE_DEV_SESSION, OL_DEV_SESSION_VERSION, &rawTable) == OL_OK);
+	const auto* dev = static_cast<const ol_dev_session_api*>(rawTable);
+	CHECK(dev != nullptr);
+	if (dev == nullptr) return;
+	CHECK(dev->structSize == OL_DEV_SESSION_API_V1_SIZE);
+	CHECK(dev->version == OL_DEV_SESSION_VERSION);
+	CHECK(dev->isInGame != nullptr && dev->isDebugModeEnabled != nullptr);
+	CHECK(dev->executeConsoleCommand != nullptr && dev->getSessionPolicy != nullptr);
+
+	const void* unused = nullptr;
+	CHECK(session.Table().queryService(self, OL_SERVICE_DEV_SESSION, OL_MAKE_VERSION(2, 0), &unused) == OL_ERR_UNSUPPORTED_VERSION);
+	CHECK(session.Table().queryService(self, OL_SERVICE_DEV_SESSION, OL_MAKE_VERSION(1, 1), &unused) == OL_ERR_UNSUPPORTED_VERSION);
+	CHECK(session.Table().queryService(self, OL_SERVICE_DEV_SESSION, OL_MAKE_VERSION(0, 1), &unused) == OL_ERR_UNSUPPORTED_VERSION);
+
+	ol_session_policy policy {};
+	policy.structSize = OL_SESSION_POLICY_V1_SIZE;
+	CHECK(dev->getSessionPolicy(self, &policy) == OL_OK);
+	CHECK(policy.structSize == OL_SESSION_POLICY_V1_SIZE);
+	CHECK(policy.sessionMode == static_cast<uint32_t>(OL_SESSION_MODE_SINGLE_PLAYER));
+	CHECK(policy.allowDevTools == 1u);
+	CHECK(policy.serverManaged == 0u);
+	CHECK(policy.policyFlags == OL_POLICY_ALLOW_ALL_DEV);
+	CHECK(policy.reserved[0] == 0u && policy.reserved[1] == 0u);
+
+	CHECK(dev->getSessionPolicy(self, nullptr) == OL_ERR_INVALID_ARG);
+	CHECK(dev->getSessionPolicy(ol_plugin {0}, &policy) == OL_ERR_INVALID_ARG);
+
+	ol_session_policy shortZero {};
+	shortZero.structSize = 0u;
+	CHECK(dev->getSessionPolicy(self, &shortZero) == OL_ERR_BAD_STRUCT_SIZE);
+	CHECK(shortZero.structSize == 0u);
+
+	ol_session_policy shortByOne {};
+	shortByOne.structSize = OL_SESSION_POLICY_V1_SIZE - 1u;
+	CHECK(dev->getSessionPolicy(self, &shortByOne) == OL_ERR_BAD_STRUCT_SIZE);
+	CHECK(shortByOne.structSize == OL_SESSION_POLICY_V1_SIZE - 1u);
+
+	alignas(8) unsigned char grownBuf[sizeof(ol_session_policy) + 32];
+	std::memset(grownBuf, 0xAB, sizeof(grownBuf));
+	auto* grown       = reinterpret_cast<ol_session_policy*>(grownBuf);
+	grown->structSize = static_cast<uint32_t>(sizeof(grownBuf));
+	CHECK(dev->getSessionPolicy(self, grown) == OL_OK);
+	CHECK(grown->structSize == OL_SESSION_POLICY_V1_SIZE);
+	CHECK(grown->sessionMode == static_cast<uint32_t>(OL_SESSION_MODE_SINGLE_PLAYER));
+	CHECK(grown->allowDevTools == 1u && grown->serverManaged == 0u);
+	CHECK(grown->policyFlags == OL_POLICY_ALLOW_ALL_DEV);
+	CHECK(grown->reserved[0] == 0u && grown->reserved[1] == 0u);
+	for (size_t i = sizeof(ol_session_policy); i < sizeof(grownBuf); ++i) {
+		CHECK(grownBuf[i] == 0u);
+	}
+
+	ol_session_policy serverDenied {
+	    OL_SESSION_POLICY_V1_SIZE,
+	    static_cast<uint32_t>(OL_SESSION_MODE_SERVER_MANAGED),
+	    0u,
+	    1u,
+	    {0x55u, 0xAAu},
+	    OL_POLICY_ALLOW_ALL_DEV,
+	};
+	services.SetSessionPolicy(serverDenied);
+	ol_session_policy updated {};
+	updated.structSize = OL_SESSION_POLICY_V1_SIZE;
+	CHECK(dev->getSessionPolicy(self, &updated) == OL_OK);
+	CHECK(updated.sessionMode == static_cast<uint32_t>(OL_SESSION_MODE_SERVER_MANAGED));
+	CHECK(updated.allowDevTools == 0u && updated.serverManaged == 1u);
+	CHECK(updated.policyFlags == 0u);
+	CHECK(updated.reserved[0] == 0u && updated.reserved[1] == 0u);
+
+	uint8_t inGame = 99u;
+	CHECK(dev->isInGame(self, &inGame) == OL_OK && inGame == 0u);
+	CHECK(dev->isInGame(self, nullptr) == OL_ERR_INVALID_ARG);
+	CHECK(dev->isInGame(ol_plugin {0}, &inGame) == OL_ERR_INVALID_ARG);
+
+	struct InGameState {
+		bool value = false;
+		int  calls = 0;
+	} inGameState;
+	OpenServices::DevSessionCallbacks cb {};
+	cb.userData = &inGameState;
+	cb.isInGame = [](void* ud) noexcept -> bool {
+		auto* st = static_cast<InGameState*>(ud);
+		++st->calls;
+		return st->value;
+	};
+	services.SetDevSessionCallbacks(cb);
+	inGame = 99u;
+	CHECK(dev->isInGame(self, &inGame) == OL_OK && inGame == 0u && inGameState.calls == 1);
+	inGameState.value = true;
+	CHECK(dev->isInGame(self, &inGame) == OL_OK && inGame == 1u && inGameState.calls == 2);
+
+	CHECK(services.Capabilities() == OL_CAP_OVERLAY);
+}
+
+void TestDevSessionDebugAndConsole() {
+	openloader::api::OlSession session;
+	OpenServices services(session.Table(), session.Phase());
+	const void* rawTable = nullptr;
+	CHECK(services.Query(OL_SERVICE_DEV_SESSION, OL_DEV_SESSION_VERSION, &rawTable) == OL_OK);
+	const auto* dev = static_cast<const ol_dev_session_api*>(rawTable);
+	CHECK(dev != nullptr);
+	if (dev == nullptr) return;
+
+	const ol_plugin self {102};
+	uint8_t debugFlag = 99u;
+	CHECK(dev->isDebugModeEnabled(self, nullptr) == OL_ERR_INVALID_ARG);
+	CHECK(dev->isDebugModeEnabled(ol_plugin {0}, &debugFlag) == OL_ERR_INVALID_ARG);
+	CHECK(dev->isDebugModeEnabled(self, &debugFlag) == OL_OK && debugFlag == 0u);
+
+	struct DevHostState {
+		bool        debugEnabled = false;
+		bool        onUiThread   = true;
+		int         debugCalls   = 0;
+		int         execCalls    = 0;
+		std::string lastCommand;
+		ol_result   execResult = OL_OK;
+	} state;
+
+	OpenServices::DevSessionCallbacks cb {};
+	cb.userData = &state;
+	cb.isDebugModeEnabled = [](void* ud) noexcept -> bool {
+		auto* st = static_cast<DevHostState*>(ud);
+		++st->debugCalls;
+		return st->debugEnabled;
+	};
+	cb.executeConsoleCommand = [](void* ud, const char* command) noexcept -> ol_result {
+		auto* st = static_cast<DevHostState*>(ud);
+		++st->execCalls;
+		st->lastCommand = command != nullptr ? command : "";
+		return st->execResult;
+	};
+	cb.isUiThread = [](void* ud) noexcept -> bool {
+		return static_cast<DevHostState*>(ud)->onUiThread;
+	};
+	services.SetDevSessionCallbacks(cb);
+
+	state.debugEnabled = false;
+	CHECK(dev->isDebugModeEnabled(self, &debugFlag) == OL_OK && debugFlag == 0u && state.debugCalls == 1);
+	state.debugEnabled = true;
+	CHECK(dev->isDebugModeEnabled(self, &debugFlag) == OL_OK && debugFlag == 1u && state.debugCalls == 2);
+
+	// Denied by allowDevTools == 0 forces debug mode to 0 unconditionally without invoking callback.
+	const ol_session_policy deniedAll {
+	    OL_SESSION_POLICY_V1_SIZE,
+	    static_cast<uint32_t>(OL_SESSION_MODE_SERVER_MANAGED),
+	    0u,
+	    1u,
+	    {0u, 0u},
+	    0u,
+	};
+	services.SetSessionPolicy(deniedAll);
+	debugFlag = 1u;
+	CHECK(dev->isDebugModeEnabled(self, &debugFlag) == OL_OK && debugFlag == 0u && state.debugCalls == 2);
+
+	// Policy is checked before argument validation and thread checks on executeConsoleCommand.
+	const std::string tooLong(OL_DEV_CONSOLE_COMMAND_MAX + 1u, 'a');
+	state.onUiThread = false;
+	CHECK(dev->executeConsoleCommand(self, "players 8") == OL_ERR_DENIED);
+	CHECK(dev->executeConsoleCommand(self, nullptr) == OL_ERR_DENIED);
+	CHECK(dev->executeConsoleCommand(self, "") == OL_ERR_DENIED);
+	CHECK(dev->executeConsoleCommand(self, "   \t\r\n") == OL_ERR_DENIED);
+	CHECK(dev->executeConsoleCommand(self, tooLong.c_str()) == OL_ERR_DENIED);
+	ol_result workerDenied = OL_OK;
+	std::thread([&] { workerDenied = dev->executeConsoleCommand(self, nullptr); }).join();
+	CHECK(workerDenied == OL_ERR_DENIED);
+	CHECK(state.execCalls == 0);
+
+	// Clearing OL_POLICY_ALLOW_DEBUG_MODE alone forces debug mode to 0 even when allowDevTools == 1.
+	const ol_session_policy consoleOnly {
+	    OL_SESSION_POLICY_V1_SIZE,
+	    static_cast<uint32_t>(OL_SESSION_MODE_SINGLE_PLAYER),
+	    1u,
+	    0u,
+	    {0u, 0u},
+	    OL_POLICY_ALLOW_CONSOLE_EXEC | OL_POLICY_ALLOW_DEV_PLUGINS,
+	};
+	services.SetSessionPolicy(consoleOnly);
+	debugFlag = 1u;
+	CHECK(dev->isDebugModeEnabled(self, &debugFlag) == OL_OK && debugFlag == 0u && state.debugCalls == 2);
+
+	// Clearing OL_POLICY_ALLOW_CONSOLE_EXEC alone denies console exec even on invalid args or off-UI thread.
+	const ol_session_policy debugOnly {
+	    OL_SESSION_POLICY_V1_SIZE,
+	    static_cast<uint32_t>(OL_SESSION_MODE_SINGLE_PLAYER),
+	    1u,
+	    0u,
+	    {0u, 0u},
+	    OL_POLICY_ALLOW_DEBUG_MODE | OL_POLICY_ALLOW_DEV_PLUGINS,
+	};
+	services.SetSessionPolicy(debugOnly);
+	CHECK(dev->isDebugModeEnabled(self, &debugFlag) == OL_OK && debugFlag == 1u && state.debugCalls == 3);
+	CHECK(dev->executeConsoleCommand(self, "players 8") == OL_ERR_DENIED);
+	CHECK(dev->executeConsoleCommand(self, nullptr) == OL_ERR_DENIED);
+	CHECK(dev->executeConsoleCommand(self, "") == OL_ERR_DENIED);
+	CHECK(state.execCalls == 0);
+
+	// Allowed policy: validate arguments, UI thread, unavailable backend, boundary length and return propagation.
+	services.SetSessionPolicy(consoleOnly);
+	state.onUiThread = true;
+	CHECK(dev->executeConsoleCommand(ol_plugin {0}, "players 8") == OL_ERR_INVALID_ARG);
+	CHECK(dev->executeConsoleCommand(self, nullptr) == OL_ERR_INVALID_ARG);
+	CHECK(dev->executeConsoleCommand(self, "") == OL_ERR_INVALID_ARG);
+	CHECK(dev->executeConsoleCommand(self, "   ") == OL_ERR_INVALID_ARG);
+	CHECK(dev->executeConsoleCommand(self, "\t\r\n ") == OL_ERR_INVALID_ARG);
+	CHECK(dev->executeConsoleCommand(self, tooLong.c_str()) == OL_ERR_INVALID_ARG);
+	CHECK(state.execCalls == 0);
+
+	state.onUiThread = false;
+	CHECK(dev->executeConsoleCommand(self, "players 8") == OL_ERR_WRONG_THREAD);
+	CHECK(state.execCalls == 0);
+
+	state.onUiThread = true;
+	CHECK(dev->executeConsoleCommand(self, "players 8") == OL_OK);
+	CHECK(state.execCalls == 1 && state.lastCommand == "players 8");
+
+	const std::string maxCmd(OL_DEV_CONSOLE_COMMAND_MAX, 'z');
+	CHECK(dev->executeConsoleCommand(self, maxCmd.c_str()) == OL_OK);
+	CHECK(state.execCalls == 2 && state.lastCommand == maxCmd);
+
+	state.execResult = OL_ERR_NOT_FOUND;
+	CHECK(dev->executeConsoleCommand(self, "  unknown_cmd  ") == OL_ERR_NOT_FOUND);
+	CHECK(state.execCalls == 3 && state.lastCommand == "  unknown_cmd  ");
+	state.execResult = OL_OK;
+
+	// Fallback UI-thread check (no custom isUiThread callback) rejects worker threads.
+	OpenServices::DevSessionCallbacks noUiHook = cb;
+	noUiHook.isUiThread = nullptr;
+	services.SetDevSessionCallbacks(noUiHook);
+	services.SetRenderAudioUiThread(std::this_thread::get_id());
+	ol_result offThreadResult = OL_OK;
+	std::thread([&] { offThreadResult = dev->executeConsoleCommand(self, "fps"); }).join();
+	CHECK(offThreadResult == OL_ERR_WRONG_THREAD && state.execCalls == 3);
+	CHECK(dev->executeConsoleCommand(self, "fps") == OL_OK && state.execCalls == 4);
+
+	// Missing executeConsoleCommand callback on UI thread returns OL_ERR_UNAVAILABLE.
+	OpenServices::DevSessionCallbacks noExec {};
+	noExec.userData   = &state;
+	noExec.isUiThread = cb.isUiThread;
+	services.SetDevSessionCallbacks(noExec);
+	CHECK(dev->executeConsoleCommand(self, "fps") == OL_ERR_UNAVAILABLE);
+}
+
+void TestResolveSessionPolicyTruthTable() {
+	using openloader::core::DefaultSessionPolicy;
+	using openloader::core::PolicyAllowsConsoleExec;
+	using openloader::core::PolicyAllowsDebugMode;
+	using openloader::core::PolicyAllowsDevPlugins;
+	using openloader::core::ResolveSessionPolicy;
+	using openloader::core::ServerPolicyOverride;
+
+	const ol_session_policy def = DefaultSessionPolicy();
+	CHECK(def.structSize == OL_SESSION_POLICY_V1_SIZE);
+	CHECK(def.sessionMode == static_cast<uint32_t>(OL_SESSION_MODE_SINGLE_PLAYER));
+	CHECK(def.allowDevTools == 1u && def.serverManaged == 0u);
+	CHECK(def.policyFlags == OL_POLICY_ALLOW_ALL_DEV);
+	CHECK(def.reserved[0] == 0u && def.reserved[1] == 0u);
+
+	// SinglePlayer default ON.
+	const ol_session_policy spDefault = ResolveSessionPolicy(nullptr, nullptr, true);
+	CHECK(spDefault.sessionMode == static_cast<uint32_t>(OL_SESSION_MODE_SINGLE_PLAYER));
+	CHECK(spDefault.allowDevTools == 1u && spDefault.serverManaged == 0u);
+	CHECK(spDefault.policyFlags == OL_POLICY_ALLOW_ALL_DEV);
+	CHECK(PolicyAllowsConsoleExec(spDefault) && PolicyAllowsDebugMode(spDefault) && PolicyAllowsDevPlugins(spDefault));
+
+	// Local tighten-only OFF.
+	const ol_session_policy spLocalOff = ResolveSessionPolicy(nullptr, nullptr, false);
+	CHECK(spLocalOff.sessionMode == static_cast<uint32_t>(OL_SESSION_MODE_SINGLE_PLAYER));
+	CHECK(spLocalOff.allowDevTools == 0u && spLocalOff.serverManaged == 0u && spLocalOff.policyFlags == 0u);
+	CHECK(!PolicyAllowsConsoleExec(spLocalOff) && !PolicyAllowsDebugMode(spLocalOff) && !PolicyAllowsDevPlugins(spLocalOff));
+
+	// ServerManaged OFF cannot be weakened by local true.
+	const ol_session_policy attachServerOff {
+	    OL_SESSION_POLICY_V1_SIZE,
+	    static_cast<uint32_t>(OL_SESSION_MODE_SERVER_MANAGED),
+	    0u,
+	    1u,
+	    {0u, 0u},
+	    0u,
+	};
+	const ol_session_policy serverOff = ResolveSessionPolicy(&attachServerOff, nullptr, true);
+	CHECK(serverOff.sessionMode == static_cast<uint32_t>(OL_SESSION_MODE_SERVER_MANAGED));
+	CHECK(serverOff.serverManaged == 1u && serverOff.allowDevTools == 0u && serverOff.policyFlags == 0u);
+
+	// ServerManaged ON allows unless local false.
+	const ol_session_policy attachServerOn {
+	    OL_SESSION_POLICY_V1_SIZE,
+	    static_cast<uint32_t>(OL_SESSION_MODE_SERVER_MANAGED),
+	    1u,
+	    1u,
+	    {0u, 0u},
+	    OL_POLICY_ALLOW_ALL_DEV,
+	};
+	const ol_session_policy serverOnLocalOn = ResolveSessionPolicy(&attachServerOn, nullptr, true);
+	CHECK(serverOnLocalOn.sessionMode == static_cast<uint32_t>(OL_SESSION_MODE_SERVER_MANAGED));
+	CHECK(serverOnLocalOn.serverManaged == 1u && serverOnLocalOn.allowDevTools == 1u);
+	CHECK(serverOnLocalOn.policyFlags == OL_POLICY_ALLOW_ALL_DEV);
+
+	const ol_session_policy serverOnLocalOff = ResolveSessionPolicy(&attachServerOn, nullptr, false);
+	CHECK(serverOnLocalOff.sessionMode == static_cast<uint32_t>(OL_SESSION_MODE_SERVER_MANAGED));
+	CHECK(serverOnLocalOff.serverManaged == 1u && serverOnLocalOff.allowDevTools == 0u && serverOnLocalOff.policyFlags == 0u);
+
+	// d2rgs join tightens local session OFF when server bit clear and reverts on leave.
+	const ol_session_policy localLan {
+	    OL_SESSION_POLICY_V1_SIZE,
+	    static_cast<uint32_t>(OL_SESSION_MODE_LAN_HOST),
+	    1u,
+	    0u,
+	    {0u, 0u},
+	    OL_POLICY_ALLOW_ALL_DEV,
+	};
+	const ServerPolicyOverride joinedDenied {true, false};
+	const ServerPolicyOverride joinedAllowed {true, true};
+	const ServerPolicyOverride left {false, false};
+
+	const ol_session_policy spJoinedDenied = ResolveSessionPolicy(nullptr, &joinedDenied, true);
+	CHECK(spJoinedDenied.sessionMode == static_cast<uint32_t>(OL_SESSION_MODE_SERVER_MANAGED));
+	CHECK(spJoinedDenied.serverManaged == 1u && spJoinedDenied.allowDevTools == 0u && spJoinedDenied.policyFlags == 0u);
+
+	const ol_session_policy spLeft = ResolveSessionPolicy(nullptr, &left, true);
+	CHECK(spLeft.sessionMode == static_cast<uint32_t>(OL_SESSION_MODE_SINGLE_PLAYER));
+	CHECK(spLeft.serverManaged == 0u && spLeft.allowDevTools == 1u && spLeft.policyFlags == OL_POLICY_ALLOW_ALL_DEV);
+
+	const ol_session_policy lanJoinedDenied = ResolveSessionPolicy(&localLan, &joinedDenied, true);
+	CHECK(lanJoinedDenied.sessionMode == static_cast<uint32_t>(OL_SESSION_MODE_SERVER_MANAGED));
+	CHECK(lanJoinedDenied.serverManaged == 1u && lanJoinedDenied.allowDevTools == 0u && lanJoinedDenied.policyFlags == 0u);
+
+	const ol_session_policy lanJoinedAllowed = ResolveSessionPolicy(&localLan, &joinedAllowed, true);
+	CHECK(lanJoinedAllowed.sessionMode == static_cast<uint32_t>(OL_SESSION_MODE_SERVER_MANAGED));
+	CHECK(lanJoinedAllowed.serverManaged == 1u && lanJoinedAllowed.allowDevTools == 1u);
+	CHECK(lanJoinedAllowed.policyFlags == OL_POLICY_ALLOW_ALL_DEV);
+
+	const ol_session_policy lanJoinedAllowedLocalOff = ResolveSessionPolicy(&localLan, &joinedAllowed, false);
+	CHECK(lanJoinedAllowedLocalOff.sessionMode == static_cast<uint32_t>(OL_SESSION_MODE_SERVER_MANAGED));
+	CHECK(lanJoinedAllowedLocalOff.serverManaged == 1u && lanJoinedAllowedLocalOff.allowDevTools == 0u);
+	CHECK(lanJoinedAllowedLocalOff.policyFlags == 0u);
+
+	const ol_session_policy lanReverted = ResolveSessionPolicy(&localLan, &left, true);
+	CHECK(lanReverted.sessionMode == static_cast<uint32_t>(OL_SESSION_MODE_LAN_HOST));
+	CHECK(lanReverted.serverManaged == 0u && lanReverted.allowDevTools == 1u);
+	CHECK(lanReverted.policyFlags == OL_POLICY_ALLOW_ALL_DEV);
+
+	// Contradictory attach policy fails closed even with localAllowDevTools == true.
+	const ol_session_policy mismatch {
+	    OL_SESSION_POLICY_V1_SIZE,
+	    static_cast<uint32_t>(OL_SESSION_MODE_SERVER_MANAGED),
+	    1u,
+	    0u,
+	    {0u, 0u},
+	    OL_POLICY_ALLOW_ALL_DEV,
+	};
+	const ol_session_policy failedClosed = ResolveSessionPolicy(&mismatch, nullptr, true);
+	CHECK(failedClosed.sessionMode == static_cast<uint32_t>(OL_SESSION_MODE_SERVER_MANAGED));
+	CHECK(failedClosed.serverManaged == 1u && failedClosed.allowDevTools == 0u && failedClosed.policyFlags == 0u);
+}
+
 int main(int argc, char** argv) {
 	const std::vector<std::pair<const char*, void (*)()>> cases {
 	    {"unknown_service_ids", TestUnknownServiceIds},
@@ -1366,6 +1736,9 @@ int main(int argc, char** argv) {
 	    {"ui_ext_settings_applied_is_targeted", TestUiExtSettingsAppliedIsTargeted},
 	    {"ui_ext_page_title_fallback", TestUiExtPageTitleFallback},
 	    {"ui_ext_close_removes_pages", TestUiExtCloseRemovesPages},
+	    {"dev_session_query_and_policy", TestDevSessionQueryAndPolicy},
+	    {"dev_session_debug_and_console", TestDevSessionDebugAndConsole},
+	    {"resolve_session_policy_truth_table", TestResolveSessionPolicyTruthTable},
 	};
 	const char* filter = argc > 1 ? argv[1] : nullptr;
 	bool ran = false;

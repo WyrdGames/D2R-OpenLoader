@@ -164,6 +164,28 @@ struct AttachCheck {
     if (!isValidImageHash(cstrView(info->imageHash))) {
         return {OL_ERR_INVALID_ARG, "imageHash must be empty or 64 lowercase hex digits"};
     }
+    if (OL_STRUCT_HAS_FIELD(info, ol_host_attach_info, sessionPolicy) && info->sessionPolicy != nullptr) {
+        const ol_session_policy* policy = info->sessionPolicy;
+        if (policy->structSize < OL_SESSION_POLICY_V1_SIZE) {
+            return {OL_ERR_BAD_STRUCT_SIZE, "ol_session_policy.structSize below v1"};
+        }
+        if (policy->sessionMode > static_cast<uint32_t>(OL_SESSION_MODE_SERVER_MANAGED)) {
+            return {OL_ERR_INVALID_ARG, "ol_session_policy.sessionMode invalid"};
+        }
+        if (policy->allowDevTools > uint8_t{1} || policy->serverManaged > uint8_t{1}) {
+            return {OL_ERR_INVALID_ARG, "ol_session_policy boolean field must be 0 or 1"};
+        }
+        if (policy->reserved[0] != uint8_t{0} || policy->reserved[1] != uint8_t{0}) {
+            return {OL_ERR_INVALID_ARG, "ol_session_policy.reserved must be 0"};
+        }
+        if ((policy->policyFlags & ~static_cast<uint32_t>(OL_POLICY_ALLOW_ALL_DEV)) != 0u) {
+            return {OL_ERR_INVALID_ARG, "ol_session_policy.policyFlags has unknown bits"};
+        }
+        if ((policy->sessionMode == static_cast<uint32_t>(OL_SESSION_MODE_SERVER_MANAGED)) !=
+            (policy->serverManaged == uint8_t{1})) {
+            return {OL_ERR_INVALID_ARG, "ol_session_policy.sessionMode disagrees with serverManaged"};
+        }
+    }
     return {};
 }
 

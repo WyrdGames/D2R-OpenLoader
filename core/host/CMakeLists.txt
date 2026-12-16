@@ -177,6 +177,8 @@ ol_add_open_fixture(open_overlay_ok OPEN_ID="open.overlay.ok" OPEN_OVERLAY=1)
 ol_add_open_fixture(open_overlay_fault OPEN_ID="open.overlay.fault" OPEN_OVERLAY=2)
 ol_add_open_fixture(open_config OPEN_ID="open.config" OPEN_CONFIG=1)
 ol_add_open_fixture(open_unload_fault OPEN_ID="open.unload.fault" OPEN_UNLOAD_FAULT=1)
+ol_add_open_fixture(open_dev_tool OPEN_ID="open.dev.tool" OPEN_DEV_TOOL=1)
+ol_add_open_fixture(open_dev_probe OPEN_ID="open.dev.probe" OPEN_DEV_PROBE=1)
 
 set(OL_WARMUP_FIXTURES "")
 function(ol_add_warmup_abi_fixture name source)
@@ -299,6 +301,11 @@ set(OPENLOADER_PLUGIN_SCENARIOS
     host_session_context_directory
     host_session_context_directory_v1
     host_session_gameplay_poll
+    host_session_dev_default_on
+    host_session_dev_server_off
+    host_session_dev_server_on
+    host_session_dev_local_tighten
+    host_session_dev_runtime_override
     scoped_requires_default_order
     scoped_open_api_requires
     scoped_requires_explicit_load_order

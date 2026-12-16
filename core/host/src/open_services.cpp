@@ -16,6 +16,38 @@ namespace openloader::core {
 
 namespace {
 
+std::atomic<OpenServices*> g_activeOpenServices {nullptr};
+
+bool ValidOwner(ol_plugin self) noexcept {
+	return !OL_HANDLE_IS_NULL(self);
+}
+
+ol_session_policy NormalizeSessionPolicy(const ol_session_policy& policy) noexcept {
+	ol_session_policy out {};
+	out.structSize    = OL_SESSION_POLICY_V1_SIZE;
+	out.sessionMode   = policy.sessionMode;
+	out.allowDevTools = policy.allowDevTools != 0u ? 1u : 0u;
+	out.serverManaged = policy.serverManaged != 0u ? 1u : 0u;
+	out.reserved[0]   = 0u;
+	out.reserved[1]   = 0u;
+	out.policyFlags   = out.allowDevTools != 0u ? (policy.policyFlags & OL_POLICY_ALLOW_ALL_DEV) : 0u;
+	return out;
+}
+
+bool IsValidConsoleCommand(const char* command) noexcept {
+	if (command == nullptr) return false;
+	size_t len = 0;
+	bool hasNonWhitespace = false;
+	while (len <= OL_DEV_CONSOLE_COMMAND_MAX && command[len] != '\0') {
+		const char ch = command[len];
+		if (ch != ' ' && ch != '\t' && ch != '\r' && ch != '\n') {
+			hasNonWhitespace = true;
+		}
+		++len;
+	}
+	return len > 0 && len <= OL_DEV_CONSOLE_COMMAND_MAX && hasNonWhitespace;
+}
+
 // Writes one output record under the structSize convention: the caller's bytes are zeroed, the
 // fields are copied and structSize is the number of bytes written.
 template <typename T>
@@ -187,6 +219,7 @@ bool IsAssignedServiceId(uint32_t serviceId) noexcept {
 	case OL_SERVICE_GAMEPLAY + 11u:
 	case OL_SERVICE_GAMEPLAY + 12u:
 	case OL_SERVICE_RESEARCH:
+	case OL_SERVICE_DEV_SESSION:
 	case OL_SERVICE_UI_EXT:
 	case OL_SERVICE_STASH_UI:
 	case OL_SERVICE_STRINGS_UI:
@@ -225,9 +258,18 @@ OpenServices::OpenServices(const ol_core_api& core, uint32_t phase, LogFn log) :
 		}
 	};
 	renderAudio_.setCoreBindings(bindings);
+	devSessionTable_.structSize            = OL_DEV_SESSION_API_V1_SIZE;
+	devSessionTable_.version               = OL_DEV_SESSION_VERSION;
+	devSessionTable_.isInGame              = DevSessionIsInGame;
+	devSessionTable_.isDebugModeEnabled    = DevSessionIsDebugModeEnabled;
+	devSessionTable_.executeConsoleCommand = DevSessionExecuteConsoleCommand;
+	devSessionTable_.getSessionPolicy      = DevSessionGetSessionPolicy;
+	g_activeOpenServices.store(this, std::memory_order_release);
 }
 
 OpenServices::~OpenServices() {
+	OpenServices* expected = this;
+	g_activeOpenServices.compare_exchange_strong(expected, nullptr, std::memory_order_acq_rel);
 	UnbindRenderAudio();
 	uiExt_.Uninstall();
 	if (session_ != nullptr) {
@@ -355,12 +397,110 @@ void OpenServices::SetRenderAudioUiThread(std::thread::id thread) noexcept {
 	if (thread != std::thread::id {} && renderAudioThread_.load() != thread) renderAudioThread_.store(thread);
 }
 
+void OpenServices::SetSessionPolicy(const ol_session_policy& policy) noexcept {
+	const ol_session_policy normalized = NormalizeSessionPolicy(policy);
+	std::lock_guard lock(devSessionMutex_);
+	sessionPolicy_ = normalized;
+}
+
+ol_session_policy OpenServices::SessionPolicy() const noexcept {
+	std::lock_guard lock(devSessionMutex_);
+	return sessionPolicy_;
+}
+
+void OpenServices::SetDevSessionCallbacks(const DevSessionCallbacks& callbacks) noexcept {
+	std::lock_guard lock(devSessionMutex_);
+	devSessionCallbacks_ = callbacks;
+}
+
+bool OpenServices::IsUiThread() const noexcept {
+	std::thread::id ui = renderAudioThread_.load();
+	if (ui == std::thread::id {}) {
+		try {
+			std::lock_guard lock(uiThreadMutex_);
+			ui = uiThread_.id;
+		} catch (...) {
+		}
+	}
+	return ui == std::thread::id {} || ui == std::this_thread::get_id();
+}
+
+ol_result OL_CALL OpenServices::DevSessionIsInGame(ol_plugin self, uint8_t* outInGame) OL_NOEXCEPT {
+	if (!ValidOwner(self) || outInGame == nullptr) return OL_ERR_INVALID_ARG;
+	OpenServices* services = g_activeOpenServices.load(std::memory_order_acquire);
+	if (services == nullptr) return OL_ERR_UNAVAILABLE;
+	DevSessionCallbacks cb;
+	{
+		std::lock_guard lock(services->devSessionMutex_);
+		cb = services->devSessionCallbacks_;
+	}
+	const bool inGame = cb.isInGame != nullptr ? cb.isInGame(cb.userData) : false;
+	*outInGame        = inGame ? 1u : 0u;
+	return OL_OK;
+}
+
+ol_result OL_CALL OpenServices::DevSessionIsDebugModeEnabled(ol_plugin self, uint8_t* outEnabled) OL_NOEXCEPT {
+	if (!ValidOwner(self) || outEnabled == nullptr) return OL_ERR_INVALID_ARG;
+	OpenServices* services = g_activeOpenServices.load(std::memory_order_acquire);
+	if (services == nullptr) return OL_ERR_UNAVAILABLE;
+	ol_session_policy policy {};
+	DevSessionCallbacks cb;
+	{
+		std::lock_guard lock(services->devSessionMutex_);
+		policy = services->sessionPolicy_;
+		cb     = services->devSessionCallbacks_;
+	}
+	if (policy.allowDevTools == 0u || (policy.policyFlags & OL_POLICY_ALLOW_DEBUG_MODE) == 0u) {
+		*outEnabled = 0u;
+		return OL_OK;
+	}
+	const bool enabled = cb.isDebugModeEnabled != nullptr ? cb.isDebugModeEnabled(cb.userData) : false;
+	*outEnabled        = enabled ? 1u : 0u;
+	return OL_OK;
+}
+
+ol_result OL_CALL OpenServices::DevSessionExecuteConsoleCommand(ol_plugin self, const char* command) OL_NOEXCEPT {
+	if (!ValidOwner(self)) return OL_ERR_INVALID_ARG;
+	OpenServices* services = g_activeOpenServices.load(std::memory_order_acquire);
+	if (services == nullptr) return OL_ERR_UNAVAILABLE;
+	ol_session_policy policy {};
+	DevSessionCallbacks cb;
+	{
+		std::lock_guard lock(services->devSessionMutex_);
+		policy = services->sessionPolicy_;
+		cb     = services->devSessionCallbacks_;
+	}
+	if (policy.allowDevTools == 0u || (policy.policyFlags & OL_POLICY_ALLOW_CONSOLE_EXEC) == 0u) {
+		return OL_ERR_DENIED;
+	}
+	if (!IsValidConsoleCommand(command)) {
+		return OL_ERR_INVALID_ARG;
+	}
+	const bool onUiThread = cb.isUiThread != nullptr ? cb.isUiThread(cb.userData) : services->IsUiThread();
+	if (!onUiThread) {
+		return OL_ERR_WRONG_THREAD;
+	}
+	if (cb.executeConsoleCommand == nullptr) {
+		return OL_ERR_UNAVAILABLE;
+	}
+	return cb.executeConsoleCommand(cb.userData, command);
+}
+
+ol_result OL_CALL OpenServices::DevSessionGetSessionPolicy(ol_plugin self, ol_session_policy* outPolicy) OL_NOEXCEPT {
+	if (!ValidOwner(self) || outPolicy == nullptr) return OL_ERR_INVALID_ARG;
+	OpenServices* services = g_activeOpenServices.load(std::memory_order_acquire);
+	if (services == nullptr) return OL_ERR_UNAVAILABLE;
+	return WriteRecord(outPolicy, services->SessionPolicy());
+}
+
 ServiceTable OpenServices::Find(uint32_t serviceId) const noexcept {
 	switch (serviceId) {
 	case OL_SERVICE_CORE:
 		return {core_, OL_API_VERSION};
 	case OL_SERVICE_NET:
 		return {&OfflineNetTable(), OL_NET_VERSION_1_1};
+	case OL_SERVICE_DEV_SESSION:
+		return {&devSessionTable_, OL_DEV_SESSION_VERSION};
 	case OL_SERVICE_UI:
 		return ui_.HasBackend() ? ServiceTable {ui_.Table(), OL_UI_VERSION} : ServiceTable {};
 	case OL_SERVICE_OVERLAY:

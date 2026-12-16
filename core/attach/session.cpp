@@ -349,6 +349,21 @@ Session::Session(const ol_host_attach_info& info, const ol_host_services& servic
     if (OL_STRUCT_HAS_FIELD(&info, ol_host_attach_info, runtimeFlags)) {
         snapshot.runtimeFlags = info.runtimeFlags;
     }
+    if (OL_STRUCT_HAS_FIELD(&info, ol_host_attach_info, sessionPolicy) && info.sessionPolicy != nullptr) {
+        const ol_session_policy& policy = *info.sessionPolicy;
+        snapshot.hasSessionPolicy = true;
+        snapshot.sessionPolicy.structSize = OL_SESSION_POLICY_V1_SIZE;
+        snapshot.sessionPolicy.sessionMode = policy.sessionMode;
+        snapshot.sessionPolicy.allowDevTools = policy.allowDevTools;
+        snapshot.sessionPolicy.serverManaged = policy.serverManaged;
+        snapshot.sessionPolicy.reserved[0] = 0;
+        snapshot.sessionPolicy.reserved[1] = 0;
+        snapshot.sessionPolicy.policyFlags =
+            policy.allowDevTools != 0 ? (policy.policyFlags & OL_POLICY_ALLOW_ALL_DEV) : 0u;
+    } else {
+        snapshot.hasSessionPolicy = false;
+        snapshot.sessionPolicy = {};
+    }
 }
 
 Session* activeSession() noexcept {

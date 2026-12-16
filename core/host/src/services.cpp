@@ -131,15 +131,18 @@ D2RL::ServiceQueryResult ServiceRegistry::Query(const D2RL::PluginContext* conte
 		if (!slot) {
 			return Result::UnknownService;
 		}
-		if (version != Catalog[*slot].version) {
-			return Result::UnsupportedVersion;
-		}
 		ServiceProvider* provider = nullptr;
 		{
 			std::lock_guard lock(mutex_);
 			provider = providers_[*slot];
 		}
-		const void* table = provider->Table();
+		if (provider == nullptr) {
+			return Result::Unavailable;
+		}
+		if (!provider->SupportsVersion(version)) {
+			return Result::UnsupportedVersion;
+		}
+		const void* table = provider->TableForVersion(version);
 		if (table == nullptr) {
 			return Result::Unavailable;
 		}

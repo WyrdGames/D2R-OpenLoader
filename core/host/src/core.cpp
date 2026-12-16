@@ -528,6 +528,19 @@ bool Core::ActivateCandidate(PluginCandidate& candidate, const ActivationEnv& en
 	}
 
 	if (open) {
+		if ((candidate.open.manifest.flags & OL_PLUGIN_FLAG_DEV_TOOL) != 0u) {
+			const ol_session_policy policy = SessionPolicy();
+			if (!PolicyAllowsDevPlugins(policy)) {
+				Report(report,
+				       MakeEvent(LoadEventKind::Skipped, candidate.path, candidate.scope, candidate.id,
+				                 "Dev-tool plugin skipped before load by session policy",
+				                 Format("Plugin '%s' declares OL_PLUGIN_FLAG_DEV_TOOL (serverManaged=%u, allowDevTools=%u, policyFlags=0x%x)",
+				                        candidate.id.c_str(), static_cast<unsigned>(policy.serverManaged),
+				                        static_cast<unsigned>(policy.allowDevTools), static_cast<unsigned>(policy.policyFlags))));
+				candidate.module.Reset();
+				return false;
+			}
+		}
 		const uint64_t missing = candidate.open.manifest.requiredCaps & ~openApi_->Capabilities();
 		if (missing != 0) {
 			Report(report, MakeEvent(LoadEventKind::Skipped, candidate.path, candidate.scope, candidate.id,
@@ -880,6 +893,63 @@ void Core::SetUiThreadId(std::thread::id thread) noexcept {
 
 void Core::ClearUiThreadPost() noexcept {
 	openServices_->ClearUiThreadPost();
+}
+
+void Core::SetSessionPolicy(const ol_session_policy& policy) noexcept {
+	const ol_session_policy resolved = ResolveSessionPolicy(&policy, nullptr, true);
+	std::lock_guard         lock(policyMutex_);
+	hasAttachPolicy_    = true;
+	attachPolicy_       = resolved;
+	localAllowDevTools_ = true;
+	hasServerOverride_  = false;
+	serverOverride_     = {};
+	if (openServices_ != nullptr) {
+		openServices_->SetSessionPolicy(resolved);
+	}
+}
+
+ol_session_policy Core::SessionPolicy() const noexcept {
+	return openServices_ != nullptr ? openServices_->SessionPolicy() : DefaultSessionPolicy();
+}
+
+void Core::ConfigureSessionPolicy(const ol_session_policy* attachPolicy, bool localAllowDevTools) noexcept {
+	std::lock_guard lock(policyMutex_);
+	hasAttachPolicy_ = attachPolicy != nullptr;
+	if (attachPolicy != nullptr) {
+		attachPolicy_ = *attachPolicy;
+	} else {
+		attachPolicy_ = DefaultSessionPolicy();
+	}
+	localAllowDevTools_            = localAllowDevTools;
+	const ol_session_policy policy = ResolveSessionPolicy(
+	    hasAttachPolicy_ ? &attachPolicy_ : nullptr, hasServerOverride_ ? &serverOverride_ : nullptr, localAllowDevTools_);
+	if (openServices_ != nullptr) {
+		openServices_->SetSessionPolicy(policy);
+	}
+}
+
+void Core::SetServerPolicyOverride(const ServerPolicyOverride& override) noexcept {
+	std::lock_guard lock(policyMutex_);
+	serverOverride_                = override;
+	hasServerOverride_             = override.joined;
+	const ol_session_policy policy = ResolveSessionPolicy(
+	    hasAttachPolicy_ ? &attachPolicy_ : nullptr, hasServerOverride_ ? &serverOverride_ : nullptr, localAllowDevTools_);
+	if (openServices_ != nullptr) {
+		openServices_->SetSessionPolicy(policy);
+	}
+}
+
+void Core::SetDevSessionCallbacks(const DevSessionCallbacks& callbacks) noexcept {
+	if (openServices_ == nullptr) {
+		return;
+	}
+	openloader::core::DevSessionCallbacks mapped;
+	mapped.userData              = callbacks.userData;
+	mapped.isInGame              = callbacks.isInGame;
+	mapped.isDebugModeEnabled    = callbacks.isDebugModeEnabled;
+	mapped.executeConsoleCommand = callbacks.executeConsoleCommand;
+	mapped.isUiThread            = callbacks.isUiThread;
+	openServices_->SetDevSessionCallbacks(mapped);
 }
 
 bool Core::QuiesceOpenPlugin(PluginRuntime& runtime) {

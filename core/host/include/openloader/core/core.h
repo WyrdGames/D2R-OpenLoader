@@ -9,12 +9,14 @@
 #include <openloader/core/owners.h>
 #include <openloader/core/runtime.h>
 #include <openloader/core/services.h>
+#include <openloader/core/session_policy.h>
 #include <openloader/core/settings.h>
 #include <openloader/core/ui_thread.h>
 
 #include <openloader/host/backend/render_audio.h>
 #include <openloader/host/backend/ui.h>
 #include <openloader/host/backend/ui_ext.h>
+#include <openloader/session_policy.h>
 
 #include <D2RLPlugin/context.h>
 #include <D2RLPlugin/hooks.h>
@@ -191,6 +193,14 @@ struct LoadedPlugin {
 // the plugin API callbacks resolve it through Core::Active.
 class Core {
 public:
+	struct DevSessionCallbacks {
+		void* userData = nullptr;
+		bool (*isInGame)(void* userData) noexcept = nullptr;
+		bool (*isDebugModeEnabled)(void* userData) noexcept = nullptr;
+		ol_result (*executeConsoleCommand)(void* userData, const char* command) noexcept = nullptr;
+		bool (*isUiThread)(void* userData) noexcept = nullptr;
+	};
+
 	explicit Core(CoreOptions options = {});
 	~Core();
 	Core(const Core&)            = delete;
@@ -223,6 +233,12 @@ public:
 	void      SetUiThreadId(std::thread::id thread) noexcept;
 	// The bound UiThread's queue takes nothing more: UI-ext teardown neither posts to it nor waits for it.
 	void      ClearUiThreadPost() noexcept;
+
+	void                            SetSessionPolicy(const ol_session_policy& policy) noexcept;
+	[[nodiscard]] ol_session_policy SessionPolicy() const noexcept;
+	void                            ConfigureSessionPolicy(const ol_session_policy* attachPolicy, bool localAllowDevTools) noexcept;
+	void                            SetServerPolicyOverride(const ServerPolicyOverride& override) noexcept;
+	void                            SetDevSessionCallbacks(const DevSessionCallbacks& callbacks) noexcept;
 
 	// Replaces CoreOptions::dependencies. Call before any plugin loads; the
 	// unload path reads it without synchronization.
@@ -371,6 +387,12 @@ private:
 	std::unique_ptr<OpenServices>   openServices_;
 
 	mutable std::mutex                                                               mutex_;
+	mutable std::mutex                                                               policyMutex_;
+	bool                                                                             hasAttachPolicy_    = false;
+	ol_session_policy                                                                attachPolicy_       = DefaultSessionPolicy();
+	bool                                                                             localAllowDevTools_ = true;
+	bool                                                                             hasServerOverride_  = false;
+	ServerPolicyOverride                                                             serverOverride_ {};
 	std::unordered_map<const D2RL::PluginContext*, std::shared_ptr<PluginRuntime>> runtimes_;
 	std::vector<std::shared_ptr<PluginRuntime>>                                     loaded_;
 	std::unordered_map<uint64_t, std::pair<std::weak_ptr<PluginRuntime>, size_t>>   commandTokens_;

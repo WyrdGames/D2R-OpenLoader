@@ -24,7 +24,12 @@
 #include <mutex>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
+
+namespace D2RL::Lifecycle {
+struct SessionPolicy;
+}
 
 namespace openloader::internal {
 class HookService;
@@ -187,6 +192,40 @@ private:
 	void DrainUiTasks() noexcept;
 	void CloseUiTasks() noexcept;
 
+#if defined(_WIN32) || defined(_MSC_VER)
+	using CompatExecConsoleFn = bool(__cdecl*)(const char*);
+	using DirectExecConsoleFn = void(__cdecl*)(const char*);
+	using GetCheatsEnabledFn  = int32_t(__cdecl*)();
+	using SetCheatsEnabledFn  = void(__cdecl*)(int32_t);
+#else
+	using CompatExecConsoleFn = bool (*)(const char*);
+	using DirectExecConsoleFn = void (*)(const char*);
+	using GetCheatsEnabledFn  = int32_t (*)();
+	using SetCheatsEnabledFn  = void (*)(int32_t);
+#endif
+
+	struct DevSessionNative {
+		const void*         clientSession      = nullptr;
+		uintptr_t           activeGameField    = 0;
+		bool                hasActiveGameField = false;
+		const uint8_t*      debugDisabled      = nullptr;
+		const bool*         debugDisabledByMod = nullptr;
+		CompatExecConsoleFn compatExecConsole  = nullptr;
+		DirectExecConsoleFn consoleExecute     = nullptr;
+		GetCheatsEnabledFn  getCheatsEnabled   = nullptr;
+		SetCheatsEnabledFn  setCheatsEnabled   = nullptr;
+	};
+
+	void                           ResolveDevSessionSymbols() noexcept;
+	[[nodiscard]] DevSessionNative SnapshotDevSessionNative() const noexcept;
+	void                           BindDevSession() noexcept;
+	void                           UnbindDevSession() noexcept;
+	[[nodiscard]] bool             DevIsInGame() const noexcept;
+	[[nodiscard]] bool             DevIsDebugModeEnabled() const noexcept;
+	[[nodiscard]] bool             DevIsUiThread() const noexcept;
+	[[nodiscard]] ol_result        DevExecuteConsoleCommand(const char* command) noexcept;
+	[[nodiscard]] bool             DevGetSessionPolicy(D2RL::Lifecycle::SessionPolicy* out) const noexcept;
+
 	internal::Registry&               registry_;
 	const internal::AttachSnapshot&   attach_;
 	internal::HostServices&           host_;
@@ -220,6 +259,10 @@ private:
 	bool                              loaded_ = false;
 	std::atomic<bool>                 readyFired_ {false};
 	std::atomic<uint32_t>             activeHostSession_ {0}; // the poll's game when no GameplayHooks read the client
+	mutable std::mutex                devSessionMutex_;
+	DevSessionNative                  devSessionNative_ {};
+	std::atomic<std::thread::id>      uiThreadId_ {};
+	std::atomic<internal::ThreadQueues*> devQueues_ {nullptr};
 };
 
 }

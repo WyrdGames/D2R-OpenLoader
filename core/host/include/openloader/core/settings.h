@@ -79,6 +79,10 @@ struct HostSettings {
 	bool                     noDialogs                  = false;
 	bool                     crashDumps                 = true;
 	bool                     debugMode                  = true;
+	bool                     allowDevTools              = true;
+	bool                     testHarness                = true;
+	bool                     allowDevToolsExplicit      = false;
+	bool                     testHarnessExplicit        = false;
 	bool                     allowGlobalExtensions      = true;
 	bool                     allowModExtensions         = true;
 	bool                     allowModExtensionsExplicit = false;
@@ -106,6 +110,7 @@ struct HostSettings {
 	bool                     fromFile = false; // an OpenLoader.toml was read
 
 	[[nodiscard]] FaultPolicy FaultPolicyFor(std::string_view pluginId) const;
+	[[nodiscard]] bool        EffectiveLocalAllowDevTools() const noexcept { return allowDevTools && testHarness; }
 };
 
 // `baseDirectory` anchors relative paths. An empty `configPath` gives defaults.

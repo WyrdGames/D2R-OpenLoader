@@ -22,6 +22,8 @@
 #include <openloader/presentation.h>
 #include <openloader/client_world.h>
 #include <openloader/net.h>
+#include <openloader/session_policy.h>
+#include <openloader/dev_session.h>
 #include <openloader/gameplay.h>
 #include <openloader/host/attach.h>
 #include <openloader/host/diagnostics.h>
@@ -73,6 +75,16 @@ OL_STATIC_ASSERT((OL_POLICY_EXT_PRESENT & (OL_POLICY_PRESENT | OL_POLICY_SIGNED 
                                            OL_POLICY_KEY_TRUSTED | OL_POLICY_ADMIN_UNLOCK)) == 0u, "policy flags");
 OL_STATIC_ASSERT((OL_POLICY_CAP_LUA & (OL_POLICY_CAP_PLUGIN_CHANNEL | OL_POLICY_CAP_FACTS |
                                        OL_POLICY_CAP_UI_UPDATE | OL_POLICY_CAP_SCRIPT_RELOAD)) == 0u, "policy caps");
+OL_STATIC_ASSERT(OL_SESSION_POLICY_V1_SIZE == 16u, "session policy v1 size");
+OL_STATIC_ASSERT(sizeof(ol_session_policy) == 16u, "ol_session_policy size");
+OL_STATIC_ASSERT(OL_DEV_SESSION_VERSION == OL_MAKE_VERSION(1, 0), "dev session version");
+OL_STATIC_ASSERT(OL_PLUGIN_FLAG_DEV_TOOL == 0x10u, "dev tool plugin flag");
+OL_STATIC_ASSERT((OL_PLUGIN_FLAG_DEV_TOOL & (OL_PLUGIN_FLAG_HOOKS | OL_PLUGIN_FLAG_RESEARCH |
+                                             OL_PLUGIN_FLAG_GAMEPLAY | OL_PLUGIN_FLAG_NETWORK)) == 0u, "plugin flags");
+OL_STATIC_ASSERT(OL_POLICY_CAP_DEV_TOOLS == (UINT64_C(1) << 6), "dev tools policy cap");
+OL_STATIC_ASSERT((OL_POLICY_CAP_DEV_TOOLS & (OL_POLICY_CAP_PLUGIN_CHANNEL | OL_POLICY_CAP_FACTS |
+                                             OL_POLICY_CAP_UI_UPDATE | OL_POLICY_CAP_SCRIPT_RELOAD |
+                                             OL_POLICY_CAP_LUA | OL_POLICY_CAP_ENDPOINTS)) == 0u, "dev tools policy cap distinct");
 /* Layers and widget kinds extend v1 without overlap. */
 OL_STATIC_ASSERT(OL_LAYER_UNDER_UI == OL_LAYER_IMGUI + 1u, "layers extend v1");
 OL_STATIC_ASSERT(OL_WIDGET_KIND_TAB_STRIP == OL_WIDGET_KIND_GRID + 1, "widget kinds extend v1");
@@ -82,7 +94,7 @@ OL_STATIC_ASSERT((OL_UIX_PANEL_BLOCK_HOVER & (OL_PANEL_FLAG_START_HIDDEN | OL_PA
 static const uint32_t kServices[] = {
     OL_SERVICE_CORE, OL_SERVICE_HOOKS, OL_SERVICE_UI, OL_SERVICE_OVERLAY, OL_SERVICE_INPUT,
     OL_SERVICE_LOCALIZATION, OL_SERVICE_DATA, OL_SERVICE_WORLD, OL_SERVICE_ITEM_ACTIONS, OL_SERVICE_NET,
-    OL_SERVICE_GAMEPLAY, OL_SERVICE_RESEARCH,
+    OL_SERVICE_GAMEPLAY, OL_SERVICE_RESEARCH, OL_SERVICE_DEV_SESSION,
     OL_SERVICE_UI_EXT, OL_SERVICE_STASH_UI, OL_SERVICE_STRINGS_UI, OL_SERVICE_CHAT, OL_SERVICE_WEBSOCKET,
     OL_SERVICE_RENDER, OL_SERVICE_AUDIO, OL_SERVICE_CONTROLLER, OL_SERVICE_WORLD_VIEW, OL_SERVICE_AUTOMAP,
 };
@@ -186,7 +198,9 @@ static int v1_sizes_fit(void) {
            OL_CHAT_BACKEND_V1_SIZE <= sizeof(ol_chat_backend) &&
            OL_RENDER_AUDIO_BACKEND_V1_SIZE <= sizeof(ol_render_audio_backend) &&
            OL_CONTROLLER_BACKEND_V1_SIZE <= sizeof(ol_controller_backend) &&
-           OL_WORLD_VIEW_BACKEND_V1_SIZE <= sizeof(ol_world_view_backend);
+           OL_WORLD_VIEW_BACKEND_V1_SIZE <= sizeof(ol_world_view_backend) &&
+           OL_SESSION_POLICY_V1_SIZE <= sizeof(ol_session_policy) &&
+           OL_DEV_SESSION_API_V1_SIZE <= sizeof(ol_dev_session_api);
 }
 
 int main(void) {
@@ -196,14 +210,29 @@ int main(void) {
     ol_units_area_info backend;
     ol_stash_tab_info tab;
     ol_stash_ui_be_tab backendTab;
+    ol_session_info sessionInfo;
+    ol_session_policy sessionPolicy;
+    ol_server_policy serverPolicy;
     memset(&view, 0, sizeof(view));
     memset(&backend, 0, sizeof(backend));
     memset(&tab, 0, sizeof(tab));
     memset(&backendTab, 0, sizeof(backendTab));
+    memset(&sessionInfo, 0, sizeof(sessionInfo));
+    memset(&sessionPolicy, 0, sizeof(sessionPolicy));
+    memset(&serverPolicy, 0, sizeof(serverPolicy));
     view.structSize = (uint32_t)sizeof(view);
     backend.structSize = OL_UNITS_AREA_INFO_V1_SIZE;
     tab.structSize = (uint32_t)sizeof(tab);
     backendTab.structSize = (uint32_t)sizeof(backendTab);
+    sessionInfo.structSize = (uint32_t)sizeof(sessionInfo);
+    sessionInfo.mode = OL_SESSION_SINGLE_PLAYER;
+    sessionPolicy.structSize = OL_SESSION_POLICY_V1_SIZE;
+    sessionPolicy.sessionMode = OL_SESSION_MODE_SINGLE_PLAYER;
+    sessionPolicy.allowDevTools = 1u;
+    sessionPolicy.policyFlags = OL_POLICY_ALLOW_ALL_DEV;
+    serverPolicy.structSize = (uint32_t)sizeof(serverPolicy);
+    serverPolicy.flags = OL_POLICY_PRESENT;
+    serverPolicy.capabilities = OL_POLICY_CAP_DEV_TOOLS;
 
     if (!all_distinct_u32(kServices, sizeof(kServices) / sizeof(kServices[0]))) {
         ++failures;
@@ -223,7 +252,11 @@ int main(void) {
     if (!v1_sizes_fit()) {
         ++failures;
     }
-    if (view.structSize == 0u || backend.structSize == 0u || tab.structSize == 0u || backendTab.structSize == 0u) {
+    if (view.structSize == 0u || backend.structSize == 0u || tab.structSize == 0u || backendTab.structSize == 0u ||
+        sessionInfo.mode != OL_SESSION_SINGLE_PLAYER || sessionPolicy.structSize != OL_SESSION_POLICY_V1_SIZE ||
+        sessionPolicy.sessionMode != OL_SESSION_MODE_SINGLE_PLAYER ||
+        sessionPolicy.policyFlags != OL_POLICY_ALLOW_ALL_DEV || serverPolicy.flags != OL_POLICY_PRESENT ||
+        serverPolicy.capabilities != OL_POLICY_CAP_DEV_TOOLS) {
         ++failures;
     }
     return failures == 0 ? 0 : 1;

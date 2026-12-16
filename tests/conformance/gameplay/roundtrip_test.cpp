@@ -356,8 +356,50 @@ void test_facts_dropped_before_policy() {
     CHECK_EQ(loop.client.state(), OL_JOIN_IN_GAME);
 }
 
+void test_join_dev_tools_policy() {
+    SessionConfig prodCfg = serverConfig(OL_WIRE_PROFILE_VANILLA, 1);
+    CHECK(!prodCfg.policy->allowDevTools);
+    Loop prodLoop(prodCfg);
+    CHECK(!prodLoop.client.serverAllowsDevTools());
+    prodLoop.client.setManifest(clientManifest(OL_WIRE_PROFILE_VANILLA));
+    prodLoop.join(OL_WIRE_PROFILE_VANILLA);
+    CHECK_EQ(prodLoop.client.state(), OL_JOIN_IN_GAME);
+    CHECK(!prodLoop.client.serverAllowsDevTools());
+    ol_server_policy prodPol {};
+    prodPol.structSize = sizeof(prodPol);
+    prodLoop.client.getServerPolicy(&prodPol);
+    CHECK((prodPol.flags & OL_POLICY_PRESENT) != 0);
+    CHECK_EQ(prodPol.capabilities & OL_POLICY_CAP_DEV_TOOLS, UINT64_C(0));
+
+    SessionConfig devCfg = serverConfig(OL_WIRE_PROFILE_VANILLA, 1);
+    devCfg.policy->allowDevTools = true;
+    Loop devLoop(devCfg);
+    CHECK(!devLoop.client.serverAllowsDevTools());
+    devLoop.client.setManifest(clientManifest(OL_WIRE_PROFILE_VANILLA));
+    devLoop.join(OL_WIRE_PROFILE_VANILLA);
+    CHECK_EQ(devLoop.client.state(), OL_JOIN_IN_GAME);
+    CHECK(devLoop.client.serverAllowsDevTools());
+    ol_server_policy devPol {};
+    devPol.structSize = sizeof(devPol);
+    devLoop.client.getServerPolicy(&devPol);
+    CHECK((devPol.flags & OL_POLICY_PRESENT) != 0);
+    CHECK((devPol.capabilities & OL_POLICY_CAP_DEV_TOOLS) != 0);
+    devLoop.client.leave();
+    CHECK_EQ(devLoop.client.state(), OL_JOIN_CLOSED);
+    CHECK(!devLoop.client.serverAllowsDevTools());
+
+    Loop discLoop(devCfg);
+    discLoop.client.setManifest(clientManifest(OL_WIRE_PROFILE_VANILLA));
+    discLoop.join(OL_WIRE_PROFILE_VANILLA);
+    CHECK(discLoop.client.serverAllowsDevTools());
+    discLoop.client.onHostState(OL_NET_STATE_CLOSED, OL_OK);
+    CHECK_EQ(discLoop.client.state(), OL_JOIN_CLOSED);
+    CHECK(!discLoop.client.serverAllowsDevTools());
+}
+
 const Case kCases[] = {
     {"join_accept_and_policy", test_join_accept_and_policy},
+    {"join_dev_tools_policy", test_join_dev_tools_policy},
     {"join_refused_contract", test_join_refused_contract},
     {"join_refused_mod", test_join_refused_mod},
     {"v1_1_frames_never_end_a_wave1_join", test_v1_1_frames_never_end_a_wave1_join},

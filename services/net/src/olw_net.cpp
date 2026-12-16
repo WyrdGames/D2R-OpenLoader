@@ -263,6 +263,7 @@ void JoinSession::failProtocol(Deferred& work, ol_result result) noexcept {
         handshake_.complete = true;
     }
     accepted_ = false;
+    policyState_ = {};
     resetFragments();
     resetUiPush();
     deferClose(work);
@@ -343,6 +344,7 @@ void JoinSession::leave() noexcept {
         auto s = state_.load();
         if (s == OL_JOIN_IDLE || s == OL_JOIN_CLOSED || s == OL_JOIN_REFUSED || s == OL_JOIN_FAILED) return;
         accepted_ = false;
+        policyState_ = {};
         resetFragments();
         resetUiPush();
         deferClose(work);
@@ -376,6 +378,7 @@ void JoinSession::onHostState(uint32_t hostState, int32_t hostResult) noexcept {
                 handshake_.complete = true;
             }
             accepted_ = false;
+            policyState_ = {};
             resetFragments();
             resetUiPush();
             setState(work, hostState == OL_NET_STATE_CLOSED ? OL_JOIN_CLOSED : OL_JOIN_FAILED, hostResult);
@@ -777,6 +780,11 @@ void JoinSession::getServerPolicy(ol_server_policy* out) const noexcept {
         std::memset(out, 0, sizeof(ol_server_policy));
     }
     out->structSize = sizeof(ol_server_policy);
+}
+
+bool JoinSession::serverAllowsDevTools() const noexcept {
+    std::lock_guard lock(mutex_);
+    return joinedNow() && policyState_.present && (policyState_.policy.capabilities & OL_POLICY_CAP_DEV_TOOLS) != 0;
 }
 
 ol_result JoinSession::enumPolicyScripts(ol_policy_script* out, uint32_t capacity, uint32_t* outCount) const noexcept {

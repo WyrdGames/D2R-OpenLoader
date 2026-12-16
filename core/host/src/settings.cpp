@@ -117,6 +117,18 @@ HostSettings ParseHostSettings(const ConfigDocument& document, const std::filesy
 	} else {
 		note("core.debug_mode", debugMode.status);
 	}
+	if (const auto allowDev = document.GetBool("core.allow_dev_tools"); allowDev.ok()) {
+		settings.allowDevTools         = allowDev.value;
+		settings.allowDevToolsExplicit = true;
+	} else {
+		note("core.allow_dev_tools", allowDev.status);
+	}
+	if (const auto testHarness = document.GetBool("core.test_harness"); testHarness.ok()) {
+		settings.testHarness         = testHarness.value;
+		settings.testHarnessExplicit = true;
+	} else {
+		note("core.test_harness", testHarness.status);
+	}
 
 	if (const auto pool = document.GetInt("core.entity_pool_mb"); pool.ok()) {
 		settings.entityPoolMb         = ClampEntityPoolMb("core.entity_pool_mb", pool.value, settings.warnings);

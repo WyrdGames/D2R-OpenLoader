@@ -297,6 +297,7 @@ ol_result buildPolicyBody(const PolicyConfig& c, const crypto::SigningKey* key, 
 
     bool ext = c.extension || c.lua || c.unlock || !c.endpoints.empty();
     uint64_t caps = c.capabilities;
+    if (c.allowDevTools) caps |= OL_POLICY_CAP_DEV_TOOLS;
     if (ext && c.lua) caps |= OL_POLICY_CAP_LUA;
     if (ext && !c.endpoints.empty()) caps |= OL_POLICY_CAP_ENDPOINTS;
 

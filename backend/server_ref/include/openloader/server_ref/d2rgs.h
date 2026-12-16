@@ -123,11 +123,12 @@ struct Endpoint {
 
 struct PolicyConfig {
     uint32_t flags = 0;          /* OL_POLICY_SIGNED, OL_POLICY_ADMIN_UNLOCK; client-computed bits are cleared */
-    uint64_t capabilities = 0;   /* OL_POLICY_CAP_*; LUA and ENDPOINTS are added from the records */
+    uint64_t capabilities = 0;   /* OL_POLICY_CAP_*; LUA, ENDPOINTS and DEV_TOOLS are added from the fields below */
     uint32_t policyVersion = 1;
     uint32_t factsVersion = 0;   /* 0 = no facts */
     uint32_t maxFrameSize = 4096;
     uint32_t wireProfile = OL_WIRE_PROFILE_VANILLA;
+    bool allowDevTools = false;  /* dev-server opt-in; ORs OL_POLICY_CAP_DEV_TOOLS (default OFF) */
     std::vector<PolicyScript> scripts;
 
     /* The v1.1 extension block. It is sent when any of these is set. */

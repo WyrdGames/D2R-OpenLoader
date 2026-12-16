@@ -38,6 +38,16 @@ core older than your header still works: it reads only the fields it knows.
 | `configPath` | `OpenLoader.toml`, or NULL / `""` for none. A missing file is not an error. |
 | `pluginDir` | Plugin directory, or NULL / `""`. |
 | `imageHash` | Optional: 64 lowercase hex digits (SHA-256) identifying the image. The core never computes it. Required when the manifest pins `[image] sha256`. |
+| `sessionPolicy` | Optional append-only `const ol_session_policy*` (`<openloader/session_policy.h>`, offset `112` on x64, `sizeof(ol_host_attach_info) == 120`, `structSize`-gated). NULL or omitted defaults to `OL_SESSION_MODE_SINGLE_PLAYER`, `allowDevTools = 1`, `serverManaged = 0`, `policyFlags = OL_POLICY_ALLOW_ALL_DEV`. |
+
+**`ol_session_policy`** (`<openloader/session_policy.h>`, `OL_SESSION_POLICY_V1_SIZE == 16`, `sizeof == 16`):
+
+* `structSize`: must be `>= OL_SESSION_POLICY_V1_SIZE` (`16`), else `OL_ERR_BAD_STRUCT_SIZE`.
+* `sessionMode`: `ol_session_policy_mode_t` — `OL_SESSION_MODE_SINGLE_PLAYER` (`0`), `OL_SESSION_MODE_LAN_HOST` (`1`), or `OL_SESSION_MODE_SERVER_MANAGED` (`2`).
+* `allowDevTools`: `1` = allowed, `0` = denied.
+* `serverManaged`: `0` = local/LAN (`SINGLE_PLAYER` or `LAN_HOST`), `1` = server/realm-managed (`SERVER_MANAGED`).
+* `reserved[2]`: must be `{0, 0}`.
+* `policyFlags`: bitmask of `OL_POLICY_ALLOW_CONSOLE_EXEC` (`0x1u`), `OL_POLICY_ALLOW_DEBUG_MODE` (`0x2u`), `OL_POLICY_ALLOW_DEV_PLUGINS` (`0x4u`) (`OL_POLICY_ALLOW_ALL_DEV == 0x7u`); must be `0` when `allowDevTools == 0`.
 
 All strings are NUL-terminated **UTF-8**, paths included; the core never interprets them in the ANSI code page.
 
@@ -64,8 +74,8 @@ fields it knows; a field beyond `structSize` is absent. A struct below the v1 si
 
 | Status | Cause |
 | --- | --- |
-| `OL_ERR_INVALID_ARG` | null pointer, null `moduleBase`, zero `moduleSize`, bad `imageKey` / `imageHash`, empty `manifestPath` without buffers, inconsistent manifest buffers, nonzero `reserved` |
-| `OL_ERR_BAD_STRUCT_SIZE` | a struct smaller than its v1 size |
+| `OL_ERR_INVALID_ARG` | null pointer, null `moduleBase`, zero `moduleSize`, bad `imageKey` / `imageHash`, empty `manifestPath` without buffers, inconsistent manifest buffers, nonzero `reserved`, or invalid `sessionPolicy` (unknown `sessionMode` enum, unknown `policyFlags` bits or nonzero `policyFlags` with `allowDevTools == 0`, nonzero `reserved`, invalid boolean byte, or contradictory `sessionMode` vs `serverManaged`) |
+| `OL_ERR_BAD_STRUCT_SIZE` | a struct smaller than its v1 size (including a non-NULL `sessionPolicy` with `structSize < OL_SESSION_POLICY_V1_SIZE`) |
 | `OL_ERR_UNSUPPORTED_VERSION` | `interfaceVersion` 0 or above the core's |
 | `OL_ERR_ALREADY_ATTACHED` | a session is attached (callbacks are NULLed, the live session is untouched) |
 | `OL_ERR_INTERNAL` | an internal failure; everything was rolled back and no exception crossed the ABI |
@@ -82,7 +92,7 @@ the optional `imageHash`, and the manifest's per-site hashes (see section 8).
 
 ## 5. Lifetimes
 
-* The attach structs, their strings and the callbacks buffer need only live until `ol_host_attach` returns; the core copies
+* The attach structs, their strings, `sessionPolicy` and the callbacks buffer need only live until `ol_host_attach` returns; the core copies
   what it needs.
 * `userData` and everything your services touch, and the whole range `[moduleBase, moduleBase + moduleSize)`, must stay valid
   until `ol_host_detach` returns. Detach to tear down: do not free your service state first. When detach returns no host
@@ -165,3 +175,34 @@ if (attach(&info, &services, &callbacks) != OL_OK) { /* fail closed: run without
 callbacks.onShutdown();
 detach();
 ```
+
+## 11. Mod-facing dev-session and policy SDK surfaces
+
+Mods and plugins query runtime session state and dev-tool policy through versioned OpenLoader SDK services rather than
+looking up host modules via `GetModuleHandleA`:
+
+* **Native OpenLoader SDK (`<openloader/dev_session.h>`, `<openloader/session_policy.h>`, `<openloader/api.h>`):**
+  * Call `ol_core_api::queryService(self, OL_SERVICE_DEV_SESSION, OL_DEV_SESSION_VERSION, &table)` (`OL_SERVICE_DEV_SESSION == 901u`,
+    `OL_DEV_SESSION_VERSION == OL_MAKE_VERSION(1, 0)`) to obtain `const ol_dev_session_api*` (`OL_DEV_SESSION_API_V1_SIZE == 40` on x64):
+    * `isInGame(self, uint8_t* outInGame)` (`OL_THREAD_ANY`): sets `*outInGame` to `1` in an active game, `0` otherwise.
+    * `isDebugModeEnabled(self, uint8_t* outEnabled)` (`OL_THREAD_ANY`): sets `*outEnabled` to `1` only when debug mode is active
+      and policy allows (`allowDevTools != 0` and `OL_POLICY_ALLOW_DEBUG_MODE`); forced `0` when denied.
+    * `executeConsoleCommand(self, const char* command)` (`OL_THREAD_UI`, up to `OL_DEV_CONSOLE_COMMAND_MAX == 512u` bytes): returns
+      `OL_ERR_DENIED` when `allowDevTools == 0` or `OL_POLICY_ALLOW_CONSOLE_EXEC` is clear, `OL_ERR_WRONG_THREAD` off the UI thread,
+      `OL_ERR_INVALID_ARG` on null/empty/whitespace-only/overlong input, or `OL_ERR_UNAVAILABLE` if the backend is unavailable.
+    * `getSessionPolicy(self, ol_session_policy* outPolicy)` (`OL_THREAD_ANY`): fills the effective session policy using the standard
+      output-struct convention (`outPolicy->structSize >= OL_SESSION_POLICY_V1_SIZE`).
+  * Set `OL_PLUGIN_FLAG_DEV_TOOL` (`0x10u`) in `ol_plugin_manifest::flags` on dev/test plugins so the core skips them before load
+    (`OL_PLUGIN_STATE_SKIPPED`) whenever effective `allowDevTools == 0`.
+* **D2RL ABI 4/5 compat adapter (`<openloader/compat/lifecycle_v2.hpp>`):**
+  * Request `D2RL::LifecycleServiceV2` via `QueryService(D2RL::ServiceId::Lifecycle, 2, ...)` (`LifecycleServiceV2::AbiVersion == 2`,
+    `sizeof == 88` on x64). It appends `isInGame` (offset 56), `isDebugModeEnabled` (offset 64), `executeConsoleCommand` (offset 72),
+    and `getSessionPolicy` (offset 80) after the frozen `D2RL::LifecycleService` v1 prefix (56 bytes), preserving 100% binary
+    compatibility with v1 callers. `D2RL::Lifecycle::SessionPolicy` (16 bytes) matches `ol_session_policy` field-for-field.
+* **Policy defaults and tighten-only enforcement:**
+  * `SinglePlayer` (`OL_SESSION_MODE_SINGLE_PLAYER`) and `LanHost` (`OL_SESSION_MODE_LAN_HOST`) default ON (`allowDevTools = 1`,
+    `policyFlags = OL_POLICY_ALLOW_ALL_DEV`).
+  * `ServerManaged` (`OL_SESSION_MODE_SERVER_MANAGED`) defaults OFF (`allowDevTools = 0`, `policyFlags = 0`) unless the server
+    operator explicitly sets `OL_POLICY_CAP_DEV_TOOLS` (`1ULL << 6`) in `ServerPolicy` or the host attach policy explicitly grants it.
+  * Local configuration in `OpenLoader.toml` (`[core] allow_dev_tools`, `[core] test_harness`) is strictly tighten-only: it can
+    disable or narrow dev tools locally, and can never weaken a server operator's or host attach policy's OFF setting.

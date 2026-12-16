@@ -123,6 +123,7 @@ public:
     void getJoinStatus(ol_join_status* out) const noexcept;
     void getHandshakeResult(ol_handshake_result* out) const noexcept;
     void getServerPolicy(ol_server_policy* out) const noexcept;
+    [[nodiscard]] bool serverAllowsDevTools() const noexcept;
     ol_result enumPolicyScripts(ol_policy_script* out, uint32_t capacity, uint32_t* outCount) const noexcept;
     ol_result getFactsStatus(ol_facts_status* out) const noexcept;
 

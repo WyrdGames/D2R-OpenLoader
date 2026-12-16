@@ -11,6 +11,7 @@
 #include <openloader/core/plugin_id.h>
 #include <openloader/core/plugin_order.h>
 #include <openloader/core/services.h>
+#include <openloader/core/session_policy.h>
 #include <openloader/core/settings_ui.h>
 #include <openloader/core/settings_ui_layout.h>
 #include <openloader/core/startup_settings.h>
@@ -646,6 +647,155 @@ void TestHostSettingsExplicitKeys() {
 	CHECK_EQ(notInteger.entityPoolMb, 70u);
 	CHECK(!notInteger.entityPoolMbExplicit);
 	CHECK_EQ(notInteger.warnings.size(), size_t {1});
+}
+
+void TestHostSettingsDevTools() {
+	const auto parse = [](const std::string& text) { return ParseHostSettings(ConfigDocument::Parse(text), L"C:\\Base"); };
+
+	const auto omitted = parse("");
+	CHECK(omitted.allowDevTools);
+	CHECK(omitted.testHarness);
+	CHECK(!omitted.allowDevToolsExplicit);
+	CHECK(!omitted.testHarnessExplicit);
+	CHECK(omitted.EffectiveLocalAllowDevTools());
+	CHECK(omitted.warnings.empty());
+
+	const auto harnessOff = parse("[core]\ntest_harness = false\n");
+	CHECK(harnessOff.allowDevTools);
+	CHECK(!harnessOff.allowDevToolsExplicit);
+	CHECK(!harnessOff.testHarness);
+	CHECK(harnessOff.testHarnessExplicit);
+	CHECK(!harnessOff.EffectiveLocalAllowDevTools());
+	CHECK(harnessOff.warnings.empty());
+
+	const auto devOff = parse("[core]\nallow_dev_tools = false\n");
+	CHECK(!devOff.allowDevTools);
+	CHECK(devOff.allowDevToolsExplicit);
+	CHECK(devOff.testHarness);
+	CHECK(!devOff.testHarnessExplicit);
+	CHECK(!devOff.EffectiveLocalAllowDevTools());
+	CHECK(devOff.warnings.empty());
+
+	const auto explicitTrue = parse("[core]\nallow_dev_tools = true\ntest_harness = true\n");
+	CHECK(explicitTrue.allowDevTools && explicitTrue.allowDevToolsExplicit);
+	CHECK(explicitTrue.testHarness && explicitTrue.testHarnessExplicit);
+	CHECK(explicitTrue.EffectiveLocalAllowDevTools());
+	CHECK(explicitTrue.warnings.empty());
+
+	const auto badTypes = parse("[core]\nallow_dev_tools = \"no\"\ntest_harness = 0\n");
+	CHECK(badTypes.allowDevTools && !badTypes.allowDevToolsExplicit);
+	CHECK(badTypes.testHarness && !badTypes.testHarnessExplicit);
+	CHECK(badTypes.EffectiveLocalAllowDevTools());
+	CHECK_EQ(badTypes.warnings.size(), size_t {2});
+}
+
+void TestResolveSessionPolicy() {
+	const ol_session_policy def = ResolveSessionPolicy(nullptr, nullptr, true);
+	CHECK_EQ(def.structSize, OL_SESSION_POLICY_V1_SIZE);
+	CHECK_EQ(def.sessionMode, static_cast<uint32_t>(OL_SESSION_MODE_SINGLE_PLAYER));
+	CHECK_EQ(def.allowDevTools, uint8_t {1});
+	CHECK_EQ(def.serverManaged, uint8_t {0});
+	CHECK_EQ(def.reserved[0], uint8_t {0});
+	CHECK_EQ(def.reserved[1], uint8_t {0});
+	CHECK_EQ(def.policyFlags, OL_POLICY_ALLOW_ALL_DEV);
+	CHECK(PolicyAllowsConsoleExec(def));
+	CHECK(PolicyAllowsDebugMode(def));
+	CHECK(PolicyAllowsDevPlugins(def));
+
+	const ol_session_policy localOff = ResolveSessionPolicy(nullptr, nullptr, false);
+	CHECK_EQ(localOff.sessionMode, static_cast<uint32_t>(OL_SESSION_MODE_SINGLE_PLAYER));
+	CHECK_EQ(localOff.serverManaged, uint8_t {0});
+	CHECK_EQ(localOff.allowDevTools, uint8_t {0});
+	CHECK_EQ(localOff.policyFlags, 0u);
+	CHECK(!PolicyAllowsConsoleExec(localOff));
+	CHECK(!PolicyAllowsDebugMode(localOff));
+	CHECK(!PolicyAllowsDevPlugins(localOff));
+
+	ol_session_policy serverAttachOff {};
+	serverAttachOff.structSize    = OL_SESSION_POLICY_V1_SIZE;
+	serverAttachOff.sessionMode   = OL_SESSION_MODE_SERVER_MANAGED;
+	serverAttachOff.allowDevTools = 0u;
+	serverAttachOff.serverManaged = 1u;
+	serverAttachOff.policyFlags   = OL_POLICY_ALLOW_ALL_DEV;
+	const ol_session_policy resolvedServerOff = ResolveSessionPolicy(&serverAttachOff, nullptr, true);
+	CHECK_EQ(resolvedServerOff.sessionMode, static_cast<uint32_t>(OL_SESSION_MODE_SERVER_MANAGED));
+	CHECK_EQ(resolvedServerOff.serverManaged, uint8_t {1});
+	CHECK_EQ(resolvedServerOff.allowDevTools, uint8_t {0});
+	CHECK_EQ(resolvedServerOff.policyFlags, 0u);
+
+	ol_session_policy serverAttachOn {};
+	serverAttachOn.structSize    = OL_SESSION_POLICY_V1_SIZE;
+	serverAttachOn.sessionMode   = OL_SESSION_MODE_SERVER_MANAGED;
+	serverAttachOn.allowDevTools = 1u;
+	serverAttachOn.serverManaged = 1u;
+	serverAttachOn.policyFlags   = OL_POLICY_ALLOW_ALL_DEV;
+	const ol_session_policy resolvedServerOn = ResolveSessionPolicy(&serverAttachOn, nullptr, true);
+	CHECK_EQ(resolvedServerOn.sessionMode, static_cast<uint32_t>(OL_SESSION_MODE_SERVER_MANAGED));
+	CHECK_EQ(resolvedServerOn.serverManaged, uint8_t {1});
+	CHECK_EQ(resolvedServerOn.allowDevTools, uint8_t {1});
+	CHECK_EQ(resolvedServerOn.policyFlags, OL_POLICY_ALLOW_ALL_DEV);
+
+	const ol_session_policy resolvedServerOnLocalOff = ResolveSessionPolicy(&serverAttachOn, nullptr, false);
+	CHECK_EQ(resolvedServerOnLocalOff.sessionMode, static_cast<uint32_t>(OL_SESSION_MODE_SERVER_MANAGED));
+	CHECK_EQ(resolvedServerOnLocalOff.serverManaged, uint8_t {1});
+	CHECK_EQ(resolvedServerOnLocalOff.allowDevTools, uint8_t {0});
+	CHECK_EQ(resolvedServerOnLocalOff.policyFlags, 0u);
+
+	ol_session_policy partialAttach = serverAttachOn;
+	partialAttach.policyFlags       = OL_POLICY_ALLOW_DEBUG_MODE | 0x80000000u;
+	const ol_session_policy resolvedPartial = ResolveSessionPolicy(&partialAttach, nullptr, true);
+	CHECK_EQ(resolvedPartial.allowDevTools, uint8_t {1});
+	CHECK_EQ(resolvedPartial.policyFlags, OL_POLICY_ALLOW_DEBUG_MODE);
+	CHECK(PolicyAllowsDebugMode(resolvedPartial));
+	CHECK(!PolicyAllowsConsoleExec(resolvedPartial));
+	CHECK(!PolicyAllowsDevPlugins(resolvedPartial));
+
+	ol_session_policy mismatchedAttach = serverAttachOn;
+	mismatchedAttach.serverManaged     = 0u;
+	const ol_session_policy resolvedMismatched = ResolveSessionPolicy(&mismatchedAttach, nullptr, true);
+	CHECK_EQ(resolvedMismatched.sessionMode, static_cast<uint32_t>(OL_SESSION_MODE_SERVER_MANAGED));
+	CHECK_EQ(resolvedMismatched.serverManaged, uint8_t {1});
+	CHECK_EQ(resolvedMismatched.allowDevTools, uint8_t {0});
+	CHECK_EQ(resolvedMismatched.policyFlags, 0u);
+
+	ol_session_policy invalidModeAttach = def;
+	invalidModeAttach.sessionMode       = 99u;
+	const ol_session_policy resolvedInvalidMode = ResolveSessionPolicy(&invalidModeAttach, nullptr, true);
+	CHECK_EQ(resolvedInvalidMode.sessionMode, static_cast<uint32_t>(OL_SESSION_MODE_SERVER_MANAGED));
+	CHECK_EQ(resolvedInvalidMode.serverManaged, uint8_t {1});
+	CHECK_EQ(resolvedInvalidMode.allowDevTools, uint8_t {0});
+	CHECK_EQ(resolvedInvalidMode.policyFlags, 0u);
+
+	const ServerPolicyOverride joinDeny {.joined = true, .serverAllowsDevTools = false};
+	const ol_session_policy    spTightened = ResolveSessionPolicy(nullptr, &joinDeny, true);
+	CHECK_EQ(spTightened.sessionMode, static_cast<uint32_t>(OL_SESSION_MODE_SERVER_MANAGED));
+	CHECK_EQ(spTightened.serverManaged, uint8_t {1});
+	CHECK_EQ(spTightened.allowDevTools, uint8_t {0});
+	CHECK_EQ(spTightened.policyFlags, 0u);
+
+	const ServerPolicyOverride joinAllow {.joined = true, .serverAllowsDevTools = true};
+	const ol_session_policy    spJoinedAllow = ResolveSessionPolicy(nullptr, &joinAllow, true);
+	CHECK_EQ(spJoinedAllow.sessionMode, static_cast<uint32_t>(OL_SESSION_MODE_SERVER_MANAGED));
+	CHECK_EQ(spJoinedAllow.serverManaged, uint8_t {1});
+	CHECK_EQ(spJoinedAllow.allowDevTools, uint8_t {1});
+	CHECK_EQ(spJoinedAllow.policyFlags, OL_POLICY_ALLOW_ALL_DEV);
+
+	const ol_session_policy attachDeniedJoinAllow = ResolveSessionPolicy(&serverAttachOff, &joinAllow, true);
+	CHECK_EQ(attachDeniedJoinAllow.allowDevTools, uint8_t {0});
+	CHECK_EQ(attachDeniedJoinAllow.policyFlags, 0u);
+
+	const ol_session_policy localDeniedJoinAllow = ResolveSessionPolicy(nullptr, &joinAllow, false);
+	CHECK_EQ(localDeniedJoinAllow.sessionMode, static_cast<uint32_t>(OL_SESSION_MODE_SERVER_MANAGED));
+	CHECK_EQ(localDeniedJoinAllow.serverManaged, uint8_t {1});
+	CHECK_EQ(localDeniedJoinAllow.allowDevTools, uint8_t {0});
+	CHECK_EQ(localDeniedJoinAllow.policyFlags, 0u);
+
+	const ServerPolicyOverride notJoined {.joined = false, .serverAllowsDevTools = false};
+	const ol_session_policy    spUnjoined = ResolveSessionPolicy(nullptr, &notJoined, true);
+	CHECK_EQ(spUnjoined.sessionMode, static_cast<uint32_t>(OL_SESSION_MODE_SINGLE_PLAYER));
+	CHECK_EQ(spUnjoined.serverManaged, uint8_t {0});
+	CHECK_EQ(spUnjoined.allowDevTools, uint8_t {1});
+	CHECK_EQ(spUnjoined.policyFlags, OL_POLICY_ALLOW_ALL_DEV);
 }
 
 void TestHostSettings() {
@@ -1799,6 +1949,59 @@ void TestServiceRegistry() {
 	const auto again = owners.Register(&context);
 	CHECK(services.Query(&context, ServiceId::Mutation, 1, &out) == ServiceQueryResult::Unavailable);
 	CHECK(owners.Rollback(*again));
+}
+
+struct MultiVersionProvider final : ServiceProvider {
+	ServiceId   id;
+	const void* tableV1;
+	const void* tableV2;
+	mutable int queried = 0;
+
+	MultiVersionProvider(ServiceId i, const void* v1, const void* v2) : id(i), tableV1(v1), tableV2(v2) {}
+	ServiceId   Id() const noexcept override { return id; }
+	uint32_t    Version() const noexcept override { return 1; }
+	const void* Table() const noexcept override { return tableV1; }
+	bool        SupportsVersion(uint32_t version) const noexcept override { return version == 1 || version == 2; }
+	const void* TableForVersion(uint32_t version) const noexcept override {
+		if (version == 1) return tableV1;
+		if (version == 2) return tableV2;
+		return nullptr;
+	}
+	void OnQueried(const OwnerSnapshot&) noexcept override { ++queried; }
+};
+
+void TestServiceRegistryMultiVersion() {
+	OwnerRegistry   owners;
+	ServiceRegistry services(owners);
+
+	static const int     v1Table = 11;
+	static const int     v2Table = 22;
+	MultiVersionProvider provider(ServiceId::Lifecycle, &v1Table, &v2Table);
+	CHECK(services.Register(provider));
+
+	D2RL::PluginContext context {};
+	const auto          key = owners.Register(&context);
+	CHECK(key.has_value());
+
+	const void* out = nullptr;
+	CHECK(services.Query(&context, ServiceId::Lifecycle, 1, &out) == ServiceQueryResult::Success);
+	CHECK(out == &v1Table);
+	CHECK(services.Query(&context, ServiceId::Lifecycle, 2, &out) == ServiceQueryResult::Success);
+	CHECK(out == &v2Table);
+	CHECK(services.Query(&context, ServiceId::Lifecycle, 3, &out) == ServiceQueryResult::UnsupportedVersion);
+	CHECK(out == nullptr);
+	CHECK(services.Query(&context, ServiceId::Lifecycle, 0, &out) == ServiceQueryResult::UnsupportedVersion);
+	CHECK(out == nullptr);
+	CHECK_EQ(provider.queried, 2);
+
+	MultiVersionProvider missingV2(ServiceId::Lifecycle, &v1Table, nullptr);
+	CHECK(services.Register(missingV2));
+	CHECK(services.Query(&context, ServiceId::Lifecycle, 1, &out) == ServiceQueryResult::Success);
+	CHECK(out == &v1Table);
+	CHECK(services.Query(&context, ServiceId::Lifecycle, 2, &out) == ServiceQueryResult::Unavailable);
+	CHECK(out == nullptr);
+	CHECK(services.Query(&context, ServiceId::Lifecycle, 3, &out) == ServiceQueryResult::UnsupportedVersion);
+	CHECK(owners.Rollback(*key));
 }
 
 void TestUnloadOrder() {
@@ -3050,6 +3253,8 @@ int main() {
 	TestStartupSettingsUnicodePaths();
 	TestHostSettings();
 	TestHostSettingsExplicitKeys();
+	TestHostSettingsDevTools();
+	TestResolveSessionPolicy();
 	TestHostSettingsRender();
 	TestSettingsDraftBackup();
 	TestSettingsDraftMultiplayerButton();
@@ -3064,6 +3269,7 @@ int main() {
 	TestValidatePluginInfo();
 	TestOwnerRegistry();
 	TestServiceRegistry();
+	TestServiceRegistryMultiVersion();
 	TestUnloadOrder();
 	TestConsoleRegistration();
 	TestLogConsoleBackend();
