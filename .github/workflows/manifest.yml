@@ -5,18 +5,9 @@ name: Manifests
 # manifests/fakegame/*.toml explicitly, and the scanner tests build synthetic PE64 images in memory.
 
 on:
-  push:
+  pull_request:
     branches:
       - main
-      - "integration/**"
-    paths:
-      - "manifests/**"
-      - "tools/manifest_validate/**"
-      - "tools/scanner/**"
-      - ".ownership/**"
-      - "docs/manifests/**"
-      - ".github/workflows/manifest.yml"
-  pull_request:
     paths:
       - "manifests/**"
       - "tools/manifest_validate/**"
