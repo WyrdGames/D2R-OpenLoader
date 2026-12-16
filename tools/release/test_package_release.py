@@ -166,46 +166,93 @@ class ReproducibleTests(ReleaseFixture):
 class PackageTests(ReleaseFixture):
     def test_full_package_and_verify(self) -> None:
         sums = self.package()
-        self.assertEqual(set(sums), set(pr.ARCHIVES))
+        self.assertEqual(pr.ARCHIVES, (pr.RUNTIME_ZIP,))
+        self.assertFalse(hasattr(pr, "SDK_ZIP"))
+        self.assertEqual(set(sums), {pr.RUNTIME_ZIP})
+        self.assertFalse((self.out / "OpenLoader-SDK.zip").exists())
+        self.assertEqual(sorted(p.name for p in self.out.iterdir()), sorted([pr.RUNTIME_ZIP, pr.SUMS_FILE]))
         lines = (self.out / pr.SUMS_FILE).read_text().splitlines()
-        self.assertEqual(lines, [f"{sums[n]}  {n}" for n in sorted(sums)])
+        self.assertEqual(lines, [f"{sums[pr.RUNTIME_ZIP]}  {pr.RUNTIME_ZIP}"])
         self.assertEqual(pr.verify(self.out), [])
 
-        runtime = self.members(pr.RUNTIME_ZIP)
-        self.assertEqual(sorted(runtime), sorted([
+        packaged = self.members(pr.RUNTIME_ZIP)
+        self.assertEqual(sorted(packaged), sorted([
             "LICENSE", "OpenLoader.toml.example", "OpenLoaderCompatCore.dll", "OpenLoaderCore.dll", "README.md",
-            "THIRD_PARTY_NOTICES.md", "data/stash/openloader_stash_tab_body.json", "docs/d2rgs/README.md",
-            "docs/integration/host-attach.md",
-            "docs/user/guide/getting-started.md", "ol_mapper_launch.exe", "ol_tls_host.dll",
-            "openloader-dump.exe", "plugins/openloader-lua.dll", "install_openloader.bat", "launch_openloader.bat",
+            "THIRD_PARTY_NOTICES.md", "backend/server_ref/README.md",
+            "data/stash/openloader_stash_tab_body.json", "docs/d2rgs/README.md",
+            "docs/integration/host-attach.md", "docs/user/guide/getting-started.md",
+            "install_openloader.bat", "launch_openloader.bat", "ol_fakehost.exe",
+            "ol_mapper_launch.exe", "ol_private_host.dll", "ol_private_launch.exe",
+            "ol_tls_host.dll", "openloader-dump.exe", "plugins/openloader-lua.dll",
+            "samples/hello_c/hello.c", "sdk/cmake/OpenLoaderConfig.cmake",
+            "sdk/docs/cmake-package.md", "sdk/include/openloader/LICENSE",
+            "sdk/include/openloader/api.h", "tests/conformance/gameplay/roundtrip_test.cpp",
             "uninstall_openloader.bat",
         ]))
-        self.assertEqual(runtime["OpenLoader.toml.example"], SAMPLE.read_bytes().replace(b"\r\n", b"\n"))
-        self.assertEqual(runtime["README.md"], (RELEASE_DIR / "README.md").read_bytes().replace(b"\r\n", b"\n"))
+        self.assertEqual(packaged["OpenLoader.toml.example"], SAMPLE.read_bytes().replace(b"\r\n", b"\n"))
+        self.assertEqual(packaged["README.md"], (RELEASE_DIR / "README.md").read_bytes().replace(b"\r\n", b"\n"))
         for name in pr.SCRIPTS:
-            self.assertEqual(runtime[name], pr.crlf((RELEASE_DIR / "scripts" / name).read_bytes()), name)
-        sdk = self.members(pr.SDK_ZIP)
-        self.assertEqual(sorted(sdk), sorted([
-            "LICENSE", "THIRD_PARTY_NOTICES.md", "backend/server_ref/README.md", "ol_fakehost.exe",
-            "samples/hello_c/hello.c", "sdk/cmake/OpenLoaderConfig.cmake", "sdk/docs/cmake-package.md",
-            "sdk/include/openloader/LICENSE", "sdk/include/openloader/api.h",
-            "tests/conformance/gameplay/roundtrip_test.cpp",
-        ]))
+            self.assertEqual(packaged[name], pr.crlf((RELEASE_DIR / "scripts" / name).read_bytes()), name)
 
-    def test_copying_is_shipped_in_both_archives_when_present(self) -> None:
-        self.write_repo({"COPYING": "GPL text\n"})
+    def test_optional_files_shipped_only_when_present(self) -> None:
         self.package()
-        self.assertIn("COPYING", self.members(pr.RUNTIME_ZIP))
-        self.assertIn("COPYING", self.members(pr.SDK_ZIP))
+        before = self.members(pr.RUNTIME_ZIP)
+        for rel in ("COPYING", "bindings/d2r-91923-clean.toml", "data-builds.toml"):
+            self.assertNotIn(rel, before)
+        self.assertEqual(pr.verify(self.out), [])
+
+        self.write_repo({
+            "COPYING": "GPL text\n",
+            "bindings/d2r-91923-clean.toml": "schema_version = 1\n",
+            "data-builds.toml": "schema_version = 1\n",
+            "bindings/CMakeLists.txt": "# build file not packaged\n",
+            "bindings/src/table.cpp": "int table() { return 0; }\n",
+            "bindings/evidence/notes.txt": "internal evidence\n",
+        })
+        self.package()
+        after = self.members(pr.RUNTIME_ZIP)
+        for rel in ("COPYING", "bindings/d2r-91923-clean.toml", "data-builds.toml"):
+            self.assertIn(rel, after)
+        for rel in ("bindings/CMakeLists.txt", "bindings/src/table.cpp", "bindings/evidence/notes.txt"):
+            self.assertNotIn(rel, after)
         self.assertEqual(pr.verify(self.out), [])
 
     def test_optional_binaries_may_be_absent(self) -> None:
-        (self.build / "compat/d2rcore/OpenLoaderCompatCore.dll").unlink()
-        (self.build / "tests/fakegame/ol_fakehost.exe").unlink()
+        optional = (
+            ("compat/d2rcore/OpenLoaderCompatCore.dll", "OpenLoaderCompatCore.dll"),
+            ("host/ol_private_host.dll", "ol_private_host.dll"),
+            ("host/ol_private_launch.exe", "ol_private_launch.exe"),
+            ("tests/fakegame/ol_fakehost.exe", "ol_fakehost.exe"),
+        )
+        for rel, _member in optional:
+            (self.build / rel).unlink()
         self.package()
-        self.assertNotIn("OpenLoaderCompatCore.dll", self.members(pr.RUNTIME_ZIP))
-        self.assertNotIn("ol_fakehost.exe", self.members(pr.SDK_ZIP))
+        packaged = self.members(pr.RUNTIME_ZIP)
+        for _rel, member in optional:
+            self.assertNotIn(member, packaged)
         self.assertEqual(pr.verify(self.out), [])
+
+    def test_optional_binaries_collected_from_fallback_subdirs(self) -> None:
+        cases = (
+            ("OpenLoaderCompatCore.dll", "compat/d2rcore", ("host", "bin", "host/bin")),
+            ("ol_private_host.dll", "host", ("bin", "host/bin")),
+            ("ol_private_launch.exe", "host", ("bin", "host/bin")),
+        )
+        for name, primary, fallbacks in cases:
+            primary_path = self.build / primary / name
+            primary_bytes = primary_path.read_bytes()
+            primary_path.unlink()
+            for subdir in fallbacks:
+                with self.subTest(binary=name, fallback=subdir):
+                    fallback_path = self.build / subdir / name
+                    fallback_path.parent.mkdir(parents=True, exist_ok=True)
+                    expected = fake_pe(f"{name}:{subdir}")
+                    fallback_path.write_bytes(expected)
+                    self.package()
+                    self.assertEqual(self.members(pr.RUNTIME_ZIP)[name], expected)
+                    self.assertEqual(pr.verify(self.out), [])
+                    fallback_path.unlink()
+            primary_path.write_bytes(primary_bytes)
 
     def test_missing_required_binary_fails_in_release_mode(self) -> None:
         (self.build / "plugins/openloader-lua/openloader-lua.dll").unlink()
@@ -229,7 +276,15 @@ class PackageTests(ReleaseFixture):
             self.package()
 
     def test_forbidden_tracked_file_in_shipped_tree_refuses_to_package(self) -> None:
-        for rel in ("docs/user/fakegame.md", "samples/manifests/image.toml", "docs/d2rgs/D2R.exe"):
+        for rel in (
+            "docs/user/fakegame.md",
+            "samples/manifests/image.toml",
+            "docs/d2rgs/D2R.exe",
+            "docs/d2rgs/D2R-91923-CLEAN.EXE",
+            "docs/user/evidence/notes.md",
+            "samples/oracle/trace.txt",
+            "samples/Gen_Clean91923_Patches.py",
+        ):
             with self.subTest(rel=rel):
                 self.write_repo({rel: "x\n"})
                 with self.assertRaisesRegex(pr.ReleaseError, "refusing to package"):
@@ -273,46 +328,114 @@ class VerifyTests(ReleaseFixture):
 
     def test_tampered_sums_file_fails(self) -> None:
         sums = self.out / pr.SUMS_FILE
-        sums.write_text(sums.read_text().replace("OpenLoader-SDK.zip", "Other.zip"))
+        original = sums.read_text()
+        sums.write_text(original.replace("OpenLoader.zip", "Other.zip"))
         problems = pr.verify(self.out)
         self.assertTrue(any("must list exactly" in p for p in problems), problems)
+
+        sums.write_text(original + f"{'0' * 64}  OpenLoader-SDK.zip\n")
+        problems = pr.verify(self.out)
+        self.assertTrue(any("must list exactly" in p for p in problems), problems)
+
+    def test_stray_archive_in_out_dir_fails(self) -> None:
+        for stray_name in ("OpenLoader-SDK.zip", "Extra.ZIP"):
+            with self.subTest(stray_name=stray_name):
+                stray = self.out / stray_name
+                stray.write_bytes(b"PK\x05\x06" + bytes(18))
+                problems = pr.verify(self.out)
+                self.assertTrue(any(stray_name in p and "unexpected archive" in p for p in problems), problems)
+                stray.unlink()
+        self.assertEqual(pr.verify(self.out), [])
 
     def test_missing_sums_file_fails(self) -> None:
         (self.out / pr.SUMS_FILE).unlink()
         self.assertTrue(pr.verify(self.out))
 
     def test_injected_forbidden_member_fails(self) -> None:
-        cases = {
-            pr.RUNTIME_ZIP: (
-                ("manifests/builds/image.toml", b"schema_version = 1\n", "denied path segment 'manifests'"),
-                ("manifests/fakegame/fakegame.toml", b"schema_version = 1\n", "denied path segment 'manifests'"),
-                ("fakegame.exe", fake_pe("fakegame"), "denied name 'fakegame*'"),
-                ("D2R.exe", fake_pe("game"), "denied name 'd2r.exe'"),
-                ("OpenLoaderCore.pdb", b"pdb", "denied file type '.pdb'"),
-                ("OpenLoaderCore.lib", b"lib", "denied file type '.lib'"),
-                ("OpenLoaderCore.exp", b"exp", "denied file type '.exp'"),
-                ("private/notes.md", b"x\n", "denied path segment 'private'"),
-                ("tools/upx/readme.md", b"x\n", "PACKER-PATH"),
-                ("docs/user/extra.dll", fake_pe("extra"), "BIN-EXECUTABLE"),
-                ("notes.md", b"x\n", "not on the OpenLoader.zip allowlist"),
-                ("OpenLoader.toml", b"[core]\n", "not on the OpenLoader.zip allowlist"),
-                ("openloader-lua.dll", fake_pe("lua"), "not on the OpenLoader.zip allowlist"),
-                ("launch_openloader.bat", b"@echo off\n", "does not use CRLF line endings"),
-            ),
-            pr.SDK_ZIP: (
-                ("tests/fakegame/fakegame.exe", fake_pe("fakegame"), "denied name 'fakegame*'"),
-                ("OpenLoaderCore.dll", fake_pe("core"), "not on the OpenLoader-SDK.zip allowlist"),
-            ),
-        }
-        for archive, injections in cases.items():
-            original = self.members(archive)
-            for name, data, expected in injections:
-                with self.subTest(archive=archive, name=name):
-                    self.rewrite(archive, {**original, name: data})
-                    problems = pr.verify(self.out)
-                    self.assertTrue(any(name in p and expected in p for p in problems), problems)
-            self.rewrite(archive, original)
-            self.assertEqual(pr.verify(self.out), [])
+        injections = (
+            ("manifests/builds/image.toml", b"schema_version = 1\n", "denied path segment 'manifests'"),
+            ("manifests/fakegame/fakegame.toml", b"schema_version = 1\n", "denied path segment 'manifests'"),
+            ("Manifests/fakegame/fakegame.toml", b"schema_version = 1\n", "denied path segment 'manifests'"),
+            ("fakegame.exe", fake_pe("fakegame"), "denied name 'fakegame*'"),
+            ("tests/fakegame/fakegame.exe", fake_pe("fakegame"), "denied name 'fakegame*'"),
+            ("D2R.exe", fake_pe("game"), "denied name 'd2r.exe'"),
+            ("d2r-00000.exe", fake_pe("game"), "denied name 'd2r-*.exe'"),
+            ("D2R-00000.EXE", fake_pe("game"), "denied name 'd2r-*.exe'"),
+            ("d2r-91923-clean.exe", fake_pe("game"), "denied name 'd2r-*.exe'"),
+            ("D2R-91923-CLEAN.EXE", fake_pe("game"), "denied name 'd2r-*.exe'"),
+            ("olp_parity_driver.dll", fake_pe("driver"), "denied name '*parity_driver*'"),
+            ("OLP_PARITY_DRIVER.DLL", fake_pe("driver"), "denied name '*parity_driver*'"),
+            ("gen_clean91923_patches.py", b"print(1)\n", "denied name 'gen_clean91923_patches.py'"),
+            ("Gen_Clean91923_Patches.py", b"print(1)\n", "denied name 'gen_clean91923_patches.py'"),
+            ("bindings/evidence/notes.txt", b"x\n", "denied path segment 'evidence'"),
+            ("EVIDENCE/notes.txt", b"x\n", "denied path segment 'evidence'"),
+            ("tools/oracle/trace.txt", b"x\n", "denied path segment 'oracle'"),
+            ("Oracle/trace.txt", b"x\n", "denied path segment 'oracle'"),
+            ("host/parity/olp_parity_driver.cpp", b"int main() { return 0; }\n", "denied path segment 'parity'"),
+            ("PARITY/notes.txt", b"x\n", "denied path segment 'parity'"),
+            ("docs/user/anchors/a.toml", b"x = 1\n", "denied path segment 'anchors'"),
+            ("Anchors/a.toml", b"x = 1\n", "denied path segment 'anchors'"),
+            ("docs/user/scan-runs/run1.json", b"{}\n", "denied path segment 'scan-runs'"),
+            ("Scan-Runs/run1.json", b"{}\n", "denied path segment 'scan-runs'"),
+            ("owner-manifests/d2r.toml", b"schema_version = 1\n", "denied path segment 'owner-manifests'"),
+            ("Owner-Manifests/d2r.toml", b"schema_version = 1\n", "denied path segment 'owner-manifests'"),
+            ("OpenLoaderCore.pdb", b"pdb", "denied file type '.pdb'"),
+            ("OpenLoaderCore.PDB", b"pdb", "denied file type '.pdb'"),
+            ("OpenLoaderCore.lib", b"lib", "denied file type '.lib'"),
+            ("OpenLoaderCore.exp", b"exp", "denied file type '.exp'"),
+            ("private/notes.md", b"x\n", "denied path segment 'private'"),
+            ("Private/notes.md", b"x\n", "denied path segment 'private'"),
+            ("tools/upx/readme.md", b"x\n", "PACKER-PATH"),
+            ("docs/user/extra.dll", fake_pe("extra"), "BIN-EXECUTABLE"),
+            ("notes.md", b"x\n", "not on the OpenLoader.zip allowlist"),
+            ("OpenLoader.toml", b"[core]\n", "not on the OpenLoader.zip allowlist"),
+            ("openloader-lua.dll", fake_pe("lua"), "not on the OpenLoader.zip allowlist"),
+            ("launch_openloader.bat", b"@echo off\n", "does not use CRLF line endings"),
+        )
+        original = self.members(pr.RUNTIME_ZIP)
+        for name, data, expected in injections:
+            with self.subTest(name=name):
+                self.rewrite(pr.RUNTIME_ZIP, {**original, name: data})
+                problems = pr.verify(self.out)
+                self.assertTrue(any(name in p and expected in p for p in problems), problems)
+        self.rewrite(pr.RUNTIME_ZIP, original)
+        self.assertEqual(pr.verify(self.out), [])
+
+    def test_repo_only_paths_excluded_and_rejected_if_injected(self) -> None:
+        repo_only = (
+            ".ci/check.sh",
+            ".githooks/pre-commit",
+            ".ownership/rules.toml",
+            "docs/specs/core.md",
+            "docs/design/internal.md",
+            "docs/oracle-trace-format.md",
+            "tests/oracle/trace_test.py",
+            "tools/oracle/run.py",
+            "compat/parity/driver.cpp",
+            "tools/parity/check.py",
+            "tools/ownership/check.py",
+            "tools/datacompat/check.py",
+            "tools/x6/run.py",
+            "tools/scrub/scrub.py",
+            "tools/scanner/scan.py",
+            "tools/manifest_validate/check.py",
+            "tools/inspect/dump.py",
+            "manifests/fakegame/fakegame.toml",
+        )
+        self.write_repo({rel: "internal\n" for rel in repo_only})
+        self.package()
+        packaged = self.members(pr.RUNTIME_ZIP)
+        for rel in repo_only:
+            self.assertNotIn(rel, packaged)
+        self.assertEqual(pr.verify(self.out), [])
+
+        for rel in repo_only:
+            with self.subTest(injected=rel):
+                self.rewrite(pr.RUNTIME_ZIP, {**packaged, rel: b"internal\n"})
+                problems = pr.verify(self.out)
+                self.assertTrue(any(rel in p for p in problems), problems)
+        self.rewrite(pr.RUNTIME_ZIP, packaged)
+        self.assertEqual(pr.verify(self.out), [])
 
     def test_packer_section_in_binary_fails(self) -> None:
         members = self.members(pr.RUNTIME_ZIP)
@@ -322,13 +445,13 @@ class VerifyTests(ReleaseFixture):
         self.assertTrue(any("PACKER-SECTION" in p for p in pr.verify(self.out)))
 
     def test_non_reproducible_metadata_fails(self) -> None:
-        members = self.members(pr.SDK_ZIP)
+        members = self.members(pr.RUNTIME_ZIP)
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w") as zf:
             for name in sorted(members):
                 zf.writestr(zipfile.ZipInfo(name, date_time=(2020, 1, 1, 0, 0, 0)), members[name])
-        (self.out / pr.SDK_ZIP).write_bytes(buf.getvalue())
-        self.rewrite_sums_only(pr.SDK_ZIP)
+        (self.out / pr.RUNTIME_ZIP).write_bytes(buf.getvalue())
+        self.rewrite_sums_only(pr.RUNTIME_ZIP)
         self.assertTrue(any("reproducible value" in p for p in pr.verify(self.out)))
 
     def rewrite_sums_only(self, archive: str) -> None:
@@ -743,7 +866,18 @@ class InstallScriptTests(ReleaseFixture):
         self.assertIn("reads its settings and never writes it", out)
         installed = self.hashes(self.loader)
         self.assertEqual(installed.pop("OpenLoader.toml"), pr.sha256_hex(packaged[pr.CONFIG_MEMBER]))
-        self.assertEqual(installed, {name: pr.sha256_hex(data) for name, data in packaged.items()})
+        runtime_files = {
+            "OpenLoaderCore.dll", "OpenLoaderCompatCore.dll", "openloader-dump.exe",
+            "ol_mapper_launch.exe", "ol_tls_host.dll", "plugins/openloader-lua.dll",
+            "install_openloader.bat", "launch_openloader.bat", "uninstall_openloader.bat",
+            pr.CONFIG_MEMBER, "README.md", "LICENSE", "THIRD_PARTY_NOTICES.md", "COPYING",
+        }
+        expected_installed = {
+            name: pr.sha256_hex(data)
+            for name, data in packaged.items()
+            if name in runtime_files or name.startswith(("data/", "docs/"))
+        }
+        self.assertEqual(installed, expected_installed)
         self.assertEqual(self.retail(), retail)
 
         self.write(self.loader / "OpenLoader.toml", b"[core]\r\nlog_level = \"debug\" # mine\r\n")

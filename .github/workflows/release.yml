@@ -85,7 +85,6 @@ jobs:
           name: openloader-release-${{ env.RELEASE_VERSION }}
           path: |
             ${{ runner.temp }}/release/OpenLoader.zip
-            ${{ runner.temp }}/release/OpenLoader-SDK.zip
             ${{ runner.temp }}/release/SHA256SUMS.txt
           if-no-files-found: error
 
@@ -132,4 +131,4 @@ jobs:
             --verify-tag \
             --title "OpenLoader $TAG" \
             --notes "OpenLoader $TAG. Check downloads with: sha256sum --check SHA256SUMS.txt" \
-            release/OpenLoader.zip release/OpenLoader-SDK.zip release/SHA256SUMS.txt
+            release/OpenLoader.zip release/SHA256SUMS.txt
