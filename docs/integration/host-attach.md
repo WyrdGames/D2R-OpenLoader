@@ -47,7 +47,7 @@ core older than your header still works: it reads only the fields it knows.
 * `allowDevTools`: `1` = allowed, `0` = denied.
 * `serverManaged`: `0` = local/LAN (`SINGLE_PLAYER` or `LAN_HOST`), `1` = server/realm-managed (`SERVER_MANAGED`).
 * `reserved[2]`: must be `{0, 0}`.
-* `policyFlags`: bitmask of `OL_POLICY_ALLOW_CONSOLE_EXEC` (`0x1u`), `OL_POLICY_ALLOW_DEBUG_MODE` (`0x2u`), `OL_POLICY_ALLOW_DEV_PLUGINS` (`0x4u`) (`OL_POLICY_ALLOW_ALL_DEV == 0x7u`); must be `0` when `allowDevTools == 0`.
+* `policyFlags`: bitmask of `OL_POLICY_ALLOW_CONSOLE_EXEC` (`0x1u`), `OL_POLICY_ALLOW_DEBUG_MODE` (`0x2u`), `OL_POLICY_ALLOW_DEV_PLUGINS` (`0x4u`) (`OL_POLICY_ALLOW_ALL_DEV == 0x7u`); must be `0` when `allowDevTools == 0` (nonzero `policyFlags` with `allowDevTools == 0` is rejected by `checkAttachInputs` with `OL_ERR_INVALID_ARG`).
 
 All strings are NUL-terminated **UTF-8**, paths included; the core never interprets them in the ANSI code page.
 
@@ -193,16 +193,29 @@ looking up host modules via `GetModuleHandleA`:
     * `getSessionPolicy(self, ol_session_policy* outPolicy)` (`OL_THREAD_ANY`): fills the effective session policy using the standard
       output-struct convention (`outPolicy->structSize >= OL_SESSION_POLICY_V1_SIZE`).
   * Set `OL_PLUGIN_FLAG_DEV_TOOL` (`0x10u`) in `ol_plugin_manifest::flags` on dev/test plugins so the core skips them before load
-    (`OL_PLUGIN_STATE_SKIPPED`) whenever effective `allowDevTools == 0`.
+    (`OL_PLUGIN_STATE_SKIPPED`) at plugin activation/load time whenever effective `allowDevTools == 0` or
+    `OL_POLICY_ALLOW_DEV_PLUGINS` is clear. Because dev-plugin skipping runs at activation/load time, server-managed realms should
+    pass `ol_host_attach_info::sessionPolicy` (`OL_SESSION_MODE_SERVER_MANAGED`, `allowDevTools = 0`) at attach time so dev plugins
+    never load; a mid-session `d2rgs` join immediately locks down `isDebugModeEnabled` and `executeConsoleCommand` for the duration
+    of the joined session (already-loaded plugins remain loaded until restart/unload).
 * **D2RL ABI 4/5 compat adapter (`<openloader/compat/lifecycle_v2.hpp>`):**
   * Request `D2RL::LifecycleServiceV2` via `QueryService(D2RL::ServiceId::Lifecycle, 2, ...)` (`LifecycleServiceV2::AbiVersion == 2`,
     `sizeof == 88` on x64). It appends `isInGame` (offset 56), `isDebugModeEnabled` (offset 64), `executeConsoleCommand` (offset 72),
     and `getSessionPolicy` (offset 80) after the frozen `D2RL::LifecycleService` v1 prefix (56 bytes), preserving 100% binary
     compatibility with v1 callers. `D2RL::Lifecycle::SessionPolicy` (16 bytes) matches `ol_session_policy` field-for-field.
+    `D2RL::LifecycleServiceV2::getSessionPolicy` fails closed (returns `false`) when no policy provider is bound.
+* **Production compat backend wiring (clean 91923 hosts):**
+  * On clean 91923 hosts, `hostdll` publishes `compat.fn.execute_console_command` and `compat.fn.set_dev_session_policy` from
+    `OpenLoaderCompatCore.dll`, wiring production console execution and enforcing the same resolved `SessionPolicy` across both the
+    new SDK surfaces (`OL_SERVICE_DEV_SESSION`, `D2RL::LifecycleServiceV2`) and the legacy ABI 4/5 `PluginApi`
+    `ExecuteConsoleCommand` / `IsDebugModeEnabled` entry points without `GetModuleHandleA`.
 * **Policy defaults and tighten-only enforcement:**
   * `SinglePlayer` (`OL_SESSION_MODE_SINGLE_PLAYER`) and `LanHost` (`OL_SESSION_MODE_LAN_HOST`) default ON (`allowDevTools = 1`,
     `policyFlags = OL_POLICY_ALLOW_ALL_DEV`).
   * `ServerManaged` (`OL_SESSION_MODE_SERVER_MANAGED`) defaults OFF (`allowDevTools = 0`, `policyFlags = 0`) unless the server
     operator explicitly sets `OL_POLICY_CAP_DEV_TOOLS` (`1ULL << 6`) in `ServerPolicy` or the host attach policy explicitly grants it.
+  * Hosts using `olnet::JoinSession` bind it with `Core::BindJoinSession(session)` (or `JoinSession::setDevToolsPolicyCallback(...)`)
+    so join, `ServerPolicy`, and leave transitions propagate directly to `Core::SetServerPolicyOverride(...)` (offline
+    `OL_SERVICE_NET` serves `OfflineNetTable()`).
   * Local configuration in `OpenLoader.toml` (`[core] allow_dev_tools`, `[core] test_harness`) is strictly tighten-only: it can
     disable or narrow dev tools locally, and can never weaken a server operator's or host attach policy's OFF setting.

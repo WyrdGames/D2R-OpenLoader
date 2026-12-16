@@ -12,6 +12,7 @@
 #include <openloader/server_ref/d2rgs.h>
 
 #include <deque>
+#include <utility>
 
 using namespace conformance;
 using namespace openloader::server_ref;
@@ -357,28 +358,44 @@ void test_facts_dropped_before_policy() {
 }
 
 void test_join_dev_tools_policy() {
+    using DevEvent = std::pair<bool, bool>;
+
     SessionConfig prodCfg = serverConfig(OL_WIRE_PROFILE_VANILLA, 1);
     CHECK(!prodCfg.policy->allowDevTools);
     Loop prodLoop(prodCfg);
+    std::vector<DevEvent> prodEvents;
+    prodLoop.client.setDevToolsPolicyCallback(
+        [&](bool joined, bool allowed) { prodEvents.emplace_back(joined, allowed); });
+    CHECK(prodEvents == (std::vector<DevEvent> {{false, false}}));
     CHECK(!prodLoop.client.serverAllowsDevTools());
     prodLoop.client.setManifest(clientManifest(OL_WIRE_PROFILE_VANILLA));
     prodLoop.join(OL_WIRE_PROFILE_VANILLA);
     CHECK_EQ(prodLoop.client.state(), OL_JOIN_IN_GAME);
     CHECK(!prodLoop.client.serverAllowsDevTools());
+    CHECK(prodEvents == (std::vector<DevEvent> {{false, false}, {true, false}}));
     ol_server_policy prodPol {};
     prodPol.structSize = sizeof(prodPol);
     prodLoop.client.getServerPolicy(&prodPol);
     CHECK((prodPol.flags & OL_POLICY_PRESENT) != 0);
     CHECK_EQ(prodPol.capabilities & OL_POLICY_CAP_DEV_TOOLS, UINT64_C(0));
+    prodLoop.client.leave();
+    CHECK_EQ(prodLoop.client.state(), OL_JOIN_CLOSED);
+    CHECK(!prodLoop.client.serverAllowsDevTools());
+    CHECK(prodEvents == (std::vector<DevEvent> {{false, false}, {true, false}, {false, false}}));
 
     SessionConfig devCfg = serverConfig(OL_WIRE_PROFILE_VANILLA, 1);
     devCfg.policy->allowDevTools = true;
     Loop devLoop(devCfg);
+    std::vector<DevEvent> devEvents;
+    devLoop.client.setDevToolsPolicyCallback(
+        [&](bool joined, bool allowed) { devEvents.emplace_back(joined, allowed); });
+    CHECK(devEvents == (std::vector<DevEvent> {{false, false}}));
     CHECK(!devLoop.client.serverAllowsDevTools());
     devLoop.client.setManifest(clientManifest(OL_WIRE_PROFILE_VANILLA));
     devLoop.join(OL_WIRE_PROFILE_VANILLA);
     CHECK_EQ(devLoop.client.state(), OL_JOIN_IN_GAME);
     CHECK(devLoop.client.serverAllowsDevTools());
+    CHECK(devEvents == (std::vector<DevEvent> {{false, false}, {true, false}, {true, true}}));
     ol_server_policy devPol {};
     devPol.structSize = sizeof(devPol);
     devLoop.client.getServerPolicy(&devPol);
@@ -387,14 +404,33 @@ void test_join_dev_tools_policy() {
     devLoop.client.leave();
     CHECK_EQ(devLoop.client.state(), OL_JOIN_CLOSED);
     CHECK(!devLoop.client.serverAllowsDevTools());
+    CHECK(devEvents == (std::vector<DevEvent> {{false, false}, {true, false}, {true, true}, {false, false}}));
+    ol_server_policy afterLeavePol {};
+    afterLeavePol.structSize = sizeof(afterLeavePol);
+    devLoop.client.getServerPolicy(&afterLeavePol);
+    CHECK((afterLeavePol.flags & OL_POLICY_PRESENT) != 0);
+    CHECK_EQ(afterLeavePol.capabilities, devPol.capabilities);
+    CHECK((afterLeavePol.capabilities & OL_POLICY_CAP_DEV_TOOLS) != 0);
+    CHECK_EQ(afterLeavePol.policyVersion, devPol.policyVersion);
 
     Loop discLoop(devCfg);
+    std::vector<DevEvent> discEvents;
+    discLoop.client.setDevToolsPolicyCallback(
+        [&](bool joined, bool allowed) { discEvents.emplace_back(joined, allowed); });
+    CHECK(discEvents == (std::vector<DevEvent> {{false, false}}));
     discLoop.client.setManifest(clientManifest(OL_WIRE_PROFILE_VANILLA));
     discLoop.join(OL_WIRE_PROFILE_VANILLA);
     CHECK(discLoop.client.serverAllowsDevTools());
+    CHECK(discEvents == (std::vector<DevEvent> {{false, false}, {true, false}, {true, true}}));
     discLoop.client.onHostState(OL_NET_STATE_CLOSED, OL_OK);
     CHECK_EQ(discLoop.client.state(), OL_JOIN_CLOSED);
     CHECK(!discLoop.client.serverAllowsDevTools());
+    CHECK(discEvents == (std::vector<DevEvent> {{false, false}, {true, false}, {true, true}, {false, false}}));
+    ol_server_policy afterDiscPol {};
+    afterDiscPol.structSize = sizeof(afterDiscPol);
+    discLoop.client.getServerPolicy(&afterDiscPol);
+    CHECK((afterDiscPol.flags & OL_POLICY_PRESENT) != 0);
+    CHECK((afterDiscPol.capabilities & OL_POLICY_CAP_DEV_TOOLS) != 0);
 }
 
 const Case kCases[] = {

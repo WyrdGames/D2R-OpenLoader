@@ -22,6 +22,7 @@
 #include <set>
 #include <stdexcept>
 
+#include "olw_net.h"
 #include "open_services.h"
 #include "seh.h"
 
@@ -341,6 +342,17 @@ void Core::SetDependencySource(DependencySource* source) noexcept {
 }
 
 Core::~Core() {
+	olnet::JoinSession* boundSession = nullptr;
+	{
+		std::lock_guard lock(policyMutex_);
+		boundSession                   = boundJoinSession_;
+		boundJoinSession_              = nullptr;
+		sessionPolicyObserver_         = nullptr;
+		sessionPolicyObserverUserData_ = nullptr;
+	}
+	if (boundSession != nullptr) {
+		boundSession->setDevToolsPolicyCallback({});
+	}
 	bool anyLoaded = false;
 	{
 		std::lock_guard lock(mutex_);
@@ -895,16 +907,32 @@ void Core::ClearUiThreadPost() noexcept {
 	openServices_->ClearUiThreadPost();
 }
 
-void Core::SetSessionPolicy(const ol_session_policy& policy) noexcept {
-	const ol_session_policy resolved = ResolveSessionPolicy(&policy, nullptr, true);
-	std::lock_guard         lock(policyMutex_);
-	hasAttachPolicy_    = true;
-	attachPolicy_       = resolved;
-	localAllowDevTools_ = true;
-	hasServerOverride_  = false;
-	serverOverride_     = {};
+ol_session_policy Core::ApplyEffectiveSessionPolicyLocked() noexcept {
+	const ol_session_policy policy = ResolveSessionPolicy(
+	    hasAttachPolicy_ ? &attachPolicy_ : nullptr, hasServerOverride_ ? &serverOverride_ : nullptr, localAllowDevTools_);
 	if (openServices_ != nullptr) {
-		openServices_->SetSessionPolicy(resolved);
+		openServices_->SetSessionPolicy(policy);
+	}
+	return policy;
+}
+
+void Core::OnJoinSessionDevToolsPolicy(const olnet::JoinSession* session, bool joined, bool allowDevTools) noexcept {
+	ol_session_policy     policy {};
+	SessionPolicyObserver observer = nullptr;
+	void*                 userData = nullptr;
+	{
+		std::lock_guard lock(policyMutex_);
+		if (boundJoinSession_ != session) {
+			return;
+		}
+		serverOverride_    = ServerPolicyOverride {.joined = joined, .serverAllowsDevTools = allowDevTools};
+		hasServerOverride_ = joined;
+		policy             = ApplyEffectiveSessionPolicyLocked();
+		observer           = sessionPolicyObserver_;
+		userData           = sessionPolicyObserverUserData_;
+	}
+	if (observer != nullptr) {
+		observer(policy, userData);
 	}
 }
 
@@ -913,30 +941,97 @@ ol_session_policy Core::SessionPolicy() const noexcept {
 }
 
 void Core::ConfigureSessionPolicy(const ol_session_policy* attachPolicy, bool localAllowDevTools) noexcept {
-	std::lock_guard lock(policyMutex_);
-	hasAttachPolicy_ = attachPolicy != nullptr;
-	if (attachPolicy != nullptr) {
-		attachPolicy_ = *attachPolicy;
-	} else {
-		attachPolicy_ = DefaultSessionPolicy();
+	ol_session_policy     policy {};
+	SessionPolicyObserver observer = nullptr;
+	void*                 userData = nullptr;
+	{
+		std::lock_guard lock(policyMutex_);
+		hasAttachPolicy_ = attachPolicy != nullptr;
+		if (attachPolicy != nullptr) {
+			attachPolicy_ = *attachPolicy;
+		} else {
+			attachPolicy_ = DefaultSessionPolicy();
+		}
+		localAllowDevTools_ = localAllowDevTools;
+		policy              = ApplyEffectiveSessionPolicyLocked();
+		observer            = sessionPolicyObserver_;
+		userData            = sessionPolicyObserverUserData_;
 	}
-	localAllowDevTools_            = localAllowDevTools;
-	const ol_session_policy policy = ResolveSessionPolicy(
-	    hasAttachPolicy_ ? &attachPolicy_ : nullptr, hasServerOverride_ ? &serverOverride_ : nullptr, localAllowDevTools_);
-	if (openServices_ != nullptr) {
-		openServices_->SetSessionPolicy(policy);
+	if (observer != nullptr) {
+		observer(policy, userData);
 	}
 }
 
 void Core::SetServerPolicyOverride(const ServerPolicyOverride& override) noexcept {
-	std::lock_guard lock(policyMutex_);
-	serverOverride_                = override;
-	hasServerOverride_             = override.joined;
-	const ol_session_policy policy = ResolveSessionPolicy(
-	    hasAttachPolicy_ ? &attachPolicy_ : nullptr, hasServerOverride_ ? &serverOverride_ : nullptr, localAllowDevTools_);
-	if (openServices_ != nullptr) {
-		openServices_->SetSessionPolicy(policy);
+	ol_session_policy     policy {};
+	SessionPolicyObserver observer = nullptr;
+	void*                 userData = nullptr;
+	{
+		std::lock_guard lock(policyMutex_);
+		serverOverride_    = override;
+		hasServerOverride_ = override.joined;
+		policy             = ApplyEffectiveSessionPolicyLocked();
+		observer           = sessionPolicyObserver_;
+		userData           = sessionPolicyObserverUserData_;
 	}
+	if (observer != nullptr) {
+		observer(policy, userData);
+	}
+}
+
+void Core::SetSessionPolicyObserver(SessionPolicyObserver observer, void* userData) noexcept {
+	ol_session_policy policy {};
+	{
+		std::lock_guard lock(policyMutex_);
+		sessionPolicyObserver_         = observer;
+		sessionPolicyObserverUserData_ = observer != nullptr ? userData : nullptr;
+		if (observer != nullptr) {
+			policy = ApplyEffectiveSessionPolicyLocked();
+		}
+	}
+	if (observer != nullptr) {
+		observer(policy, userData);
+	}
+}
+
+void Core::BindJoinSession(olnet::JoinSession& session) noexcept {
+	olnet::JoinSession* previous = nullptr;
+	{
+		std::lock_guard lock(policyMutex_);
+		if (boundJoinSession_ != nullptr && boundJoinSession_ != &session) {
+			previous = boundJoinSession_;
+		}
+		boundJoinSession_ = &session;
+	}
+	if (previous != nullptr) {
+		previous->setDevToolsPolicyCallback({});
+	}
+	try {
+		session.setDevToolsPolicyCallback([this, sessionPtr = &session](bool joined, bool allowDevTools) noexcept {
+			OnJoinSessionDevToolsPolicy(sessionPtr, joined, allowDevTools);
+		});
+	} catch (...) {
+		std::lock_guard lock(policyMutex_);
+		if (boundJoinSession_ == &session) {
+			boundJoinSession_ = nullptr;
+		}
+	}
+}
+
+void Core::UnbindJoinSession(olnet::JoinSession& session) noexcept {
+	bool wasBound = false;
+	{
+		std::lock_guard lock(policyMutex_);
+		if (boundJoinSession_ == &session) {
+			boundJoinSession_ = nullptr;
+			wasBound          = true;
+		}
+	}
+	if (!wasBound) {
+		return;
+	}
+	session.setDevToolsPolicyCallback({});
+	SetServerPolicyOverride(ServerPolicyOverride {.joined = false, .serverAllowsDevTools = false});
 }
 
 void Core::SetDevSessionCallbacks(const DevSessionCallbacks& callbacks) noexcept {

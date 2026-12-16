@@ -51,6 +51,8 @@ constexpr CompatFn kCompatFns[] = {
     {"compat.fn.assign_and_send_wide_item_stat_update", "AssignAndSendWideItemStatUpdate"},
     {"compat.fn.set_plugin_string_sources", "olp_set_plugin_string_sources"},
     {"compat.fn.are_saves_idle", "olp_are_saves_idle"},
+    {"compat.fn.execute_console_command", "ol_compat_execute_console_command"},
+    {"compat.fn.set_dev_session_policy", "ol_compat_set_dev_session_policy"},
     {"core.fn.set_tcpip_host_port", "ol_compat_set_tcpip_host_port"},
     {"core.fn.tcpip_listener_state", "ol_compat_tcpip_listener_state"},
     {"core.fn.tcpip_join_attempts", "ol_compat_tcpip_join_attempts"},

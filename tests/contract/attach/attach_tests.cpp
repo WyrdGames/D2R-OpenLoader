@@ -730,6 +730,26 @@ void sessionPolicyInvalidRefused() {
     withPolicy([](ol_session_policy& p) { p.policyFlags = 0x8u; }, OL_ERR_INVALID_ARG, "policy unknown flag bit");
     withPolicy([](ol_session_policy& p) { p.policyFlags = OL_POLICY_ALLOW_ALL_DEV | 0x80000000u; }, OL_ERR_INVALID_ARG, "policy high flag bit");
     withPolicy([](ol_session_policy& p) {
+        p.allowDevTools = 0u;
+        p.policyFlags = OL_POLICY_ALLOW_CONSOLE_EXEC;
+    }, OL_ERR_INVALID_ARG, "allowDevTools=0 with console exec flag");
+    withPolicy([](ol_session_policy& p) {
+        p.allowDevTools = 0u;
+        p.policyFlags = OL_POLICY_ALLOW_ALL_DEV;
+    }, OL_ERR_INVALID_ARG, "allowDevTools=0 with all dev flags");
+    withPolicy([](ol_session_policy& p) {
+        p.sessionMode = static_cast<uint32_t>(OL_SESSION_MODE_SERVER_MANAGED);
+        p.serverManaged = 1u;
+        p.allowDevTools = 0u;
+        p.policyFlags = OL_POLICY_ALLOW_CONSOLE_EXEC;
+    }, OL_ERR_INVALID_ARG, "server managed allowDevTools=0 with console exec flag");
+    withPolicy([](ol_session_policy& p) {
+        p.sessionMode = static_cast<uint32_t>(OL_SESSION_MODE_SERVER_MANAGED);
+        p.serverManaged = 1u;
+        p.allowDevTools = 0u;
+        p.policyFlags = OL_POLICY_ALLOW_ALL_DEV;
+    }, OL_ERR_INVALID_ARG, "server managed allowDevTools=0 with all dev flags");
+    withPolicy([](ol_session_policy& p) {
         p.sessionMode = static_cast<uint32_t>(OL_SESSION_MODE_SERVER_MANAGED);
         p.serverManaged = 0u;
     }, OL_ERR_INVALID_ARG, "server mode with serverManaged=0");

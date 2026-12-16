@@ -586,6 +586,17 @@ void sessionPolicyRules() {
         CHECK(withPolicy(&bad) == OL_ERR_INVALID_ARG);
     }
 
+    for (const uint32_t deniedFlags : {uint32_t{OL_POLICY_ALLOW_CONSOLE_EXEC}, uint32_t{OL_POLICY_ALLOW_DEBUG_MODE},
+                                       uint32_t{OL_POLICY_ALLOW_DEV_PLUGINS}, uint32_t{OL_POLICY_ALLOW_ALL_DEV}}) {
+        ol_session_policy badSp = spDenied;
+        badSp.policyFlags = deniedFlags;
+        CHECK(withPolicy(&badSp) == OL_ERR_INVALID_ARG);
+
+        ol_session_policy badServer = serverDenied;
+        badServer.policyFlags = deniedFlags;
+        CHECK(withPolicy(&badServer) == OL_ERR_INVALID_ARG);
+    }
+
     ol_session_policy serverModeLocalFlag = serverDenied;
     serverModeLocalFlag.serverManaged = 0u;
     CHECK(withPolicy(&serverModeLocalFlag) == OL_ERR_INVALID_ARG);

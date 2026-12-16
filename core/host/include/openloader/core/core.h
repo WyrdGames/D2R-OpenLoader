@@ -41,6 +41,10 @@ namespace openloader::api {
 class OlSession;
 }
 
+namespace openloader::olnet {
+class JoinSession;
+}
+
 namespace openloader::ui_ext {
 struct ConfigValue;
 }
@@ -234,10 +238,14 @@ public:
 	// The bound UiThread's queue takes nothing more: UI-ext teardown neither posts to it nor waits for it.
 	void      ClearUiThreadPost() noexcept;
 
-	void                            SetSessionPolicy(const ol_session_policy& policy) noexcept;
+	using SessionPolicyObserver = void (*)(const ol_session_policy& policy, void* userData) noexcept;
+
 	[[nodiscard]] ol_session_policy SessionPolicy() const noexcept;
 	void                            ConfigureSessionPolicy(const ol_session_policy* attachPolicy, bool localAllowDevTools) noexcept;
 	void                            SetServerPolicyOverride(const ServerPolicyOverride& override) noexcept;
+	void                            SetSessionPolicyObserver(SessionPolicyObserver observer, void* userData) noexcept;
+	void                            BindJoinSession(olnet::JoinSession& session) noexcept;
+	void                            UnbindJoinSession(olnet::JoinSession& session) noexcept;
 	void                            SetDevSessionCallbacks(const DevSessionCallbacks& callbacks) noexcept;
 
 	// Replaces CoreOptions::dependencies. Call before any plugin loads; the
@@ -376,6 +384,9 @@ private:
 	void ForgetRuntime(const D2RL::PluginContext* context);
 	// Session end: removes what the lease-retained plugins registered, and their records.
 	void SweepRetainedPlugins();
+	[[nodiscard]] ol_session_policy ApplyEffectiveSessionPolicyLocked() noexcept;
+	void                            OnJoinSessionDevToolsPolicy(const olnet::JoinSession* session, bool joined,
+	                                                            bool allowDevTools) noexcept;
 	void SyncOpenCapabilities() noexcept;
 	void Report(LoadReport& report, LoadEvent event);
 
@@ -388,11 +399,14 @@ private:
 
 	mutable std::mutex                                                               mutex_;
 	mutable std::mutex                                                               policyMutex_;
-	bool                                                                             hasAttachPolicy_    = false;
-	ol_session_policy                                                                attachPolicy_       = DefaultSessionPolicy();
-	bool                                                                             localAllowDevTools_ = true;
-	bool                                                                             hasServerOverride_  = false;
+	bool                                                                             hasAttachPolicy_               = false;
+	ol_session_policy                                                                attachPolicy_                  = DefaultSessionPolicy();
+	bool                                                                             localAllowDevTools_            = true;
+	bool                                                                             hasServerOverride_             = false;
 	ServerPolicyOverride                                                             serverOverride_ {};
+	SessionPolicyObserver                                                            sessionPolicyObserver_         = nullptr;
+	void*                                                                            sessionPolicyObserverUserData_ = nullptr;
+	olnet::JoinSession*                                                              boundJoinSession_              = nullptr;
 	std::unordered_map<const D2RL::PluginContext*, std::shared_ptr<PluginRuntime>> runtimes_;
 	std::vector<std::shared_ptr<PluginRuntime>>                                     loaded_;
 	std::unordered_map<uint64_t, std::pair<std::weak_ptr<PluginRuntime>, size_t>>   commandTokens_;

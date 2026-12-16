@@ -181,6 +181,9 @@ struct AttachCheck {
         if ((policy->policyFlags & ~static_cast<uint32_t>(OL_POLICY_ALLOW_ALL_DEV)) != 0u) {
             return {OL_ERR_INVALID_ARG, "ol_session_policy.policyFlags has unknown bits"};
         }
+        if (policy->allowDevTools == uint8_t{0} && policy->policyFlags != 0u) {
+            return {OL_ERR_INVALID_ARG, "ol_session_policy.policyFlags must be 0 when allowDevTools is 0"};
+        }
         if ((policy->sessionMode == static_cast<uint32_t>(OL_SESSION_MODE_SERVER_MANAGED)) !=
             (policy->serverManaged == uint8_t{1})) {
             return {OL_ERR_INVALID_ARG, "ol_session_policy.sessionMode disagrees with serverManaged"};

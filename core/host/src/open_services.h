@@ -105,13 +105,16 @@ private:
 	void FireHostEvent(ol_plugin target, const ol_event* event) noexcept;
 	void ApplyUiThread(const UiThread& ui);
 	[[nodiscard]] bool IsUiThread() const noexcept;
+	[[nodiscard]] bool OwnsPlugin(ol_plugin self) const noexcept;
+	static ol_result   SnapshotDevSession(ol_plugin self, ol_session_policy* outPolicy,
+	                                      DevSessionCallbacks* outCallbacks, bool* outIsUiThread) noexcept;
 	static ol_result OL_CALL DevSessionIsInGame(ol_plugin self, uint8_t* outInGame) OL_NOEXCEPT;
 	static ol_result OL_CALL DevSessionIsDebugModeEnabled(ol_plugin self, uint8_t* outEnabled) OL_NOEXCEPT;
 	static ol_result OL_CALL DevSessionExecuteConsoleCommand(ol_plugin self, const char* command) OL_NOEXCEPT;
 	static ol_result OL_CALL DevSessionGetSessionPolicy(ol_plugin self, ol_session_policy* outPolicy) OL_NOEXCEPT;
 
-	const ol_core_api*      core_;
-	api::OlSession*         session_ = nullptr;
+	const ol_core_api*           core_;
+	std::atomic<api::OlSession*> session_ {nullptr};
 	LogFn                   log_;
 	std::atomic<std::thread::id> renderAudioThread_ {};
 	frontend::v1::UiService      ui_;

@@ -16,6 +16,8 @@
 #include <openloader/net.h>
 #include <openloader/presentation.h>
 #include <openloader/runtime/runtime_services.h>
+#include "d2rgs_loopback_helper.h"
+#include "olw_net.h"
 
 #include <D2RLPlugin/diagnostics.h>
 
@@ -23,6 +25,7 @@
 #include <atomic>
 #include <cstdio>
 #include <cstring>
+#include <deque>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -2604,9 +2607,12 @@ struct FakeClientSession {
 
 struct DevSessionMockState {
 	FakeClientSession        clientSession {};
-	uint8_t                  debugDisabled      = 0u;
-	bool                     debugDisabledByMod = false;
-	int32_t                  cheatsEnabled      = 0;
+	uint8_t                  debugDisabled          = 0u;
+	bool                     debugDisabledByMod     = false;
+	int32_t                  cheatsEnabled          = 0;
+	uint8_t                  compatPolicyAllowDebug = 0xFFu;
+	uint8_t                  compatPolicyAllowExec  = 0xFFu;
+	size_t                   compatPolicyCalls      = 0u;
 	std::vector<std::string> compatCommands;
 	std::vector<std::string> directCommands;
 	std::vector<int32_t>     cheatsDuringDirect;
@@ -2632,6 +2638,13 @@ int32_t __cdecl MockGetCheatsEnabled() {
 
 void __cdecl MockSetCheatsEnabled(int32_t value) {
 	if (g_devMock != nullptr) g_devMock->cheatsEnabled = value;
+}
+
+void __cdecl MockSetCompatDevPolicy(uint8_t allowDebugMode, uint8_t allowConsoleExec) {
+	if (g_devMock == nullptr) return;
+	g_devMock->compatPolicyAllowDebug = allowDebugMode;
+	g_devMock->compatPolicyAllowExec  = allowConsoleExec;
+	++g_devMock->compatPolicyCalls;
 }
 
 struct DevSessionMiniHost final : openloader::internal::HostServices {
@@ -2673,6 +2686,10 @@ struct DevSessionMiniHost final : openloader::internal::HostServices {
 			return OL_SYM_NOT_FOUND;
 		}
 		if (kind == OL_SYM_FN) {
+			if (sym == "compat.fn.set_dev_session_policy") {
+				*outValue = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&MockSetCompatDevPolicy));
+				return OL_SYM_OK;
+			}
 			if (exposeCompatExec && sym == "compat.fn.execute_console_command") {
 				*outValue = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&MockCompatExecConsole));
 				return OL_SYM_OK;
@@ -2845,6 +2862,12 @@ void CheckPolicyBoth(const ol_dev_session_api* native, const D2RL::LifecycleServ
 	CHECK_EQ(cp.policyFlags, expectedFlags);
 }
 
+void CheckCompatDevPolicy(const DevSessionMockState& mock, uint8_t expectedDebug, uint8_t expectedExec) {
+	CHECK(mock.compatPolicyCalls > 0u);
+	CHECK_EQ(mock.compatPolicyAllowDebug, expectedDebug);
+	CHECK_EQ(mock.compatPolicyAllowExec, expectedExec);
+}
+
 void HostSessionDevDefaultOn() {
 	openloader::test::ClearRecords();
 	{
@@ -2875,6 +2898,7 @@ void HostSessionDevDefaultOn() {
 		CHECK(v3Table == nullptr);
 
 		CheckPolicyBoth(native, v2, OL_SESSION_MODE_SINGLE_PLAYER, 1u, 0u, OL_POLICY_ALLOW_ALL_DEV);
+		CheckCompatDevPolicy(rig.mock, 1u, 1u);
 
 		uint8_t inGame = 9u;
 		CHECK_EQ(native->isInGame(ol_plugin {1}, &inGame), OL_OK);
@@ -2932,6 +2956,7 @@ void HostSessionDevDefaultOn() {
 		DevSessionRig rig("host_session_dev_default_on_direct", "", nullptr, false);
 		rig.mock.cheatsEnabled = 0;
 		rig.Start();
+		CheckCompatDevPolicy(rig.mock, 1u, 1u);
 		const ol_dev_session_api*       native = rig.QueryNativeDevSession();
 		const D2RL::LifecycleServiceV2* v2     = rig.QueryLifecycleV2();
 		CHECK_EQ(native->executeConsoleCommand(ol_plugin {1}, "direct.one"), OL_OK);
@@ -2978,6 +3003,7 @@ void HostSessionDevServerOff() {
 	const ol_dev_session_api*       native = rig.QueryNativeDevSession();
 	const D2RL::LifecycleServiceV2* v2     = rig.QueryLifecycleV2();
 	CheckPolicyBoth(native, v2, OL_SESSION_MODE_SERVER_MANAGED, 0u, 1u, 0u);
+	CheckCompatDevPolicy(rig.mock, 0u, 0u);
 
 	uint8_t dbg = 9u;
 	CHECK_EQ(native->isDebugModeEnabled(ol_plugin {1}, &dbg), OL_OK);
@@ -3017,6 +3043,7 @@ void HostSessionDevServerOn() {
 		const ol_dev_session_api*       native = rig.QueryNativeDevSession();
 		const D2RL::LifecycleServiceV2* v2     = rig.QueryLifecycleV2();
 		CheckPolicyBoth(native, v2, OL_SESSION_MODE_SERVER_MANAGED, 1u, 1u, OL_POLICY_ALLOW_ALL_DEV);
+		CheckCompatDevPolicy(rig.mock, 1u, 1u);
 
 		uint8_t dbg = 0u;
 		CHECK_EQ(native->isDebugModeEnabled(ol_plugin {1}, &dbg), OL_OK);
@@ -3043,6 +3070,7 @@ void HostSessionDevServerOn() {
 		const ol_dev_session_api*       native = rig.QueryNativeDevSession();
 		const D2RL::LifecycleServiceV2* v2     = rig.QueryLifecycleV2();
 		CheckPolicyBoth(native, v2, OL_SESSION_MODE_SERVER_MANAGED, 0u, 1u, 0u);
+		CheckCompatDevPolicy(rig.mock, 0u, 0u);
 
 		uint8_t dbg = 9u;
 		CHECK_EQ(native->isDebugModeEnabled(ol_plugin {1}, &dbg), OL_OK);
@@ -3074,6 +3102,7 @@ void HostSessionDevLocalTighten() {
 		const ol_dev_session_api*       native = rig.QueryNativeDevSession();
 		const D2RL::LifecycleServiceV2* v2     = rig.QueryLifecycleV2();
 		CheckPolicyBoth(native, v2, OL_SESSION_MODE_SINGLE_PLAYER, 0u, 0u, 0u);
+		CheckCompatDevPolicy(rig.mock, 0u, 0u);
 
 		uint8_t dbg = 9u;
 		CHECK_EQ(native->isDebugModeEnabled(ol_plugin {1}, &dbg), OL_OK);
@@ -3094,6 +3123,7 @@ void HostSessionDevRuntimeOverride() {
 	const D2RL::LifecycleServiceV2* v2     = rig.QueryLifecycleV2();
 
 	CheckPolicyBoth(native, v2, OL_SESSION_MODE_SINGLE_PLAYER, 1u, 0u, OL_POLICY_ALLOW_ALL_DEV);
+	CheckCompatDevPolicy(rig.mock, 1u, 1u);
 	uint8_t dbg = 0u;
 	CHECK_EQ(native->isDebugModeEnabled(ol_plugin {1}, &dbg), OL_OK);
 	CHECK_EQ(dbg, uint8_t {1});
@@ -3104,6 +3134,7 @@ void HostSessionDevRuntimeOverride() {
 
 	rig.session->CoreRef().SetServerPolicyOverride(ServerPolicyOverride {.joined = true, .serverAllowsDevTools = false});
 	CheckPolicyBoth(native, v2, OL_SESSION_MODE_SERVER_MANAGED, 0u, 1u, 0u);
+	CheckCompatDevPolicy(rig.mock, 0u, 0u);
 	CHECK_EQ(native->isDebugModeEnabled(ol_plugin {1}, &dbg), OL_OK);
 	CHECK_EQ(dbg, uint8_t {0});
 	CHECK(!v2->isDebugModeEnabled());
@@ -3113,6 +3144,7 @@ void HostSessionDevRuntimeOverride() {
 
 	rig.session->CoreRef().SetServerPolicyOverride(ServerPolicyOverride {.joined = true, .serverAllowsDevTools = true});
 	CheckPolicyBoth(native, v2, OL_SESSION_MODE_SERVER_MANAGED, 1u, 1u, OL_POLICY_ALLOW_ALL_DEV);
+	CheckCompatDevPolicy(rig.mock, 1u, 1u);
 	CHECK_EQ(native->isDebugModeEnabled(ol_plugin {1}, &dbg), OL_OK);
 	CHECK_EQ(dbg, uint8_t {1});
 	CHECK(v2->isDebugModeEnabled());
@@ -3121,6 +3153,7 @@ void HostSessionDevRuntimeOverride() {
 
 	rig.session->CoreRef().SetServerPolicyOverride(ServerPolicyOverride {.joined = false, .serverAllowsDevTools = false});
 	CheckPolicyBoth(native, v2, OL_SESSION_MODE_SINGLE_PLAYER, 1u, 0u, OL_POLICY_ALLOW_ALL_DEV);
+	CheckCompatDevPolicy(rig.mock, 1u, 1u);
 	CHECK_EQ(native->isDebugModeEnabled(ol_plugin {1}, &dbg), OL_OK);
 	CHECK_EQ(dbg, uint8_t {1});
 	CHECK(v2->isDebugModeEnabled());
@@ -3128,6 +3161,81 @@ void HostSessionDevRuntimeOverride() {
 	CHECK(v2->executeConsoleCommand("sp.after.v2"));
 	CHECK_EQ(rig.mock.compatCommands,
 	         (std::vector<std::string> {"sp.before", "sp.before.v2", "server.allow", "sp.after", "sp.after.v2"}));
+}
+
+void HostSessionDevJoinSessionE2e() {
+	openloader::test::ClearRecords();
+
+	DevSessionRig rig("host_session_dev_join_session_e2e", "", nullptr, true);
+	rig.Start();
+
+	const ol_dev_session_api*       native = rig.QueryNativeDevSession();
+	const D2RL::LifecycleServiceV2* v2     = rig.QueryLifecycleV2();
+
+	CheckPolicyBoth(native, v2, OL_SESSION_MODE_SINGLE_PLAYER, 1u, 0u, OL_POLICY_ALLOW_ALL_DEV);
+	CheckCompatDevPolicy(rig.mock, 1u, 1u);
+	uint8_t dbg = 0u;
+	CHECK_EQ(native->isDebugModeEnabled(ol_plugin {1}, &dbg), OL_OK);
+	CHECK_EQ(dbg, uint8_t {1});
+	CHECK(v2->isDebugModeEnabled());
+	CHECK_EQ(native->executeConsoleCommand(ol_plugin {1}, "sp.initial"), OL_OK);
+	CHECK(v2->executeConsoleCommand("sp.initial.v2"));
+	CHECK_EQ(rig.mock.compatCommands.size(), size_t {2});
+
+	openloader::olnet::JoinSession      joinSession;
+	openloader::test::D2rgsJoinLoopback loopback(joinSession);
+
+	rig.session->CoreRef().BindJoinSession(joinSession);
+	CheckPolicyBoth(native, v2, OL_SESSION_MODE_SINGLE_PLAYER, 1u, 0u, OL_POLICY_ALLOW_ALL_DEV);
+	CheckCompatDevPolicy(rig.mock, 1u, 1u);
+
+	loopback.Join(false);
+	CHECK(loopback.ServerIsJoined());
+	CHECK_EQ(joinSession.state(), OL_JOIN_IN_GAME);
+	CHECK(!joinSession.serverAllowsDevTools());
+	CheckPolicyBoth(native, v2, OL_SESSION_MODE_SERVER_MANAGED, 0u, 1u, 0u);
+	CheckCompatDevPolicy(rig.mock, 0u, 0u);
+	CHECK_EQ(native->isDebugModeEnabled(ol_plugin {1}, &dbg), OL_OK);
+	CHECK_EQ(dbg, uint8_t {0});
+	CHECK(!v2->isDebugModeEnabled());
+	CHECK_EQ(native->executeConsoleCommand(ol_plugin {1}, "prod.denied"), OL_ERR_DENIED);
+	CHECK(!v2->executeConsoleCommand("prod.denied.v2"));
+	CHECK_EQ(rig.mock.compatCommands.size(), size_t {2});
+
+	joinSession.leave();
+	CHECK_EQ(joinSession.state(), OL_JOIN_CLOSED);
+	CheckPolicyBoth(native, v2, OL_SESSION_MODE_SINGLE_PLAYER, 1u, 0u, OL_POLICY_ALLOW_ALL_DEV);
+	CheckCompatDevPolicy(rig.mock, 1u, 1u);
+	CHECK_EQ(native->isDebugModeEnabled(ol_plugin {1}, &dbg), OL_OK);
+	CHECK_EQ(dbg, uint8_t {1});
+	CHECK(v2->isDebugModeEnabled());
+	CHECK_EQ(native->executeConsoleCommand(ol_plugin {1}, "sp.reverted"), OL_OK);
+	CHECK(v2->executeConsoleCommand("sp.reverted.v2"));
+	CHECK_EQ(rig.mock.compatCommands.size(), size_t {4});
+
+	loopback.Join(true);
+	CHECK(loopback.ServerIsJoined());
+	CHECK_EQ(joinSession.state(), OL_JOIN_IN_GAME);
+	CHECK(joinSession.serverAllowsDevTools());
+	CheckPolicyBoth(native, v2, OL_SESSION_MODE_SERVER_MANAGED, 1u, 1u, OL_POLICY_ALLOW_ALL_DEV);
+	CheckCompatDevPolicy(rig.mock, 1u, 1u);
+	CHECK_EQ(native->isDebugModeEnabled(ol_plugin {1}, &dbg), OL_OK);
+	CHECK_EQ(dbg, uint8_t {1});
+	CHECK(v2->isDebugModeEnabled());
+	CHECK_EQ(native->executeConsoleCommand(ol_plugin {1}, "dev.allowed"), OL_OK);
+	CHECK(v2->executeConsoleCommand("dev.allowed.v2"));
+	CHECK_EQ(rig.mock.compatCommands.size(), size_t {6});
+
+	rig.session->CoreRef().UnbindJoinSession(joinSession);
+	CheckPolicyBoth(native, v2, OL_SESSION_MODE_SINGLE_PLAYER, 1u, 0u, OL_POLICY_ALLOW_ALL_DEV);
+	CheckCompatDevPolicy(rig.mock, 1u, 1u);
+
+	joinSession.leave();
+	loopback.Join(false);
+	CHECK_EQ(joinSession.state(), OL_JOIN_IN_GAME);
+	CheckPolicyBoth(native, v2, OL_SESSION_MODE_SINGLE_PLAYER, 1u, 0u, OL_POLICY_ALLOW_ALL_DEV);
+	CheckCompatDevPolicy(rig.mock, 1u, 1u);
+	joinSession.leave();
 }
 
 void ScopedRequiresDefaultOrder() {
@@ -3529,6 +3637,7 @@ int main(int argc, char** argv) {
 		{"host_session_dev_server_on", HostSessionDevServerOn},
 		{"host_session_dev_local_tighten", HostSessionDevLocalTighten},
 		{"host_session_dev_runtime_override", HostSessionDevRuntimeOverride},
+		{"host_session_dev_join_session_e2e", HostSessionDevJoinSessionE2e},
 		{"scoped_requires_default_order", ScopedRequiresDefaultOrder},
 		{"scoped_open_api_requires", ScopedOpenApiRequires},
 		{"scoped_requires_explicit_load_order", ScopedRequiresExplicitLoadOrder},

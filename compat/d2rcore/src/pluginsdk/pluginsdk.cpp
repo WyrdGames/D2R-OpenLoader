@@ -35,6 +35,8 @@ namespace ol::cr::pluginsdk {
 
 static State g_state;
 static const ol_cr_export_table_t* g_exports = nullptr;
+static std::atomic<bool> g_dev_policy_allow_debug_mode{true};
+static std::atomic<bool> g_dev_policy_allow_console_exec{true};
 
 State& get_state() { return g_state; }
 
@@ -58,6 +60,8 @@ void reset_state() {
     g_state.ui_thread_set = false;
     g_state.bin_engine = nullptr;
     g_state.bindings = bindings;
+    g_dev_policy_allow_debug_mode.store(true, std::memory_order_release);
+    g_dev_policy_allow_console_exec.store(true, std::memory_order_release);
 }
 
 /* ================================================================== */
@@ -454,6 +458,7 @@ bool __cdecl sdk_HasActiveMod() noexcept {
 }
 
 bool __cdecl sdk_IsDebugModeEnabled() noexcept {
+    if (!g_dev_policy_allow_debug_mode.load(std::memory_order_acquire)) return false;
     try {
         uint8_t* toggles[kDebugToggleCount];
         return ol::cr::debug_mode::is_enabled(make_debug_mode_bindings(g_state, toggles));
@@ -1301,6 +1306,7 @@ bool __cdecl sdk_IsInGame() noexcept {
 
 bool __fastcall sdk_ExecuteConsoleCommand(
     const char* command) noexcept {
+    if (!g_dev_policy_allow_console_exec.load(std::memory_order_acquire)) return false;
     try {
         if (!g_state.ui_thread_set) return false;
         if (std::this_thread::get_id() != g_state.ui_thread) return false;
@@ -1892,4 +1898,15 @@ void ol_cr_register_pluginsdk(ol_cr_export_table_t* exports,
         reinterpret_cast<void(*)(void)>(ps::sdk_TryGetMonumodConstant));
     reg(2007, "CastAmplifyDamage",
         reinterpret_cast<void(*)(void)>(ps::sdk_CastAmplifyDamage));
+}
+
+extern "C" bool ol_compat_execute_console_command(const char* command) noexcept {
+    return ol::cr::pluginsdk::sdk_ExecuteConsoleCommand(command);
+}
+
+extern "C" void ol_compat_set_dev_session_policy(uint8_t allow_debug_mode,
+                                                 uint8_t allow_console_exec) noexcept {
+    namespace ps = ol::cr::pluginsdk;
+    ps::g_dev_policy_allow_debug_mode.store(allow_debug_mode != 0, std::memory_order_release);
+    ps::g_dev_policy_allow_console_exec.store(allow_console_exec != 0, std::memory_order_release);
 }

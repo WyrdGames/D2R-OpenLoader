@@ -1412,14 +1412,8 @@ void LifecycleV2DefaultBehavior() {
 	L::SessionPolicy policy {};
 	std::memset(&policy, 0xCC, sizeof(policy));
 	policy.structSize = L::SessionPolicySize;
-	CHECK(v2->getSessionPolicy(&policy));
-	CHECK_EQ(policy.structSize, uint32_t {16});
-	CHECK(policy.sessionMode == L::SessionMode::SinglePlayer);
-	CHECK_EQ(policy.allowDevTools, uint8_t {1});
-	CHECK_EQ(policy.serverManaged, uint8_t {0});
-	CHECK_EQ(policy.reserved[0], uint8_t {0});
-	CHECK_EQ(policy.reserved[1], uint8_t {0});
-	CHECK_EQ(policy.policyFlags, uint32_t {OL_POLICY_ALLOW_ALL_DEV});
+	CHECK(!v2->getSessionPolicy(&policy));
+	CHECK_EQ(policy.structSize, L::SessionPolicySize);
 
 	struct ExtendedSessionPolicy {
 		L::SessionPolicy base;
@@ -1428,16 +1422,10 @@ void LifecycleV2DefaultBehavior() {
 	ExtendedSessionPolicy extended {};
 	std::memset(&extended, 0xA5, sizeof(extended));
 	extended.base.structSize = static_cast<uint32_t>(sizeof(extended));
-	CHECK(v2->getSessionPolicy(&extended.base));
-	CHECK_EQ(extended.base.structSize, uint32_t {16});
-	CHECK(extended.base.sessionMode == L::SessionMode::SinglePlayer);
-	CHECK_EQ(extended.base.allowDevTools, uint8_t {1});
-	CHECK_EQ(extended.base.serverManaged, uint8_t {0});
-	CHECK_EQ(extended.base.reserved[0], uint8_t {0});
-	CHECK_EQ(extended.base.reserved[1], uint8_t {0});
-	CHECK_EQ(extended.base.policyFlags, uint32_t {OL_POLICY_ALLOW_ALL_DEV});
+	CHECK(!v2->getSessionPolicy(&extended.base));
+	CHECK_EQ(extended.base.structSize, static_cast<uint32_t>(sizeof(extended)));
 	for (uint8_t byte : extended.trailing) {
-		CHECK_EQ(byte, uint8_t {0});
+		CHECK_EQ(byte, uint8_t {0xA5});
 	}
 }
 
@@ -1533,6 +1521,26 @@ void LifecycleV2HookedBehavior() {
 	CHECK_EQ(policy.reserved[1], uint8_t {0});
 	CHECK_EQ(policy.policyFlags, uint32_t {OL_POLICY_ALLOW_CONSOLE_EXEC | OL_POLICY_ALLOW_DEBUG_MODE});
 
+	struct ExtendedSessionPolicy {
+		L::SessionPolicy base;
+		uint8_t          trailing[16];
+	};
+	ExtendedSessionPolicy extended {};
+	std::memset(&extended, 0xA5, sizeof(extended));
+	extended.base.structSize = static_cast<uint32_t>(sizeof(extended));
+	CHECK(v2->getSessionPolicy(&extended.base));
+	CHECK_EQ(state.policyCalls, 2);
+	CHECK_EQ(extended.base.structSize, uint32_t {16});
+	CHECK(extended.base.sessionMode == L::SessionMode::LanHost);
+	CHECK_EQ(extended.base.allowDevTools, uint8_t {1});
+	CHECK_EQ(extended.base.serverManaged, uint8_t {0});
+	CHECK_EQ(extended.base.reserved[0], uint8_t {0});
+	CHECK_EQ(extended.base.reserved[1], uint8_t {0});
+	CHECK_EQ(extended.base.policyFlags, uint32_t {OL_POLICY_ALLOW_CONSOLE_EXEC | OL_POLICY_ALLOW_DEBUG_MODE});
+	for (uint8_t byte : extended.trailing) {
+		CHECK_EQ(byte, uint8_t {0});
+	}
+
 	// ServerManaged session denies dev tools and console execution.
 	state.inGame         = true;
 	state.debugEnabled   = false;
@@ -1548,7 +1556,7 @@ void LifecycleV2HookedBehavior() {
 	policy            = {};
 	policy.structSize = L::SessionPolicySize;
 	CHECK(v2->getSessionPolicy(&policy));
-	CHECK_EQ(state.policyCalls, 2);
+	CHECK_EQ(state.policyCalls, 3);
 	CHECK_EQ(policy.structSize, uint32_t {16});
 	CHECK(policy.sessionMode == L::SessionMode::ServerManaged);
 	CHECK_EQ(policy.serverManaged, uint8_t {1});
@@ -1560,7 +1568,7 @@ void LifecycleV2HookedBehavior() {
 	CHECK(!v2->getSessionPolicy(nullptr));
 	policy.structSize = L::SessionPolicyRequiredSize - 1;
 	CHECK(!v2->getSessionPolicy(&policy));
-	CHECK_EQ(state.policyCalls, 2);
+	CHECK_EQ(state.policyCalls, 3);
 
 	env.rt->lifecycle.SetDevSessionHooks({});
 	CHECK(!v2->isInGame());
@@ -1568,11 +1576,8 @@ void LifecycleV2HookedBehavior() {
 	CHECK(!v2->executeConsoleCommand("help"));
 	policy            = {};
 	policy.structSize = L::SessionPolicySize;
-	CHECK(v2->getSessionPolicy(&policy));
-	CHECK(policy.sessionMode == L::SessionMode::SinglePlayer);
-	CHECK_EQ(policy.allowDevTools, uint8_t {1});
-	CHECK_EQ(policy.serverManaged, uint8_t {0});
-	CHECK_EQ(policy.policyFlags, uint32_t {OL_POLICY_ALLOW_ALL_DEV});
+	CHECK(!v2->getSessionPolicy(&policy));
+	CHECK_EQ(state.policyCalls, 3);
 }
 
 // --- thread -----------------------------------------------------------------

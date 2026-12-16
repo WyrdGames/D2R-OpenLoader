@@ -218,7 +218,20 @@ Without a key, it sends no `SIGNING_KEY` and no `SIGNATURE`. Asking for
   opt in explicitly by setting `policy.allowDevTools = true`.
 - On the client, `JoinSession::serverAllowsDevTools()` reflects this bit and
   fails closed (`false`) whenever the client is disconnected, has not received
-  a `ServerPolicy`, or the bit is omitted.
+  a `ServerPolicy`, or `OL_POLICY_CAP_DEV_TOOLS` is clear. Calling
+  `Core::BindJoinSession(session)` (or registering
+  `JoinSession::setDevToolsPolicyCallback(...)` directly) propagates join,
+  policy-update, and leave transitions straight to
+  `Core::SetServerPolicyOverride(...)`. Because offline `OL_SERVICE_NET` serves
+  `OfflineNetTable()`, hosts using `olnet::JoinSession` bind it with
+  `Core::BindJoinSession`.
+- `OL_PLUGIN_FLAG_DEV_TOOL` skipping runs at plugin activation/load time (when
+  `allowDevTools == 0` or `OL_POLICY_ALLOW_DEV_PLUGINS` is clear).
+  Server-managed realms should pass `ol_host_attach_info::sessionPolicy`
+  (`OL_SESSION_MODE_SERVER_MANAGED`, `allowDevTools = 0`) at attach time so dev
+  plugins never load, while a mid-session `d2rgs` join immediately locks down
+  `isDebugModeEnabled` and `executeConsoleCommand` for the duration of the
+  joined session (already-loaded plugins remain loaded until restart/unload).
 - Local client configuration (`OpenLoader.toml`) is strictly tighten-only: a
   client may further restrict or disable dev tools locally, but can never
   weaken a server operator's OFF setting.

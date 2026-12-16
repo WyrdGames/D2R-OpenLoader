@@ -222,8 +222,9 @@ endforeach()
 string(APPEND fixture_lines "#define FIXTURE_WORK_DIR L\"${CMAKE_CURRENT_BINARY_DIR}/plugin-test-work\"\n")
 file(GENERATE OUTPUT "${fixture_header}" CONTENT "${fixture_lines}")
 
-add_executable(ol_core_plugin_tests tests/plugin_tests.cpp tests/test_support.cpp)
-target_link_libraries(ol_core_plugin_tests PRIVATE ol_core)
+add_executable(ol_core_plugin_tests tests/plugin_tests.cpp tests/test_support.cpp tests/d2rgs_loopback_helper.cpp)
+target_link_libraries(ol_core_plugin_tests PRIVATE ol_core ol_net_wire ol_server_ref)
+target_include_directories(ol_core_plugin_tests PRIVATE "${PROJECT_SOURCE_DIR}/services/net/src")
 target_compile_options(ol_core_plugin_tests PRIVATE /W4 /permissive- /utf-8)
 target_compile_definitions(ol_core_plugin_tests PRIVATE
     "FIXTURE_PATHS_HEADER=\"${CMAKE_CURRENT_BINARY_DIR}/fixtures/fixture_paths_$<CONFIG>.h\"")
@@ -306,6 +307,7 @@ set(OPENLOADER_PLUGIN_SCENARIOS
     host_session_dev_server_on
     host_session_dev_local_tighten
     host_session_dev_runtime_override
+    host_session_dev_join_session_e2e
     scoped_requires_default_order
     scoped_open_api_requires
     scoped_requires_explicit_load_order

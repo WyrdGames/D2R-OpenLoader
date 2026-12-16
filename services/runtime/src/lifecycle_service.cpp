@@ -7,7 +7,6 @@
 #endif
 
 #include <algorithm>
-#include <cstring>
 #include <new>
 
 namespace openloader::runtime {
@@ -184,24 +183,10 @@ bool __cdecl ThGetSessionPolicy(L::SessionPolicy* out) noexcept {
 		return false;
 	}
 	DevSessionHooks hooks {};
-	if (!DevSessionBridge::Snapshot(hooks, nullptr)) {
+	if (!DevSessionBridge::Snapshot(hooks, nullptr) || hooks.getSessionPolicy == nullptr) {
 		return false;
 	}
-	if (hooks.getSessionPolicy != nullptr) {
-		return hooks.getSessionPolicy(hooks.userData, out);
-	}
-	const uint32_t callerSize = out->structSize;
-	if (callerSize > L::SessionPolicySize) {
-		std::memset(reinterpret_cast<uint8_t*>(out) + L::SessionPolicySize, 0, callerSize - L::SessionPolicySize);
-	}
-	out->structSize    = L::SessionPolicySize;
-	out->sessionMode   = L::SessionMode::SinglePlayer;
-	out->allowDevTools = 1;
-	out->serverManaged = 0;
-	out->reserved[0]   = 0;
-	out->reserved[1]   = 0;
-	out->policyFlags   = OL_POLICY_ALLOW_ALL_DEV;
-	return true;
+	return hooks.getSessionPolicy(hooks.userData, out);
 }
 
 const D2RL::LifecycleService g_table {

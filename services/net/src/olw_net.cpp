@@ -204,6 +204,16 @@ void JoinSession::setPolicyCallback(PolicyCallback cb) noexcept {
     std::lock_guard lock(mutex_);
     policyCallback_ = std::move(cb);
 }
+void JoinSession::setDevToolsPolicyCallback(DevToolsPolicyCallback cb) noexcept {
+    Deferred work;
+    {
+        std::lock_guard lock(mutex_);
+        devToolsPolicyCallback_ = std::move(cb);
+        devToolsNotified_ = false;
+        if (devToolsPolicyCallback_) notifyDevToolsPolicy(work);
+    }
+    runDeferred(work);
+}
 void JoinSession::setProfileCallback(ProfileCallback cb) noexcept {
     std::lock_guard lock(mutex_);
     profileCallback_ = std::move(cb);
@@ -237,9 +247,26 @@ bool JoinSession::connectedState() const noexcept {
     return s == OL_JOIN_HANDSHAKE || s == OL_JOIN_ACCEPTED || s == OL_JOIN_ENTERING || s == OL_JOIN_IN_GAME;
 }
 
+void JoinSession::notifyDevToolsPolicy(Deferred& work) noexcept {
+    if (!devToolsPolicyCallback_) return;
+    const bool joined = joinedNow();
+    const bool allowed =
+        joined && policyState_.present && (policyState_.policy.capabilities & OL_POLICY_CAP_DEV_TOOLS) != 0;
+    if (devToolsNotified_ && joined == lastDevToolsJoined_ && allowed == lastDevToolsAllowed_) return;
+    try {
+        DevToolsPolicyCallback cb = devToolsPolicyCallback_;
+        devToolsNotified_ = true;
+        lastDevToolsJoined_ = joined;
+        lastDevToolsAllowed_ = allowed;
+        defer(work, [cb = std::move(cb), joined, allowed] { cb(joined, allowed); });
+    } catch (...) {
+    }
+}
+
 void JoinSession::setState(Deferred& work, ol_join_state_t newState, ol_result result) noexcept {
     state_.store(newState);
     lastResult_ = result;
+    notifyDevToolsPolicy(work);
     if (stateCallback_) {
         try {
             StateCallback cb = stateCallback_;
@@ -263,7 +290,7 @@ void JoinSession::failProtocol(Deferred& work, ol_result result) noexcept {
         handshake_.complete = true;
     }
     accepted_ = false;
-    policyState_ = {};
+    notifyDevToolsPolicy(work);
     resetFragments();
     resetUiPush();
     deferClose(work);
@@ -344,7 +371,7 @@ void JoinSession::leave() noexcept {
         auto s = state_.load();
         if (s == OL_JOIN_IDLE || s == OL_JOIN_CLOSED || s == OL_JOIN_REFUSED || s == OL_JOIN_FAILED) return;
         accepted_ = false;
-        policyState_ = {};
+        notifyDevToolsPolicy(work);
         resetFragments();
         resetUiPush();
         deferClose(work);
@@ -378,7 +405,7 @@ void JoinSession::onHostState(uint32_t hostState, int32_t hostResult) noexcept {
                 handshake_.complete = true;
             }
             accepted_ = false;
-            policyState_ = {};
+            notifyDevToolsPolicy(work);
             resetFragments();
             resetUiPush();
             setState(work, hostState == OL_NET_STATE_CLOSED ? OL_JOIN_CLOSED : OL_JOIN_FAILED, hostResult);
@@ -529,6 +556,7 @@ void JoinSession::handleAccept(Deferred& work, const uint8_t*, uint16_t bodyLen)
     handshake_.result.outcome = OL_HANDSHAKE_ACCEPTED;
     handshake_.complete = true;
     accepted_ = true;
+    notifyDevToolsPolicy(work);
     resetUiPush(); /* the type 18 replay mark starts at 0 for each accept */
 
     uint32_t profile = offeredProfile_;
@@ -688,6 +716,7 @@ void JoinSession::handlePolicy(Deferred& work, const uint8_t* body, uint16_t bod
         log(work, "net.ui_push dropped reason=new_policy");
     }
     uiHeld_.revalidate(policyState_.snapshot.get(), joinedNow(), policyConfig_, nowUnix());
+    notifyDevToolsPolicy(work);
 
     if (policyCallback_) {
         try {

@@ -286,16 +286,32 @@ bool GuardedReadDebugMode(const uint8_t* debugDisabled, const bool* debugDisable
 }
 
 #if defined(_WIN32) || defined(_MSC_VER)
-using CompatExecConsoleFnAlias = bool(__cdecl*)(const char*);
-using DirectExecConsoleFnAlias = void(__cdecl*)(const char*);
-using GetCheatsEnabledFnAlias  = int32_t(__cdecl*)();
-using SetCheatsEnabledFnAlias  = void(__cdecl*)(int32_t);
+using CompatExecConsoleFnAlias  = bool(__cdecl*)(const char*);
+using DirectExecConsoleFnAlias  = void(__cdecl*)(const char*);
+using GetCheatsEnabledFnAlias   = int32_t(__cdecl*)();
+using SetCheatsEnabledFnAlias   = void(__cdecl*)(int32_t);
+using SetCompatDevPolicyFnAlias = void(__cdecl*)(uint8_t, uint8_t);
 #else
-using CompatExecConsoleFnAlias = bool (*)(const char*);
-using DirectExecConsoleFnAlias = void (*)(const char*);
-using GetCheatsEnabledFnAlias  = int32_t (*)();
-using SetCheatsEnabledFnAlias  = void (*)(int32_t);
+using CompatExecConsoleFnAlias  = bool (*)(const char*);
+using DirectExecConsoleFnAlias  = void (*)(const char*);
+using GetCheatsEnabledFnAlias   = int32_t (*)();
+using SetCheatsEnabledFnAlias   = void (*)(int32_t);
+using SetCompatDevPolicyFnAlias = void (*)(uint8_t, uint8_t);
 #endif
+
+void GuardedSetCompatDevPolicy(SetCompatDevPolicyFnAlias fn, uint8_t allowDebug, uint8_t allowConsole) noexcept {
+	if (fn == nullptr) {
+		return;
+	}
+#ifdef _WIN32
+	__try {
+		fn(allowDebug, allowConsole);
+	} __except (EXCEPTION_EXECUTE_HANDLER) {
+	}
+#else
+	fn(allowDebug, allowConsole);
+#endif
+}
 
 ol_result GuardedExecuteCompatConsole(CompatExecConsoleFnAlias fn, const char* command) noexcept {
 	if (fn == nullptr) {
@@ -999,8 +1015,21 @@ void HostSession::ResolveDevSessionSymbols() noexcept {
 	resolved.consoleExecute     = symbols_.Fn<DirectExecConsoleFn>("game.fn.console_execute");
 	resolved.getCheatsEnabled   = symbols_.Fn<GetCheatsEnabledFn>("game.fn.get_cheats_enabled");
 	resolved.setCheatsEnabled   = symbols_.Fn<SetCheatsEnabledFn>("game.fn.set_cheats_enabled");
+	resolved.setCompatDevPolicy = symbols_.Fn<SetCompatDevPolicyFn>("compat.fn.set_dev_session_policy");
 	std::lock_guard lock(devSessionMutex_);
 	devSessionNative_ = resolved;
+}
+
+void HostSession::OnSessionPolicyChanged(const ol_session_policy& policy, void* userData) noexcept {
+	if (userData != nullptr) {
+		static_cast<const HostSession*>(userData)->PushCompatDevSessionPolicy(policy);
+	}
+}
+
+void HostSession::PushCompatDevSessionPolicy(const ol_session_policy& policy) const noexcept {
+	const DevSessionNative native = SnapshotDevSessionNative();
+	GuardedSetCompatDevPolicy(native.setCompatDevPolicy, static_cast<uint8_t>(PolicyAllowsDebugMode(policy) ? 1u : 0u),
+	                          static_cast<uint8_t>(PolicyAllowsConsoleExec(policy) ? 1u : 0u));
 }
 
 HostSession::DevSessionNative HostSession::SnapshotDevSessionNative() const noexcept {
@@ -1025,6 +1054,7 @@ void HostSession::BindDevSession() noexcept {
 			return static_cast<HostSession*>(userData)->DevIsUiThread();
 		};
 		core_->SetDevSessionCallbacks(callbacks);
+		core_->SetSessionPolicyObserver(&HostSession::OnSessionPolicyChanged, this);
 	}
 	if (runtime::RuntimeServices* services = SessionRuntimeServices(core_.get())) {
 		runtime::DevSessionHooks hooks {};
@@ -1049,6 +1079,7 @@ void HostSession::UnbindDevSession() noexcept {
 	devQueues_.store(nullptr, std::memory_order_release);
 	uiThreadId_.store(std::thread::id {}, std::memory_order_release);
 	if (core_ != nullptr) {
+		core_->SetSessionPolicyObserver(nullptr, nullptr);
 		core_->SetDevSessionCallbacks({});
 	}
 	if (runtime::RuntimeServices* services = SessionRuntimeServices(core_.get())) {

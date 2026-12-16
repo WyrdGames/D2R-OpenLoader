@@ -131,7 +131,7 @@ int main(int argc, char** argv) {
         trapRows += "    &olp_unbound_trap,\n";
         ++slot;
     }
-    def += "    olp_set_bindings\n    olp_compat_abi_version\n    olp_compat_bindings_state\n    olp_compat_stand_in_name\n    olp_set_plugin_string_sources\n    olp_sync_display_item_levels\n    ol_compat_set_tcpip_host_port\n    ol_compat_tcpip_listener_state\n    ol_compat_tcpip_join_attempts\n    olp_are_saves_idle\n";
+    def += "    olp_set_bindings\n    olp_compat_abi_version\n    olp_compat_bindings_state\n    olp_compat_stand_in_name\n    olp_set_plugin_string_sources\n    olp_sync_display_item_levels\n    ol_compat_set_tcpip_host_port\n    ol_compat_tcpip_listener_state\n    ol_compat_tcpip_join_attempts\n    ol_compat_execute_console_command\n    ol_compat_set_dev_session_policy\n    olp_are_saves_idle\n";
     asmText += "END\n";
 
     std::string groupRows;

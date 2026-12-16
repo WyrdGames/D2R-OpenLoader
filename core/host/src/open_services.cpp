@@ -9,17 +9,25 @@
 #include <openloader/presentation.h>
 #include <openloader/research.h>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstring>
+#include <new>
+#include <vector>
 
 namespace openloader::core {
 
 namespace {
 
-std::atomic<OpenServices*> g_activeOpenServices {nullptr};
+struct OpenServicesRegistry {
+	std::mutex                 mutex;
+	std::vector<OpenServices*> instances;
+};
 
-bool ValidOwner(ol_plugin self) noexcept {
-	return !OL_HANDLE_IS_NULL(self);
+// Immortal storage prevents static-teardown order issues if an instance outlives module exit.
+OpenServicesRegistry* ServicesRegistry() noexcept {
+	static OpenServicesRegistry* const registry = new (std::nothrow) OpenServicesRegistry();
+	return registry;
 }
 
 ol_session_policy NormalizeSessionPolicy(const ol_session_policy& policy) noexcept {
@@ -264,23 +272,32 @@ OpenServices::OpenServices(const ol_core_api& core, uint32_t phase, LogFn log) :
 	devSessionTable_.isDebugModeEnabled    = DevSessionIsDebugModeEnabled;
 	devSessionTable_.executeConsoleCommand = DevSessionExecuteConsoleCommand;
 	devSessionTable_.getSessionPolicy      = DevSessionGetSessionPolicy;
-	g_activeOpenServices.store(this, std::memory_order_release);
+	if (auto* registry = ServicesRegistry(); registry != nullptr) {
+		std::lock_guard lock(registry->mutex);
+		registry->instances.push_back(this);
+	}
 }
 
 OpenServices::~OpenServices() {
-	OpenServices* expected = this;
-	g_activeOpenServices.compare_exchange_strong(expected, nullptr, std::memory_order_acq_rel);
+	if (auto* registry = ServicesRegistry(); registry != nullptr) {
+		try {
+			std::lock_guard lock(registry->mutex);
+			auto& instances = registry->instances;
+			instances.erase(std::remove(instances.begin(), instances.end(), this), instances.end());
+		} catch (...) {
+		}
+	}
 	UnbindRenderAudio();
 	uiExt_.Uninstall();
-	if (session_ != nullptr) {
+	if (api::OlSession* session = session_.load(std::memory_order_acquire); session != nullptr) {
 		uiExt_.Unbind(); // waits out the host's calls, which may be running a plugin's
-		session_->onClosePlugin = nullptr;
-		session_->onPluginIdle  = nullptr;
+		session->onClosePlugin = nullptr;
+		session->onPluginIdle  = nullptr;
 	}
 }
 
 void OpenServices::Connect(api::OlSession& session) {
-	session_              = &session;
+	session_.store(&session, std::memory_order_release);
 	session.onClosePlugin = [this](ol_plugin plugin) {
 		uiExt_.ClosePlugin(plugin);
 		uiExt_.RemovePluginPages(plugin);
@@ -358,19 +375,20 @@ void OpenServices::raise(uint64_t target, const ol_event* event) noexcept {
 }
 
 void OpenServices::FireHostEvent(ol_plugin target, const ol_event* event) noexcept {
-	if (session_ == nullptr || event == nullptr || event->structSize < sizeof(ol_event)) return;
+	api::OlSession* session = session_.load(std::memory_order_acquire);
+	if (session == nullptr || event == nullptr || event->structSize < sizeof(ol_event)) return;
 	// The core stamps the sequence, so the event is copied first.
 	alignas(std::max_align_t) unsigned char copy[256];
 	if (event->structSize > sizeof(copy)) return;
 	std::memcpy(copy, event, event->structSize);
 	auto* stamped     = reinterpret_cast<ol_event*>(copy);
 	stamped->source   = ol_plugin {0};
-	stamped->sequence = session_->Events().NextSequence();
+	stamped->sequence = session->Events().NextSequence();
 	try {
 		if (OL_HANDLE_IS_NULL(target)) {
-			session_->Events().Fire(stamped);
+			session->Events().Fire(stamped);
 		} else {
-			session_->Events().FireTo(target, *stamped);
+			session->Events().FireTo(target, *stamped);
 		}
 	} catch (...) {
 	}
@@ -425,31 +443,69 @@ bool OpenServices::IsUiThread() const noexcept {
 	return ui == std::thread::id {} || ui == std::this_thread::get_id();
 }
 
-ol_result OL_CALL OpenServices::DevSessionIsInGame(ol_plugin self, uint8_t* outInGame) OL_NOEXCEPT {
-	if (!ValidOwner(self) || outInGame == nullptr) return OL_ERR_INVALID_ARG;
-	OpenServices* services = g_activeOpenServices.load(std::memory_order_acquire);
-	if (services == nullptr) return OL_ERR_UNAVAILABLE;
-	DevSessionCallbacks cb;
-	{
-		std::lock_guard lock(services->devSessionMutex_);
-		cb = services->devSessionCallbacks_;
+bool OpenServices::OwnsPlugin(ol_plugin self) const noexcept {
+	const api::OlSession* session = session_.load(std::memory_order_acquire);
+	if (session == nullptr || OL_HANDLE_IS_NULL(self)) return false;
+	try {
+		const auto plugins = session->Plugins();
+		for (const auto& r : plugins) {
+			if (r.handle.value == self.value) return true;
+		}
+	} catch (...) {
 	}
+	return false;
+}
+
+ol_result OpenServices::SnapshotDevSession(ol_plugin self, ol_session_policy* outPolicy,
+                                           DevSessionCallbacks* outCallbacks, bool* outIsUiThread) noexcept {
+	if (OL_HANDLE_IS_NULL(self)) return OL_ERR_INVALID_ARG;
+	auto* registry = ServicesRegistry();
+	if (registry == nullptr) return OL_ERR_UNAVAILABLE;
+	try {
+		std::lock_guard regLock(registry->mutex);
+		OpenServices* target = nullptr;
+		for (OpenServices* candidate : registry->instances) {
+			if (candidate->OwnsPlugin(self)) {
+				target = candidate;
+				break;
+			}
+		}
+		if (target == nullptr) {
+			if (registry->instances.empty()) return OL_ERR_UNAVAILABLE;
+			if (registry->instances.size() != 1u) return OL_ERR_INVALID_ARG;
+			target = registry->instances[0];
+		}
+		// Lock order: registry mutex -> devSessionMutex_, then release before uiThreadMutex_ via IsUiThread().
+		if (outPolicy != nullptr || outCallbacks != nullptr) {
+			std::lock_guard devLock(target->devSessionMutex_);
+			if (outPolicy != nullptr) *outPolicy = target->sessionPolicy_;
+			if (outCallbacks != nullptr) *outCallbacks = target->devSessionCallbacks_;
+		}
+		if (outIsUiThread != nullptr) {
+			*outIsUiThread = target->IsUiThread();
+		}
+		return OL_OK;
+	} catch (...) {
+		return OL_ERR_UNAVAILABLE;
+	}
+}
+
+ol_result OL_CALL OpenServices::DevSessionIsInGame(ol_plugin self, uint8_t* outInGame) OL_NOEXCEPT {
+	if (outInGame == nullptr) return OL_ERR_INVALID_ARG;
+	DevSessionCallbacks cb {};
+	const ol_result rc = SnapshotDevSession(self, nullptr, &cb, nullptr);
+	if (rc != OL_OK) return rc;
 	const bool inGame = cb.isInGame != nullptr ? cb.isInGame(cb.userData) : false;
 	*outInGame        = inGame ? 1u : 0u;
 	return OL_OK;
 }
 
 ol_result OL_CALL OpenServices::DevSessionIsDebugModeEnabled(ol_plugin self, uint8_t* outEnabled) OL_NOEXCEPT {
-	if (!ValidOwner(self) || outEnabled == nullptr) return OL_ERR_INVALID_ARG;
-	OpenServices* services = g_activeOpenServices.load(std::memory_order_acquire);
-	if (services == nullptr) return OL_ERR_UNAVAILABLE;
+	if (outEnabled == nullptr) return OL_ERR_INVALID_ARG;
 	ol_session_policy policy {};
-	DevSessionCallbacks cb;
-	{
-		std::lock_guard lock(services->devSessionMutex_);
-		policy = services->sessionPolicy_;
-		cb     = services->devSessionCallbacks_;
-	}
+	DevSessionCallbacks cb {};
+	const ol_result rc = SnapshotDevSession(self, &policy, &cb, nullptr);
+	if (rc != OL_OK) return rc;
 	if (policy.allowDevTools == 0u || (policy.policyFlags & OL_POLICY_ALLOW_DEBUG_MODE) == 0u) {
 		*outEnabled = 0u;
 		return OL_OK;
@@ -460,23 +516,18 @@ ol_result OL_CALL OpenServices::DevSessionIsDebugModeEnabled(ol_plugin self, uin
 }
 
 ol_result OL_CALL OpenServices::DevSessionExecuteConsoleCommand(ol_plugin self, const char* command) OL_NOEXCEPT {
-	if (!ValidOwner(self)) return OL_ERR_INVALID_ARG;
-	OpenServices* services = g_activeOpenServices.load(std::memory_order_acquire);
-	if (services == nullptr) return OL_ERR_UNAVAILABLE;
 	ol_session_policy policy {};
-	DevSessionCallbacks cb;
-	{
-		std::lock_guard lock(services->devSessionMutex_);
-		policy = services->sessionPolicy_;
-		cb     = services->devSessionCallbacks_;
-	}
+	DevSessionCallbacks cb {};
+	bool fallbackUiThread = false;
+	const ol_result rc = SnapshotDevSession(self, &policy, &cb, &fallbackUiThread);
+	if (rc != OL_OK) return rc;
 	if (policy.allowDevTools == 0u || (policy.policyFlags & OL_POLICY_ALLOW_CONSOLE_EXEC) == 0u) {
 		return OL_ERR_DENIED;
 	}
 	if (!IsValidConsoleCommand(command)) {
 		return OL_ERR_INVALID_ARG;
 	}
-	const bool onUiThread = cb.isUiThread != nullptr ? cb.isUiThread(cb.userData) : services->IsUiThread();
+	const bool onUiThread = cb.isUiThread != nullptr ? cb.isUiThread(cb.userData) : fallbackUiThread;
 	if (!onUiThread) {
 		return OL_ERR_WRONG_THREAD;
 	}
@@ -487,10 +538,11 @@ ol_result OL_CALL OpenServices::DevSessionExecuteConsoleCommand(ol_plugin self, 
 }
 
 ol_result OL_CALL OpenServices::DevSessionGetSessionPolicy(ol_plugin self, ol_session_policy* outPolicy) OL_NOEXCEPT {
-	if (!ValidOwner(self) || outPolicy == nullptr) return OL_ERR_INVALID_ARG;
-	OpenServices* services = g_activeOpenServices.load(std::memory_order_acquire);
-	if (services == nullptr) return OL_ERR_UNAVAILABLE;
-	return WriteRecord(outPolicy, services->SessionPolicy());
+	if (outPolicy == nullptr) return OL_ERR_INVALID_ARG;
+	ol_session_policy policy {};
+	const ol_result rc = SnapshotDevSession(self, &policy, nullptr, nullptr);
+	if (rc != OL_OK) return rc;
+	return WriteRecord(outPolicy, policy);
 }
 
 ServiceTable OpenServices::Find(uint32_t serviceId) const noexcept {

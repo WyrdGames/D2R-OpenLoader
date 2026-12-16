@@ -1347,108 +1347,236 @@ void TestRenderEventsReachSession() {
 	g_aspect = nullptr;
 }
 
-void TestDevSessionQueryAndPolicy() {
-	openloader::api::OlSession session;
-	OpenServices services(session.Table(), session.Phase());
-	session.onQueryService = [&services](ol_plugin, uint32_t id, uint32_t minVersion, const void** out) {
-		return services.Query(id, minVersion, out);
+void CheckDevSessionMultiInstanceIsolation() {
+	openloader::api::OlSession sessionA;
+	openloader::api::OlSession sessionB;
+	OpenServices servicesA(sessionA.Table(), sessionA.Phase());
+	OpenServices servicesB(sessionB.Table(), sessionB.Phase());
+	servicesA.Connect(sessionA);
+	servicesB.Connect(sessionB);
+
+	const ol_plugin pluginA {201};
+	const ol_plugin pluginB {202};
+	const ol_plugin unknown {9999};
+	sessionA.AddPlugin({pluginA, "multi.a", "Multi A", "1.0", 0u, 0u, 0u, 0u, OL_OK});
+	sessionB.AddPlugin({pluginB, "multi.b", "Multi B", "1.0", 0u, 0u, 0u, 0u, OL_OK});
+
+	const ol_session_policy policyAllowed {
+	    OL_SESSION_POLICY_V1_SIZE,
+	    static_cast<uint32_t>(OL_SESSION_MODE_SINGLE_PLAYER),
+	    1u,
+	    0u,
+	    {0u, 0u},
+	    OL_POLICY_ALLOW_ALL_DEV,
 	};
-
-	CHECK(services.Capabilities() == OL_CAP_OVERLAY);
-
-	const ol_plugin self {101};
-	const void* rawTable = nullptr;
-	CHECK(session.Table().queryService(self, OL_SERVICE_DEV_SESSION, OL_DEV_SESSION_VERSION, &rawTable) == OL_OK);
-	const auto* dev = static_cast<const ol_dev_session_api*>(rawTable);
-	CHECK(dev != nullptr);
-	if (dev == nullptr) return;
-	CHECK(dev->structSize == OL_DEV_SESSION_API_V1_SIZE);
-	CHECK(dev->version == OL_DEV_SESSION_VERSION);
-	CHECK(dev->isInGame != nullptr && dev->isDebugModeEnabled != nullptr);
-	CHECK(dev->executeConsoleCommand != nullptr && dev->getSessionPolicy != nullptr);
-
-	const void* unused = nullptr;
-	CHECK(session.Table().queryService(self, OL_SERVICE_DEV_SESSION, OL_MAKE_VERSION(2, 0), &unused) == OL_ERR_UNSUPPORTED_VERSION);
-	CHECK(session.Table().queryService(self, OL_SERVICE_DEV_SESSION, OL_MAKE_VERSION(1, 1), &unused) == OL_ERR_UNSUPPORTED_VERSION);
-	CHECK(session.Table().queryService(self, OL_SERVICE_DEV_SESSION, OL_MAKE_VERSION(0, 1), &unused) == OL_ERR_UNSUPPORTED_VERSION);
-
-	ol_session_policy policy {};
-	policy.structSize = OL_SESSION_POLICY_V1_SIZE;
-	CHECK(dev->getSessionPolicy(self, &policy) == OL_OK);
-	CHECK(policy.structSize == OL_SESSION_POLICY_V1_SIZE);
-	CHECK(policy.sessionMode == static_cast<uint32_t>(OL_SESSION_MODE_SINGLE_PLAYER));
-	CHECK(policy.allowDevTools == 1u);
-	CHECK(policy.serverManaged == 0u);
-	CHECK(policy.policyFlags == OL_POLICY_ALLOW_ALL_DEV);
-	CHECK(policy.reserved[0] == 0u && policy.reserved[1] == 0u);
-
-	CHECK(dev->getSessionPolicy(self, nullptr) == OL_ERR_INVALID_ARG);
-	CHECK(dev->getSessionPolicy(ol_plugin {0}, &policy) == OL_ERR_INVALID_ARG);
-
-	ol_session_policy shortZero {};
-	shortZero.structSize = 0u;
-	CHECK(dev->getSessionPolicy(self, &shortZero) == OL_ERR_BAD_STRUCT_SIZE);
-	CHECK(shortZero.structSize == 0u);
-
-	ol_session_policy shortByOne {};
-	shortByOne.structSize = OL_SESSION_POLICY_V1_SIZE - 1u;
-	CHECK(dev->getSessionPolicy(self, &shortByOne) == OL_ERR_BAD_STRUCT_SIZE);
-	CHECK(shortByOne.structSize == OL_SESSION_POLICY_V1_SIZE - 1u);
-
-	alignas(8) unsigned char grownBuf[sizeof(ol_session_policy) + 32];
-	std::memset(grownBuf, 0xAB, sizeof(grownBuf));
-	auto* grown       = reinterpret_cast<ol_session_policy*>(grownBuf);
-	grown->structSize = static_cast<uint32_t>(sizeof(grownBuf));
-	CHECK(dev->getSessionPolicy(self, grown) == OL_OK);
-	CHECK(grown->structSize == OL_SESSION_POLICY_V1_SIZE);
-	CHECK(grown->sessionMode == static_cast<uint32_t>(OL_SESSION_MODE_SINGLE_PLAYER));
-	CHECK(grown->allowDevTools == 1u && grown->serverManaged == 0u);
-	CHECK(grown->policyFlags == OL_POLICY_ALLOW_ALL_DEV);
-	CHECK(grown->reserved[0] == 0u && grown->reserved[1] == 0u);
-	for (size_t i = sizeof(ol_session_policy); i < sizeof(grownBuf); ++i) {
-		CHECK(grownBuf[i] == 0u);
-	}
-
-	ol_session_policy serverDenied {
+	const ol_session_policy policyDenied {
 	    OL_SESSION_POLICY_V1_SIZE,
 	    static_cast<uint32_t>(OL_SESSION_MODE_SERVER_MANAGED),
 	    0u,
 	    1u,
-	    {0x55u, 0xAAu},
-	    OL_POLICY_ALLOW_ALL_DEV,
+	    {0u, 0u},
+	    0u,
 	};
-	services.SetSessionPolicy(serverDenied);
-	ol_session_policy updated {};
-	updated.structSize = OL_SESSION_POLICY_V1_SIZE;
-	CHECK(dev->getSessionPolicy(self, &updated) == OL_OK);
-	CHECK(updated.sessionMode == static_cast<uint32_t>(OL_SESSION_MODE_SERVER_MANAGED));
-	CHECK(updated.allowDevTools == 0u && updated.serverManaged == 1u);
-	CHECK(updated.policyFlags == 0u);
-	CHECK(updated.reserved[0] == 0u && updated.reserved[1] == 0u);
+	servicesA.SetSessionPolicy(policyAllowed);
+	servicesB.SetSessionPolicy(policyDenied);
 
-	uint8_t inGame = 99u;
-	CHECK(dev->isInGame(self, &inGame) == OL_OK && inGame == 0u);
-	CHECK(dev->isInGame(self, nullptr) == OL_ERR_INVALID_ARG);
-	CHECK(dev->isInGame(ol_plugin {0}, &inGame) == OL_ERR_INVALID_ARG);
-
-	struct InGameState {
-		bool value = false;
-		int  calls = 0;
-	} inGameState;
-	OpenServices::DevSessionCallbacks cb {};
-	cb.userData = &inGameState;
-	cb.isInGame = [](void* ud) noexcept -> bool {
-		auto* st = static_cast<InGameState*>(ud);
-		++st->calls;
-		return st->value;
+	struct InstanceState {
+		bool        inGame      = false;
+		bool        debug       = false;
+		int         inGameCalls = 0;
+		int         debugCalls  = 0;
+		int         execCalls   = 0;
+		std::string lastCommand;
 	};
-	services.SetDevSessionCallbacks(cb);
-	inGame = 99u;
-	CHECK(dev->isInGame(self, &inGame) == OL_OK && inGame == 0u && inGameState.calls == 1);
-	inGameState.value = true;
-	CHECK(dev->isInGame(self, &inGame) == OL_OK && inGame == 1u && inGameState.calls == 2);
+	InstanceState stateA {true, true, 0, 0, 0, {}};
+	InstanceState stateB {false, true, 0, 0, 0, {}};
 
-	CHECK(services.Capabilities() == OL_CAP_OVERLAY);
+	const auto makeCallbacks = [](InstanceState* st) {
+		OpenServices::DevSessionCallbacks cb {};
+		cb.userData = st;
+		cb.isInGame = [](void* ud) noexcept -> bool {
+			auto* s = static_cast<InstanceState*>(ud);
+			++s->inGameCalls;
+			return s->inGame;
+		};
+		cb.isDebugModeEnabled = [](void* ud) noexcept -> bool {
+			auto* s = static_cast<InstanceState*>(ud);
+			++s->debugCalls;
+			return s->debug;
+		};
+		cb.executeConsoleCommand = [](void* ud, const char* command) noexcept -> ol_result {
+			auto* s = static_cast<InstanceState*>(ud);
+			++s->execCalls;
+			s->lastCommand = command != nullptr ? command : "";
+			return OL_OK;
+		};
+		cb.isUiThread = [](void*) noexcept -> bool { return true; };
+		return cb;
+	};
+	servicesA.SetDevSessionCallbacks(makeCallbacks(&stateA));
+	servicesB.SetDevSessionCallbacks(makeCallbacks(&stateB));
+
+	const void* rawA = nullptr;
+	const void* rawB = nullptr;
+	CHECK(servicesA.Query(OL_SERVICE_DEV_SESSION, OL_DEV_SESSION_VERSION, &rawA) == OL_OK);
+	CHECK(servicesB.Query(OL_SERVICE_DEV_SESSION, OL_DEV_SESSION_VERSION, &rawB) == OL_OK);
+	const auto* devApi  = static_cast<const ol_dev_session_api*>(rawA);
+	const auto* devApiB = static_cast<const ol_dev_session_api*>(rawB);
+	CHECK(devApi != nullptr && devApiB != nullptr);
+	if (devApi == nullptr || devApiB == nullptr) return;
+
+	ol_session_policy outPolicy {};
+	outPolicy.structSize = OL_SESSION_POLICY_V1_SIZE;
+	CHECK(devApi->getSessionPolicy(pluginA, &outPolicy) == OL_OK);
+	CHECK(outPolicy.sessionMode == static_cast<uint32_t>(OL_SESSION_MODE_SINGLE_PLAYER));
+	CHECK(outPolicy.allowDevTools == 1u && outPolicy.serverManaged == 0u);
+	CHECK(outPolicy.policyFlags == OL_POLICY_ALLOW_ALL_DEV);
+
+	uint8_t flag = 99u;
+	CHECK(devApi->isInGame(pluginA, &flag) == OL_OK && flag == 1u);
+	CHECK(stateA.inGameCalls == 1 && stateB.inGameCalls == 0);
+	flag = 99u;
+	CHECK(devApi->isDebugModeEnabled(pluginA, &flag) == OL_OK && flag == 1u);
+	CHECK(stateA.debugCalls == 1 && stateB.debugCalls == 0);
+	CHECK(devApi->executeConsoleCommand(pluginA, "players 8") == OL_OK);
+	CHECK(stateA.execCalls == 1 && stateA.lastCommand == "players 8" && stateB.execCalls == 0);
+
+	outPolicy            = {};
+	outPolicy.structSize = OL_SESSION_POLICY_V1_SIZE;
+	CHECK(devApi->getSessionPolicy(pluginB, &outPolicy) == OL_OK);
+	CHECK(outPolicy.sessionMode == static_cast<uint32_t>(OL_SESSION_MODE_SERVER_MANAGED));
+	CHECK(outPolicy.allowDevTools == 0u && outPolicy.serverManaged == 1u && outPolicy.policyFlags == 0u);
+
+	flag = 99u;
+	CHECK(devApi->isInGame(pluginB, &flag) == OL_OK && flag == 0u);
+	CHECK(stateA.inGameCalls == 1 && stateB.inGameCalls == 1);
+	flag = 99u;
+	CHECK(devApi->isDebugModeEnabled(pluginB, &flag) == OL_OK && flag == 0u);
+	CHECK(stateA.debugCalls == 1 && stateB.debugCalls == 0);
+	CHECK(devApi->executeConsoleCommand(pluginB, "players 8") == OL_ERR_DENIED);
+	CHECK(stateA.execCalls == 1 && stateB.execCalls == 0);
+
+	outPolicy            = {};
+	outPolicy.structSize = OL_SESSION_POLICY_V1_SIZE;
+	CHECK(devApiB->getSessionPolicy(pluginA, &outPolicy) == OL_OK);
+	CHECK(outPolicy.sessionMode == static_cast<uint32_t>(OL_SESSION_MODE_SINGLE_PLAYER) && outPolicy.allowDevTools == 1u);
+
+	outPolicy            = {};
+	outPolicy.structSize = OL_SESSION_POLICY_V1_SIZE;
+	CHECK(devApi->getSessionPolicy(unknown, &outPolicy) == OL_ERR_INVALID_ARG);
+	CHECK(devApi->isInGame(unknown, &flag) == OL_ERR_INVALID_ARG);
+	CHECK(devApi->isDebugModeEnabled(unknown, &flag) == OL_ERR_INVALID_ARG);
+	CHECK(devApi->executeConsoleCommand(unknown, "players 8") == OL_ERR_INVALID_ARG);
+	CHECK(stateA.inGameCalls == 1 && stateB.inGameCalls == 1);
+	CHECK(stateA.debugCalls == 1 && stateB.debugCalls == 0);
+	CHECK(stateA.execCalls == 1 && stateB.execCalls == 0);
+}
+
+void TestDevSessionQueryAndPolicy() {
+	{
+		openloader::api::OlSession session;
+		OpenServices services(session.Table(), session.Phase());
+		session.onQueryService = [&services](ol_plugin, uint32_t id, uint32_t minVersion, const void** out) {
+			return services.Query(id, minVersion, out);
+		};
+
+		CHECK(services.Capabilities() == OL_CAP_OVERLAY);
+
+		const ol_plugin self {101};
+		const void* rawTable = nullptr;
+		CHECK(session.Table().queryService(self, OL_SERVICE_DEV_SESSION, OL_DEV_SESSION_VERSION, &rawTable) == OL_OK);
+		const auto* dev = static_cast<const ol_dev_session_api*>(rawTable);
+		CHECK(dev != nullptr);
+		if (dev == nullptr) return;
+		CHECK(dev->structSize == OL_DEV_SESSION_API_V1_SIZE);
+		CHECK(dev->version == OL_DEV_SESSION_VERSION);
+		CHECK(dev->isInGame != nullptr && dev->isDebugModeEnabled != nullptr);
+		CHECK(dev->executeConsoleCommand != nullptr && dev->getSessionPolicy != nullptr);
+
+		const void* unused = nullptr;
+		CHECK(session.Table().queryService(self, OL_SERVICE_DEV_SESSION, OL_MAKE_VERSION(2, 0), &unused) == OL_ERR_UNSUPPORTED_VERSION);
+		CHECK(session.Table().queryService(self, OL_SERVICE_DEV_SESSION, OL_MAKE_VERSION(1, 1), &unused) == OL_ERR_UNSUPPORTED_VERSION);
+		CHECK(session.Table().queryService(self, OL_SERVICE_DEV_SESSION, OL_MAKE_VERSION(0, 1), &unused) == OL_ERR_UNSUPPORTED_VERSION);
+
+		ol_session_policy policy {};
+		policy.structSize = OL_SESSION_POLICY_V1_SIZE;
+		CHECK(dev->getSessionPolicy(self, &policy) == OL_OK);
+		CHECK(policy.structSize == OL_SESSION_POLICY_V1_SIZE);
+		CHECK(policy.sessionMode == static_cast<uint32_t>(OL_SESSION_MODE_SINGLE_PLAYER));
+		CHECK(policy.allowDevTools == 1u);
+		CHECK(policy.serverManaged == 0u);
+		CHECK(policy.policyFlags == OL_POLICY_ALLOW_ALL_DEV);
+		CHECK(policy.reserved[0] == 0u && policy.reserved[1] == 0u);
+
+		CHECK(dev->getSessionPolicy(self, nullptr) == OL_ERR_INVALID_ARG);
+		CHECK(dev->getSessionPolicy(ol_plugin {0}, &policy) == OL_ERR_INVALID_ARG);
+
+		ol_session_policy shortZero {};
+		shortZero.structSize = 0u;
+		CHECK(dev->getSessionPolicy(self, &shortZero) == OL_ERR_BAD_STRUCT_SIZE);
+		CHECK(shortZero.structSize == 0u);
+
+		ol_session_policy shortByOne {};
+		shortByOne.structSize = OL_SESSION_POLICY_V1_SIZE - 1u;
+		CHECK(dev->getSessionPolicy(self, &shortByOne) == OL_ERR_BAD_STRUCT_SIZE);
+		CHECK(shortByOne.structSize == OL_SESSION_POLICY_V1_SIZE - 1u);
+
+		alignas(8) unsigned char grownBuf[sizeof(ol_session_policy) + 32];
+		std::memset(grownBuf, 0xAB, sizeof(grownBuf));
+		auto* grown       = reinterpret_cast<ol_session_policy*>(grownBuf);
+		grown->structSize = static_cast<uint32_t>(sizeof(grownBuf));
+		CHECK(dev->getSessionPolicy(self, grown) == OL_OK);
+		CHECK(grown->structSize == OL_SESSION_POLICY_V1_SIZE);
+		CHECK(grown->sessionMode == static_cast<uint32_t>(OL_SESSION_MODE_SINGLE_PLAYER));
+		CHECK(grown->allowDevTools == 1u && grown->serverManaged == 0u);
+		CHECK(grown->policyFlags == OL_POLICY_ALLOW_ALL_DEV);
+		CHECK(grown->reserved[0] == 0u && grown->reserved[1] == 0u);
+		for (size_t i = sizeof(ol_session_policy); i < sizeof(grownBuf); ++i) {
+			CHECK(grownBuf[i] == 0u);
+		}
+
+		ol_session_policy serverDenied {
+		    OL_SESSION_POLICY_V1_SIZE,
+		    static_cast<uint32_t>(OL_SESSION_MODE_SERVER_MANAGED),
+		    0u,
+		    1u,
+		    {0x55u, 0xAAu},
+		    OL_POLICY_ALLOW_ALL_DEV,
+		};
+		services.SetSessionPolicy(serverDenied);
+		ol_session_policy updated {};
+		updated.structSize = OL_SESSION_POLICY_V1_SIZE;
+		CHECK(dev->getSessionPolicy(self, &updated) == OL_OK);
+		CHECK(updated.sessionMode == static_cast<uint32_t>(OL_SESSION_MODE_SERVER_MANAGED));
+		CHECK(updated.allowDevTools == 0u && updated.serverManaged == 1u);
+		CHECK(updated.policyFlags == 0u);
+		CHECK(updated.reserved[0] == 0u && updated.reserved[1] == 0u);
+
+		uint8_t inGame = 99u;
+		CHECK(dev->isInGame(self, &inGame) == OL_OK && inGame == 0u);
+		CHECK(dev->isInGame(self, nullptr) == OL_ERR_INVALID_ARG);
+		CHECK(dev->isInGame(ol_plugin {0}, &inGame) == OL_ERR_INVALID_ARG);
+
+		struct InGameState {
+			bool value = false;
+			int  calls = 0;
+		} inGameState;
+		OpenServices::DevSessionCallbacks cb {};
+		cb.userData = &inGameState;
+		cb.isInGame = [](void* ud) noexcept -> bool {
+			auto* st = static_cast<InGameState*>(ud);
+			++st->calls;
+			return st->value;
+		};
+		services.SetDevSessionCallbacks(cb);
+		inGame = 99u;
+		CHECK(dev->isInGame(self, &inGame) == OL_OK && inGame == 0u && inGameState.calls == 1);
+		inGameState.value = true;
+		CHECK(dev->isInGame(self, &inGame) == OL_OK && inGame == 1u && inGameState.calls == 2);
+
+		CHECK(services.Capabilities() == OL_CAP_OVERLAY);
+	}
+	CheckDevSessionMultiInstanceIsolation();
 }
 
 void TestDevSessionDebugAndConsole() {
