@@ -1,0 +1,818 @@
+# PRIVATE PV-BIND lane L2 (Item service 15) for image key d2r-91923-clean; provenance in evidence/g54_l2_item_service.evidence.toml.
+
+schema = "olp-bindings/1"
+
+# ── New Item service game functions (19) ─────────────────────────────────────
+
+[[binding]]
+name = "game.fn.item_get_size"
+kind = "fn"
+rva = 0x371850
+groups = ["host"]
+evidence_ref = "g54_l2_item_service:game.fn.item_get_size"
+
+[[binding]]
+name = "game.fn.inventory_set_cursor_item"
+kind = "fn"
+rva = 0x389990
+groups = ["host"]
+evidence_ref = "g54_l2_item_service:game.fn.inventory_set_cursor_item"
+
+[[binding]]
+name = "game.fn.inventory_remove_item"
+kind = "fn"
+rva = 0x38ba30
+groups = ["host"]
+evidence_ref = "g54_l2_item_service:game.fn.inventory_remove_item"
+
+[[binding]]
+name = "game.fn.item_set_mode"
+kind = "fn"
+rva = 0x34e5f0
+groups = ["host"]
+evidence_ref = "g54_l2_item_service:game.fn.item_set_mode"
+
+[[binding]]
+name = "game.fn.item_set_body_location"
+kind = "fn"
+rva = 0x36d730
+groups = ["host"]
+evidence_ref = "g54_l2_item_service:game.fn.item_set_body_location"
+
+[[binding]]
+name = "game.fn.item_set_inventory_page"
+kind = "fn"
+rva = 0x36de20
+groups = ["host"]
+evidence_ref = "g54_l2_item_service:game.fn.item_set_inventory_page"
+
+[[binding]]
+name = "game.fn.item_set_page_byte"
+kind = "fn"
+rva = 0x36dea0
+groups = ["host"]
+evidence_ref = "g54_l2_item_service:game.fn.item_set_page_byte"
+
+[[binding]]
+name = "game.fn.inventory_place_in_grid"
+kind = "fn"
+rva = 0x389270
+groups = ["host"]
+evidence_ref = "g54_l2_item_service:game.fn.inventory_place_in_grid"
+
+[[binding]]
+name = "game.fn.item_make_ethereal"
+kind = "fn"
+rva = 0x3d3510
+groups = ["host"]
+evidence_ref = "g54_l2_item_service:game.fn.item_make_ethereal"
+
+[[binding]]
+name = "game.fn.item_set_sockets"
+kind = "fn"
+rva = 0x375560
+groups = ["host"]
+evidence_ref = "g54_l2_item_service:game.fn.item_set_sockets"
+
+[[binding]]
+name = "game.fn.server_free_item"
+kind = "fn"
+rva = 0x43ec10
+groups = ["host"]
+evidence_ref = "g54_l2_item_service:game.fn.server_free_item"
+
+[[binding]]
+name = "game.fn.unit_mark_inventory_changed"
+kind = "fn"
+rva = 0x34dbe0
+groups = ["host"]
+evidence_ref = "g54_l2_item_service:game.fn.unit_mark_inventory_changed"
+
+[[binding]]
+name = "game.fn.server_sync_player"
+kind = "fn"
+rva = 0x470ca0
+groups = ["host"]
+evidence_ref = "g54_l2_item_service:game.fn.server_sync_player"
+
+[[binding]]
+name = "game.fn.server_send_item_action"
+kind = "fn"
+rva = 0x535f60
+groups = ["host"]
+evidence_ref = "g54_l2_item_service:game.fn.server_send_item_action"
+
+[[binding]]
+name = "game.fn.server_send_cursor_cleared"
+kind = "fn"
+rva = 0x4786c0
+groups = ["host"]
+evidence_ref = "g54_l2_item_service:game.fn.server_send_cursor_cleared"
+
+[[binding]]
+name = "game.fn.server_spawn_item"
+kind = "fn"
+rva = 0x43cd50
+groups = ["host"]
+evidence_ref = "g54_l2_item_service:game.fn.server_spawn_item"
+
+[[binding]]
+name = "game.fn.item_apply_property"
+kind = "fn"
+rva = 0x3d3420
+groups = ["host"]
+evidence_ref = "g54_l2_item_service:game.fn.item_apply_property"
+
+[[binding]]
+name = "game.fn.item_get_guid"
+kind = "fn"
+rva = 0x36d280
+groups = ["host"]
+evidence_ref = "g54_l2_item_service:game.fn.item_get_guid"
+
+[[binding]]
+name = "game.fn.server_clone_item"
+kind = "fn"
+rva = 0x43d660
+groups = ["host"]
+evidence_ref = "g54_l2_item_service:game.fn.server_clone_item"
+
+# ── Core item & creation fields (22) ─────────────────────────────────────────
+
+[[binding]]
+name = "game.field.item_data.page_byte"
+kind = "field"
+value = 0x5c
+groups = ["host"]
+evidence_ref = "g54_l2_item_service:game.field.item_data.page_byte"
+
+[[binding]]
+name = "game.field.game.unique_bitmap"
+kind = "field"
+value = 0x3638
+groups = ["host"]
+evidence_ref = "g54_l2_item_service:game.field.game.unique_bitmap"
+
+[[binding]]
+name = "game.field.data_tables.properties_rows"
+kind = "field"
+value = 0x240
+groups = ["host"]
+evidence_ref = "g54_l2_item_service:game.field.data_tables.properties_rows"
+
+[[binding]]
+name = "game.field.data_tables.properties_count"
+kind = "field"
+value = 0x248
+groups = ["host"]
+evidence_ref = "g54_l2_item_service:game.field.data_tables.properties_count"
+
+[[binding]]
+name = "game.field.item_create.source"
+kind = "field"
+value = 0x0
+groups = ["host"]
+evidence_ref = "g54_l2_item_service:game.field.item_create.source"
+
+[[binding]]
+name = "game.field.item_create.game"
+kind = "field"
+value = 0x10
+groups = ["host"]
+evidence_ref = "g54_l2_item_service:game.field.item_create.game"
+
+[[binding]]
+name = "game.field.item_create.item_level"
+kind = "field"
+value = 0x18
+groups = ["host"]
+evidence_ref = "g54_l2_item_service:game.field.item_create.item_level"
+
+[[binding]]
+name = "game.field.item_create.class_id"
+kind = "field"
+value = 0x20
+groups = ["host"]
+evidence_ref = "g54_l2_item_service:game.field.item_create.class_id"
+
+[[binding]]
+name = "game.field.item_create.spawn_type"
+kind = "field"
+value = 0x24
+groups = ["host"]
+evidence_ref = "g54_l2_item_service:game.field.item_create.spawn_type"
+
+[[binding]]
+name = "game.field.item_create.x"
+kind = "field"
+value = 0x28
+groups = ["host"]
+evidence_ref = "g54_l2_item_service:game.field.item_create.x"
+
+[[binding]]
+name = "game.field.item_create.y"
+kind = "field"
+value = 0x2c
+groups = ["host"]
+evidence_ref = "g54_l2_item_service:game.field.item_create.y"
+
+[[binding]]
+name = "game.field.item_create.room"
+kind = "field"
+value = 0x30
+groups = ["host"]
+evidence_ref = "g54_l2_item_service:game.field.item_create.room"
+
+[[binding]]
+name = "game.field.item_create.force"
+kind = "field"
+value = 0x3c
+groups = ["host"]
+evidence_ref = "g54_l2_item_service:game.field.item_create.force"
+
+[[binding]]
+name = "game.field.item_create.quality"
+kind = "field"
+value = 0x40
+groups = ["host"]
+evidence_ref = "g54_l2_item_service:game.field.item_create.quality"
+
+[[binding]]
+name = "game.field.item_create.record_id"
+kind = "field"
+value = 0x50
+groups = ["host"]
+evidence_ref = "g54_l2_item_service:game.field.item_create.record_id"
+
+[[binding]]
+name = "game.field.item_create.item_flags"
+kind = "field"
+value = 0x54
+groups = ["host"]
+evidence_ref = "g54_l2_item_service:game.field.item_create.item_flags"
+
+[[binding]]
+name = "game.field.item_create.seed"
+kind = "field"
+value = 0x58
+groups = ["host"]
+evidence_ref = "g54_l2_item_service:game.field.item_create.seed"
+
+[[binding]]
+name = "game.field.item_create.item_seed"
+kind = "field"
+value = 0x5c
+groups = ["host"]
+evidence_ref = "g54_l2_item_service:game.field.item_create.item_seed"
+
+[[binding]]
+name = "game.field.item_create.quantity"
+kind = "field"
+value = 0x64
+groups = ["host"]
+evidence_ref = "g54_l2_item_service:game.field.item_create.quantity"
+
+[[binding]]
+name = "game.field.item_create.prefixes"
+kind = "field"
+value = 0xa8
+groups = ["host"]
+evidence_ref = "g54_l2_item_service:game.field.item_create.prefixes"
+
+[[binding]]
+name = "game.field.item_create.suffixes"
+kind = "field"
+value = 0xb4
+groups = ["host"]
+evidence_ref = "g54_l2_item_service:game.field.item_create.suffixes"
+
+[[binding]]
+name = "game.field.item_create.flags2"
+kind = "field"
+value = 0xc0
+groups = ["host"]
+evidence_ref = "g54_l2_item_service:game.field.item_create.flags2"
+
+# ── MaxSockets table and row fields (29) ─────────────────────────────────────
+
+[[binding]]
+name = "game.field.data_tables.cubemain_rows"
+kind = "field"
+value = 0x1570
+groups = ["host"]
+evidence_ref = "g54_l2_item_service:game.field.data_tables.cubemain_rows"
+
+[[binding]]
+name = "game.field.data_tables.cubemain_count"
+kind = "field"
+value = 0x1578
+groups = ["host"]
+evidence_ref = "g54_l2_item_service:game.field.data_tables.cubemain_count"
+
+[[binding]]
+name = "game.field.item_record.norm_code"
+kind = "field"
+value = 0x84
+groups = ["host"]
+evidence_ref = "g54_l2_item_service:game.field.item_record.norm_code"
+
+[[binding]]
+name = "game.field.item_record.uber_code"
+kind = "field"
+value = 0x88
+groups = ["host"]
+evidence_ref = "g54_l2_item_service:game.field.item_record.uber_code"
+
+[[binding]]
+name = "game.field.item_record.ultra_code"
+kind = "field"
+value = 0x8c
+groups = ["host"]
+evidence_ref = "g54_l2_item_service:game.field.item_record.ultra_code"
+
+[[binding]]
+name = "game.field.item_record.inv_width"
+kind = "field"
+value = 0x11e
+groups = ["host"]
+evidence_ref = "g54_l2_item_service:game.field.item_record.inv_width"
+
+[[binding]]
+name = "game.field.item_record.inv_height"
+kind = "field"
+value = 0x11f
+groups = ["host"]
+evidence_ref = "g54_l2_item_service:game.field.item_record.inv_height"
+
+[[binding]]
+name = "game.field.item_record.type_index"
+kind = "field"
+value = 0x12e
+groups = ["host"]
+evidence_ref = "g54_l2_item_service:game.field.item_record.type_index"
+
+[[binding]]
+name = "game.field.item_record.gem_sockets"
+kind = "field"
+value = 0x148
+groups = ["host"]
+evidence_ref = "g54_l2_item_service:game.field.item_record.gem_sockets"
+
+[[binding]]
+name = "game.field.item_type.max_sockets"
+kind = "field"
+value = 0x18
+groups = ["host"]
+evidence_ref = "g54_l2_item_service:game.field.item_type.max_sockets"
+
+[[binding]]
+name = "game.field.item_type.socket_thresholds"
+kind = "field"
+value = 0x1b
+groups = ["host"]
+evidence_ref = "g54_l2_item_service:game.field.item_type.socket_thresholds"
+
+[[binding]]
+name = "game.field.cubemain_row.enabled"
+kind = "field"
+value = 0x0
+groups = ["host"]
+evidence_ref = "g54_l2_item_service:game.field.cubemain_row.enabled"
+
+[[binding]]
+name = "game.field.cubemain_row.inputs"
+kind = "field"
+value = 0x14
+groups = ["host"]
+evidence_ref = "g54_l2_item_service:game.field.cubemain_row.inputs"
+
+[[binding]]
+name = "game.field.cubemain_input.flags"
+kind = "field"
+value = 0x0
+groups = ["host"]
+evidence_ref = "g54_l2_item_service:game.field.cubemain_input.flags"
+
+[[binding]]
+name = "game.field.cubemain_input.id"
+kind = "field"
+value = 0x2
+groups = ["host"]
+evidence_ref = "g54_l2_item_service:game.field.cubemain_input.id"
+
+[[binding]]
+name = "game.field.cubemain_input.quality"
+kind = "field"
+value = 0x6
+groups = ["host"]
+evidence_ref = "g54_l2_item_service:game.field.cubemain_input.quality"
+
+[[binding]]
+name = "game.field.cubemain_input.level"
+kind = "field"
+value = 0x8
+groups = ["host"]
+evidence_ref = "g54_l2_item_service:game.field.cubemain_input.level"
+
+[[binding]]
+name = "game.field.cubemain_row.outputs"
+kind = "field"
+value = 0x5e
+groups = ["host"]
+evidence_ref = "g54_l2_item_service:game.field.cubemain_row.outputs"
+
+[[binding]]
+name = "game.field.cubemain_output.flags"
+kind = "field"
+value = 0x0
+groups = ["host"]
+evidence_ref = "g54_l2_item_service:game.field.cubemain_output.flags"
+
+[[binding]]
+name = "game.field.cubemain_output.quality"
+kind = "field"
+value = 0x6
+groups = ["host"]
+evidence_ref = "g54_l2_item_service:game.field.cubemain_output.quality"
+
+[[binding]]
+name = "game.field.cubemain_output.sockets"
+kind = "field"
+value = 0x7
+groups = ["host"]
+evidence_ref = "g54_l2_item_service:game.field.cubemain_output.sockets"
+
+[[binding]]
+name = "game.field.cubemain_output.type"
+kind = "field"
+value = 0x9
+groups = ["host"]
+evidence_ref = "g54_l2_item_service:game.field.cubemain_output.type"
+
+[[binding]]
+name = "game.field.cubemain_output.mods"
+kind = "field"
+value = 0x19
+groups = ["host"]
+evidence_ref = "g54_l2_item_service:game.field.cubemain_output.mods"
+
+[[binding]]
+name = "game.field.cubemain_mod.property"
+kind = "field"
+value = 0x0
+groups = ["host"]
+evidence_ref = "g54_l2_item_service:game.field.cubemain_mod.property"
+
+[[binding]]
+name = "game.field.cubemain_mod.param"
+kind = "field"
+value = 0x4
+groups = ["host"]
+evidence_ref = "g54_l2_item_service:game.field.cubemain_mod.param"
+
+[[binding]]
+name = "game.field.cubemain_mod.min"
+kind = "field"
+value = 0x6
+groups = ["host"]
+evidence_ref = "g54_l2_item_service:game.field.cubemain_mod.min"
+
+[[binding]]
+name = "game.field.cubemain_mod.max"
+kind = "field"
+value = 0x8
+groups = ["host"]
+evidence_ref = "g54_l2_item_service:game.field.cubemain_mod.max"
+
+[[binding]]
+name = "game.field.property_row.funcs"
+kind = "field"
+value = 0x18
+groups = ["host"]
+evidence_ref = "g54_l2_item_service:game.field.property_row.funcs"
+
+[[binding]]
+name = "game.field.property_row.stats"
+kind = "field"
+value = 0x20
+groups = ["host"]
+evidence_ref = "g54_l2_item_service:game.field.property_row.stats"
+
+# ── New Item service constants (7) ───────────────────────────────────────────
+
+[[binding]]
+name = "game.const.item_page_stash"
+kind = "const"
+value = 0x4
+groups = ["host"]
+evidence_ref = "g54_l2_item_service:game.const.item_page_stash"
+
+[[binding]]
+name = "game.const.item_create_block_size"
+kind = "const"
+value = 0xc8
+groups = ["host"]
+evidence_ref = "g54_l2_item_service:game.const.item_create_block_size"
+
+[[binding]]
+name = "game.const.properties_row_stride"
+kind = "const"
+value = 0x30
+groups = ["host"]
+evidence_ref = "g54_l2_item_service:game.const.properties_row_stride"
+
+[[binding]]
+name = "game.const.cubemain_row_stride"
+kind = "const"
+value = 0x16c
+groups = ["host"]
+evidence_ref = "g54_l2_item_service:game.const.cubemain_row_stride"
+
+[[binding]]
+name = "game.const.cubemain_input_stride"
+kind = "const"
+value = 0xa
+groups = ["host"]
+evidence_ref = "g54_l2_item_service:game.const.cubemain_input_stride"
+
+[[binding]]
+name = "game.const.cubemain_output_stride"
+kind = "const"
+value = 0x5b
+groups = ["host"]
+evidence_ref = "g54_l2_item_service:game.const.cubemain_output_stride"
+
+[[binding]]
+name = "game.const.cubemain_mod_stride"
+kind = "const"
+value = 0xc
+groups = ["host"]
+evidence_ref = "g54_l2_item_service:game.const.cubemain_mod_stride"
+
+# ── Existing d2r-91923-clean bindings reused by Item service (add host group, 38) ──
+
+[[binding]]
+name = "game.var.session"
+kind = "var"
+rva = 0x23dc530
+groups = ["host"]
+evidence = "repeated with the same value: the host item service (core/host/src/families/item_game.cpp) also queries it"
+
+[[binding]]
+name = "game.fn.ItemNotify"
+kind = "fn"
+rva = 0x36d8f0
+groups = ["host"]
+evidence = "repeated with the same value: the host item service (core/host/src/families/item_game.cpp) also queries it"
+
+[[binding]]
+name = "game.fn.UnitClient"
+kind = "fn"
+rva = 0x48fde0
+groups = ["host"]
+evidence = "repeated with the same value: the host item service (core/host/src/families/item_game.cpp) also queries it"
+
+[[binding]]
+name = "game.fn.end_death_unit_cleanup"
+kind = "fn"
+rva = 0x48faa0
+groups = ["host"]
+evidence = "repeated with the same value: the host item service (core/host/src/families/item_game.cpp) also queries it"
+
+[[binding]]
+name = "game.fn.item_get_type_id"
+kind = "fn"
+rva = 0x372c90
+groups = ["host"]
+evidence = "repeated with the same value: the host item service (core/host/src/families/item_game.cpp) also queries it"
+
+[[binding]]
+name = "game.fn.original_ResolveCustomPlayerPageInventoryRecordId"
+kind = "fn"
+rva = 0x34a410
+groups = ["host"]
+evidence = "repeated with the same value: the host item service (core/host/src/families/item_game.cpp) also queries it"
+
+[[binding]]
+name = "game.fn.original_ResolveInventoryGridInfo"
+kind = "fn"
+rva = 0x3c6d80
+groups = ["host"]
+evidence = "repeated with the same value: the host item service (core/host/src/families/item_game.cpp) also queries it"
+
+[[binding]]
+name = "game.fn.unit_game"
+kind = "fn"
+rva = 0x48ff00
+groups = ["host"]
+evidence = "repeated with the same value: the host item service (core/host/src/families/item_game.cpp) also queries it"
+
+[[binding]]
+name = "game.fn.unit_position_xy"
+kind = "fn"
+rva = 0x34a040
+groups = ["host"]
+evidence = "repeated with the same value: the host item service (core/host/src/families/item_game.cpp) also queries it"
+
+[[binding]]
+name = "game.fn.unit_room"
+kind = "fn"
+rva = 0x34b440
+groups = ["host"]
+evidence = "repeated with the same value: the host item service (core/host/src/families/item_game.cpp) also queries it"
+
+[[binding]]
+name = "game.field.client.game"
+kind = "field"
+value = 0x2b0
+groups = ["host"]
+evidence = "repeated with the same value: the host item service (core/host/src/families/item_game.cpp) also queries it"
+
+[[binding]]
+name = "game.field.client.player_unit"
+kind = "field"
+value = 0x278
+groups = ["host"]
+evidence = "repeated with the same value: the host item service (core/host/src/families/item_game.cpp) also queries it"
+
+[[binding]]
+name = "game.field.data_tables.setitems_count"
+kind = "field"
+value = 0x13b0
+groups = ["host"]
+evidence = "repeated with the same value: the host item service (core/host/src/families/item_game.cpp) also queries it"
+
+[[binding]]
+name = "game.field.data_tables.uniqueitems_count"
+kind = "field"
+value = 0x13d0
+groups = ["host"]
+evidence = "repeated with the same value: the host item service (core/host/src/families/item_game.cpp) also queries it"
+
+[[binding]]
+name = "game.field.game.seed"
+kind = "field"
+value = 0x1a8
+groups = ["host"]
+evidence = "repeated with the same value: the host item service (core/host/src/families/item_game.cpp) also queries it"
+
+[[binding]]
+name = "game.field.grid_info.columns"
+kind = "field"
+value = 0x0
+groups = ["host"]
+evidence = "repeated with the same value: the host item service (core/host/src/families/item_game.cpp) also queries it"
+
+[[binding]]
+name = "game.field.grid_info.rows"
+kind = "field"
+value = 0x1
+groups = ["host"]
+evidence = "repeated with the same value: the host item service (core/host/src/families/item_game.cpp) also queries it"
+
+[[binding]]
+name = "game.field.item_data.flags"
+kind = "field"
+value = 0x18
+groups = ["host"]
+evidence = "repeated with the same value: the host item service (core/host/src/families/item_game.cpp) also queries it"
+
+[[binding]]
+name = "game.field.item_data.item_level"
+kind = "field"
+value = 0x38
+groups = ["host"]
+evidence = "repeated with the same value: the host item service (core/host/src/families/item_game.cpp) also queries it"
+
+[[binding]]
+name = "game.field.item_data.quality"
+kind = "field"
+value = 0x0
+groups = ["host"]
+evidence = "repeated with the same value: the host item service (core/host/src/families/item_game.cpp) also queries it"
+
+[[binding]]
+name = "game.field.item_data.version"
+kind = "field"
+value = 0x40
+groups = ["host"]
+evidence = "repeated with the same value: the host item service (core/host/src/families/item_game.cpp) also queries it"
+
+[[binding]]
+name = "game.field.item_location.kind"
+kind = "field"
+value = 0x0
+groups = ["host"]
+evidence = "repeated with the same value: the host item service (core/host/src/families/item_game.cpp) also queries it"
+
+[[binding]]
+name = "game.field.seed_pair.hi"
+kind = "field"
+value = 0x4
+groups = ["host"]
+evidence = "repeated with the same value: the host item service (core/host/src/families/item_game.cpp) also queries it"
+
+[[binding]]
+name = "game.field.seed_pair.lo"
+kind = "field"
+value = 0x0
+groups = ["host"]
+evidence = "repeated with the same value: the host item service (core/host/src/families/item_game.cpp) also queries it"
+
+[[binding]]
+name = "game.field.session.role"
+kind = "field"
+value = 0x14
+groups = ["host"]
+evidence = "repeated with the same value: the host item service (core/host/src/families/item_game.cpp) also queries it"
+
+[[binding]]
+name = "game.field.tables.items.count"
+kind = "field"
+value = 0x15a8
+groups = ["host"]
+evidence = "repeated with the same value: the host item service (core/host/src/families/item_game.cpp) also queries it"
+
+[[binding]]
+name = "game.field.tables.items.rows"
+kind = "field"
+value = 0x15a0
+groups = ["host"]
+evidence = "repeated with the same value: the host item service (core/host/src/families/item_game.cpp) also queries it"
+
+[[binding]]
+name = "game.field.tables.magic_affixes.automagic_begin"
+kind = "field"
+value = 0x1610
+groups = ["host"]
+evidence = "repeated with the same value: the host item service (core/host/src/families/item_game.cpp) also queries it"
+
+[[binding]]
+name = "game.field.tables.magic_affixes.count"
+kind = "field"
+value = 0x15f0
+groups = ["host"]
+evidence = "repeated with the same value: the host item service (core/host/src/families/item_game.cpp) also queries it"
+
+[[binding]]
+name = "game.field.tables.magic_affixes.prefix_begin"
+kind = "field"
+value = 0x1600
+groups = ["host"]
+evidence = "repeated with the same value: the host item service (core/host/src/families/item_game.cpp) also queries it"
+
+[[binding]]
+name = "game.field.tables.magic_affixes.rows"
+kind = "field"
+value = 0x15e8
+groups = ["host"]
+evidence = "repeated with the same value: the host item service (core/host/src/families/item_game.cpp) also queries it"
+
+[[binding]]
+name = "game.field.tables.magic_affixes.suffix_begin"
+kind = "field"
+value = 0x1608
+groups = ["host"]
+evidence = "repeated with the same value: the host item service (core/host/src/families/item_game.cpp) also queries it"
+
+[[binding]]
+name = "game.const.affix_row_stride"
+kind = "const"
+value = 0x8c
+groups = ["host"]
+evidence = "repeated with the same value: the host item service (core/host/src/families/item_game.cpp) also queries it"
+
+[[binding]]
+name = "game.const.grid_info_size"
+kind = "const"
+value = 0x18
+groups = ["host"]
+evidence = "repeated with the same value: the host item service (core/host/src/families/item_game.cpp) also queries it"
+
+[[binding]]
+name = "game.const.item_record_stride"
+kind = "const"
+value = 0x1c0
+groups = ["host"]
+evidence = "repeated with the same value: the host item service (core/host/src/families/item_game.cpp) also queries it"
+
+[[binding]]
+name = "game.const.seed_multiplier"
+kind = "const"
+value = 0x6ac690c5
+groups = ["host"]
+evidence = "repeated with the same value: the host item service (core/host/src/families/item_game.cpp) also queries it"
+
+[[binding]]
+name = "game.const.session_role_listen_bit"
+kind = "const"
+value = 0x2
+groups = ["host"]
+evidence = "repeated with the same value: the host item service (core/host/src/families/item_game.cpp) also queries it"
+
+[[binding]]
+name = "game.const.session_role_offline"
+kind = "const"
+value = 0x1
+groups = ["host"]
+evidence = "repeated with the same value: the host item service (core/host/src/families/item_game.cpp) also queries it"

@@ -1,0 +1,16 @@
+# Game-image-verified state bitset capacity for d2r-91923-clean (inline StatList active + changed state bitsets).
+
+schema = "olp-bindings/1"
+
+[image]
+key = "d2r-91923-clean"
+time_date_stamp = 0x6ab3782c
+size_of_image = 0x05643000
+image_base = 0x140000000
+
+[[binding]]
+name = "game.const.StateBitsetMaxWords"
+kind = "const"
+value = 0x10
+groups = ["widestats"]
+evidence = "d2r-91923-clean.exe 0x53a27d asserts ceil(StatesRowCount/32) <= 0x10; 0x2f1060..0x2f1204 copies 32 consecutive u32 words at StatList+0xaf0..0xb6c (active + changed bitsets of up to 16 words each)"

@@ -1,0 +1,88 @@
+# PRIVATE PV-BIND lane P1 (TCP/IP multiplayer launch, session, and ImGui bindings) for image key d2r-91923-clean; provenance in evidence/g68_tcpip_multiplayer.evidence.toml.
+
+schema = "olp-bindings/1"
+
+# Launch and session globals
+
+[[binding]]
+name = "game.var.launch_game_type"
+kind = "var"
+rva = 0x32ef888
+groups = ["host"]
+evidence_ref = "g68_tcpip_multiplayer:game.var.launch_game_type"
+
+[[binding]]
+name = "game.var.tcpip_port"
+kind = "var"
+rva = 0x2293140
+groups = ["noname"]
+evidence_ref = "g68_tcpip_multiplayer:game.var.tcpip_port"
+
+# LaunchParameters fields
+
+[[binding]]
+name = "game.field.launch_params.ip_address"
+kind = "field"
+value = 0x21
+groups = ["host"]
+evidence_ref = "g68_tcpip_multiplayer:game.field.launch_params.ip_address"
+
+[[binding]]
+name = "game.field.launch_params.game_mode"
+kind = "field"
+value = 0x39
+groups = ["host"]
+evidence_ref = "g68_tcpip_multiplayer:game.field.launch_params.game_mode"
+
+[[binding]]
+name = "game.field.launch_params.game_flags"
+kind = "field"
+value = 0x643
+groups = ["host"]
+evidence_ref = "g68_tcpip_multiplayer:game.field.launch_params.game_flags"
+
+[[binding]]
+name = "game.field.launch_params.port"
+kind = "field"
+value = 0x9d0
+groups = ["host"]
+evidence_ref = "g68_tcpip_multiplayer:game.field.launch_params.port"
+
+# TCP/IP session primitives
+
+[[binding]]
+name = "game.fn.net_client_session_disconnect"
+kind = "fn"
+rva = 0x64b3b0
+groups = ["host"]
+evidence_ref = "g68_tcpip_multiplayer:game.fn.net_client_session_disconnect"
+
+[[binding]]
+name = "game.fn.net_client_session_status"
+kind = "fn"
+rva = 0x64b510
+groups = ["host", "network"]
+evidence_ref = "g68_tcpip_multiplayer:game.fn.net_client_session_status"
+
+# Frontend launch and ImGui 1.77 controls
+
+[[binding]]
+name = "game.fn.frontend_launch_character"
+kind = "fn"
+rva = 0x5ff970
+groups = ["host"]
+evidence_ref = "g68_tcpip_multiplayer:game.fn.frontend_launch_character"
+
+[[binding]]
+name = "game.fn.imgui_input_text"
+kind = "fn"
+rva = 0xcd38f0
+groups = ["host"]
+evidence_ref = "g68_tcpip_multiplayer:game.fn.imgui_input_text"
+
+[[binding]]
+name = "game.fn.imgui_set_clipboard_text"
+kind = "fn"
+rva = 0xcf7cd0
+groups = ["host"]
+evidence_ref = "g68_tcpip_multiplayer:game.fn.imgui_set_clipboard_text"

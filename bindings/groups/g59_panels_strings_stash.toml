@@ -1,0 +1,16 @@
+# Game-image-verified bindings for d2r-91923-clean.
+
+schema = "olp-bindings/1"
+
+[image]
+key = "d2r-91923-clean"
+time_date_stamp = 0x69a774a9
+size_of_image = 0x03e79000
+image_base = 0x140000000
+
+[[binding]]
+name = "game.const.shared_tab_entry_size"
+kind = "const"
+value = 0x8
+groups = ["stash"]
+evidence = "d2r-91923-clean.exe 0x388cc0 (build_shared_tab_list): blz::vector at rcx has entries at +0x0, count at +0x8, capacity at +0x10; 0x388dad lea rdx,[rcx+rax*8] and 0x388dbf mov [rdx],rdi store 8-byte StashTabNode* pointers (consumer 0x23af0c mov rdi,[rbx+rax*8])"

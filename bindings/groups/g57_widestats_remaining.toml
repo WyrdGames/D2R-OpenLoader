@@ -1,0 +1,331 @@
+# PRIVATE PV-BIND widestats remaining (g57) for d2r-91923-clean: 46 bindings (29 fields + 17 fns); remaining 13 fields + 11 fns (including UiTextFilter and ItemAppearanceChanged) are intentionally omitted due to incompatible game ABIs or unmapped/synthetic layouts requiring new host symbols.
+
+schema = "olp-bindings/1"
+
+[image]
+key = "d2r-91923-clean"
+time_date_stamp = 0x6ab3782c
+size_of_image = 0x05643000
+image_base = 0x140000000
+
+[[binding]]
+name = "game.field.AffixRow.charClass"
+kind = "field"
+value = 0x67
+groups = ["widestats"]
+evidence_ref = "g57_widestats_remaining:game.field.AffixRow.charClass"
+
+[[binding]]
+name = "game.field.AffixRow.classLevelReq"
+kind = "field"
+value = 0x68
+groups = ["widestats"]
+evidence_ref = "g57_widestats_remaining:game.field.AffixRow.classLevelReq"
+
+[[binding]]
+name = "game.field.AffixRow.levelReq"
+kind = "field"
+value = 0x65
+groups = ["widestats"]
+evidence_ref = "g57_widestats_remaining:game.field.AffixRow.levelReq"
+
+[[binding]]
+name = "game.field.ItemTypesRow.repair"
+kind = "field"
+value = 0x8
+groups = ["widestats"]
+evidence_ref = "g57_widestats_remaining:game.field.ItemTypesRow.repair"
+
+[[binding]]
+name = "game.field.ItemTypesRow.value"
+kind = "field"
+value = 0x1f
+groups = ["widestats"]
+evidence_ref = "g57_widestats_remaining:game.field.ItemTypesRow.value"
+
+[[binding]]
+name = "game.field.ItemsRow.durability"
+kind = "field"
+value = 0x121
+groups = ["widestats"]
+evidence_ref = "g57_widestats_remaining:game.field.ItemsRow.durability"
+
+[[binding]]
+name = "game.field.ItemsRow.itemType"
+kind = "field"
+value = 0x12e
+groups = ["widestats"]
+evidence_ref = "g57_widestats_remaining:game.field.ItemsRow.itemType"
+
+[[binding]]
+name = "game.field.ItemsRow.levelReq"
+kind = "field"
+value = 0x14f
+groups = ["widestats"]
+evidence_ref = "g57_widestats_remaining:game.field.ItemsRow.levelReq"
+
+[[binding]]
+name = "game.field.ItemsRow.maxDamage"
+kind = "field"
+value = 0x110
+groups = ["widestats"]
+evidence_ref = "g57_widestats_remaining:game.field.ItemsRow.maxDamage"
+
+[[binding]]
+name = "game.field.ItemsRow.minDamage"
+kind = "field"
+value = 0x10f
+groups = ["widestats"]
+evidence_ref = "g57_widestats_remaining:game.field.ItemsRow.minDamage"
+
+[[binding]]
+name = "game.field.ItemsRow.missileMaxDamage"
+kind = "field"
+value = 0x112
+groups = ["widestats"]
+evidence_ref = "g57_widestats_remaining:game.field.ItemsRow.missileMaxDamage"
+
+[[binding]]
+name = "game.field.ItemsRow.missileMinDamage"
+kind = "field"
+value = 0x111
+groups = ["widestats"]
+evidence_ref = "g57_widestats_remaining:game.field.ItemsRow.missileMinDamage"
+
+[[binding]]
+name = "game.field.ItemsRow.noDurability"
+kind = "field"
+value = 0x122
+groups = ["widestats"]
+evidence_ref = "g57_widestats_remaining:game.field.ItemsRow.noDurability"
+
+[[binding]]
+name = "game.field.ItemsRow.twoHandMaxDamage"
+kind = "field"
+value = 0x114
+groups = ["widestats"]
+evidence_ref = "g57_widestats_remaining:game.field.ItemsRow.twoHandMaxDamage"
+
+[[binding]]
+name = "game.field.ItemsRow.twoHandMinDamage"
+kind = "field"
+value = 0x113
+groups = ["widestats"]
+evidence_ref = "g57_widestats_remaining:game.field.ItemsRow.twoHandMinDamage"
+
+[[binding]]
+name = "game.field.SetRow.levelReq"
+kind = "field"
+value = 0x36
+groups = ["widestats"]
+evidence_ref = "g57_widestats_remaining:game.field.SetRow.levelReq"
+
+[[binding]]
+name = "game.field.UniqueRow.levelReq"
+kind = "field"
+value = 0x3a
+groups = ["widestats"]
+evidence_ref = "g57_widestats_remaining:game.field.UniqueRow.levelReq"
+
+[[binding]]
+name = "game.field.Unit.inventory"
+kind = "field"
+value = 0x90
+groups = ["widestats"]
+evidence_ref = "g57_widestats_remaining:game.field.Unit.inventory"
+
+[[binding]]
+name = "game.field.ItemStatCost.hasOpSource"
+kind = "field"
+value = 0x4d
+groups = ["widestats"]
+evidence_ref = "g57_widestats_remaining:game.field.ItemStatCost.hasOpSource"
+
+[[binding]]
+name = "game.field.ItemStatCost.hasOpInputs"
+kind = "field"
+value = 0x4e
+groups = ["widestats"]
+evidence_ref = "g57_widestats_remaining:game.field.ItemStatCost.hasOpInputs"
+
+[[binding]]
+name = "game.field.ItemStatCost.itemEvent"
+kind = "field"
+value = 0x44
+groups = ["widestats"]
+evidence_ref = "g57_widestats_remaining:game.field.ItemStatCost.itemEvent"
+
+[[binding]]
+name = "game.field.ItemStatCost.priceMode"
+kind = "field"
+value = 0x2c
+groups = ["widestats"]
+evidence_ref = "g57_widestats_remaining:game.field.ItemStatCost.priceMode"
+
+[[binding]]
+name = "game.field.SkillRow.lvlMana"
+kind = "field"
+value = 0x22c
+groups = ["widestats"]
+evidence_ref = "g57_widestats_remaining:game.field.SkillRow.lvlMana"
+
+[[binding]]
+name = "game.field.SkillRow.mana"
+kind = "field"
+value = 0x22a
+groups = ["widestats"]
+evidence_ref = "g57_widestats_remaining:game.field.SkillRow.mana"
+
+[[binding]]
+name = "game.field.SkillRow.manaShift"
+kind = "field"
+value = 0x228
+groups = ["widestats"]
+evidence_ref = "g57_widestats_remaining:game.field.SkillRow.manaShift"
+
+[[binding]]
+name = "game.field.SkillRow.serverFunc"
+kind = "field"
+value = 0x4e
+groups = ["widestats"]
+evidence_ref = "g57_widestats_remaining:game.field.SkillRow.serverFunc"
+
+[[binding]]
+name = "game.field.StatList.skill"
+kind = "field"
+value = 0x28
+groups = ["widestats"]
+evidence_ref = "g57_widestats_remaining:game.field.StatList.skill"
+
+[[binding]]
+name = "game.field.TimedStatEffect.source"
+kind = "field"
+value = 0x0
+groups = ["widestats"]
+evidence_ref = "g57_widestats_remaining:game.field.TimedStatEffect.source"
+
+[[binding]]
+name = "game.field.TimedStatEffect.unit"
+kind = "field"
+value = 0x8
+groups = ["widestats"]
+evidence_ref = "g57_widestats_remaining:game.field.TimedStatEffect.unit"
+
+[[binding]]
+name = "game.fn.SkillReqLevel"
+kind = "fn"
+rva = 0x3380e0
+groups = ["widestats"]
+evidence_ref = "g57_widestats_remaining:game.fn.SkillReqLevel"
+
+[[binding]]
+name = "game.fn.SkillMaxLevel"
+kind = "fn"
+rva = 0x214220
+groups = ["widestats"]
+evidence_ref = "g57_widestats_remaining:game.fn.SkillMaxLevel"
+
+[[binding]]
+name = "game.fn.RecalcUnitSkills"
+kind = "fn"
+rva = 0x4388b0
+groups = ["widestats"]
+evidence_ref = "g57_widestats_remaining:game.fn.RecalcUnitSkills"
+
+[[binding]]
+name = "game.fn.SendSkillSync"
+kind = "fn"
+rva = 0x47f330
+groups = ["widestats"]
+evidence_ref = "g57_widestats_remaining:game.fn.SendSkillSync"
+
+[[binding]]
+name = "game.fn.StatListSkill"
+kind = "fn"
+rva = 0x2f56a0
+groups = ["widestats"]
+evidence_ref = "g57_widestats_remaining:game.fn.StatListSkill"
+
+[[binding]]
+name = "game.fn.PassiveWeaponMatch"
+kind = "fn"
+rva = 0x351800
+groups = ["widestats"]
+evidence_ref = "g57_widestats_remaining:game.fn.PassiveWeaponMatch"
+
+[[binding]]
+name = "game.fn.InventoryFirstItem"
+kind = "fn"
+rva = 0x388c10
+groups = ["widestats", "items"]
+evidence_ref = "g57_widestats_remaining:game.fn.InventoryFirstItem"
+
+[[binding]]
+name = "game.fn.InventoryNextItem"
+kind = "fn"
+rva = 0x38aba0
+groups = ["widestats", "items"]
+evidence_ref = "g57_widestats_remaining:game.fn.InventoryNextItem"
+
+[[binding]]
+name = "game.fn.UnitHandItem"
+kind = "fn"
+rva = 0x3886d0
+groups = ["widestats"]
+evidence_ref = "g57_widestats_remaining:game.fn.UnitHandItem"
+
+[[binding]]
+name = "game.fn.AdvanceItemSeed"
+kind = "fn"
+rva = 0x36cc80
+groups = ["widestats"]
+evidence_ref = "g57_widestats_remaining:game.fn.AdvanceItemSeed"
+
+[[binding]]
+name = "game.fn.AdvanceUnitSeed"
+kind = "fn"
+rva = 0x34a1e0
+groups = ["widestats"]
+evidence_ref = "g57_widestats_remaining:game.fn.AdvanceUnitSeed"
+
+[[binding]]
+name = "game.fn.MaxCharLevel"
+kind = "fn"
+rva = 0x300c70
+groups = ["widestats"]
+evidence_ref = "g57_widestats_remaining:game.fn.MaxCharLevel"
+
+[[binding]]
+name = "game.fn.FindStateListAlt"
+kind = "fn"
+rva = 0x2f5810
+groups = ["widestats"]
+evidence_ref = "g57_widestats_remaining:game.fn.FindStateListAlt"
+
+[[binding]]
+name = "game.fn.Log"
+kind = "fn"
+rva = 0x123b050
+groups = ["widestats"]
+evidence_ref = "g57_widestats_remaining:game.fn.Log"
+
+[[binding]]
+name = "game.fn.MonsterStatGate"
+kind = "fn"
+rva = 0x38e870
+groups = ["widestats"]
+evidence_ref = "g57_widestats_remaining:game.fn.MonsterStatGate"
+
+[[binding]]
+name = "game.fn.NotifyTimedStatExpiry"
+kind = "fn"
+rva = 0x48b720
+groups = ["widestats"]
+evidence_ref = "g57_widestats_remaining:game.fn.NotifyTimedStatExpiry"
+
+[[binding]]
+name = "game.fn.UiText"
+kind = "fn"
+rva = 0xcdd4b0
+groups = ["widestats"]
+evidence_ref = "g57_widestats_remaining:game.fn.UiText"

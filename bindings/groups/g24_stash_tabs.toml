@@ -1,0 +1,150 @@
+# PRIVATE PV-BIND stash tabs (D2R-OpenLoader w3/compat-stash-tabs 2155680), the 16th compat group "stash".
+# Static reading of the d2r-91923-clean game image and the d2rAI-toolkit knowledge files only.
+
+schema = "olp-bindings/1"
+
+[image]
+key = "d2r-91923-clean"
+time_date_stamp = 0x69a774a9
+size_of_image = 0x03e79000
+image_base = 0x140000000
+
+[[binding]]
+name = "game.const.state_shared_stash"
+kind = "const"
+value = 0xba
+groups = ["combat", "stash", "world"]
+evidence = "toolkit address notes: 0x52f9d5 sets state 186 'sharedstash' on the player at game join; states.txt row 186"
+
+[[binding]]
+name = "game.fn.ui_message_post"
+kind = "fn"
+rva = 0x843d90
+groups = []
+evidence = "repeated from g09_g11_g12.toml with the same value: frontend on w3/compat-stash-tabs 2155680 also queries it"
+
+[[binding]]
+name = "game.fn.ui_message_set_argument"
+kind = "fn"
+rva = 0x84bc50
+groups = ["frontend"]
+evidence = "repeated from g09_g11_g12.toml with the same value: frontend on w3/compat-stash-tabs 2155680 also queries it"
+
+[[binding]]
+name = "game.var.missing_string_text"
+kind = "var"
+rva = 0x23ae198
+groups = []
+evidence = "repeated from g08_items.toml with the same value: frontend on w3/compat-stash-tabs 2155680 also queries it"
+
+[[binding]]
+name = "game.const.unit_kind_item"
+kind = "const"
+value = 0x4
+groups = ["stash"]
+evidence = "repeated with the same value: the stash group on w3/compat-stash-tabs 2155680 also queries it"
+
+[[binding]]
+name = "game.const.unit_kind_player"
+kind = "const"
+value = 0x0
+groups = ["stash"]
+evidence = "repeated with the same value: the stash group on w3/compat-stash-tabs 2155680 also queries it"
+
+[[binding]]
+name = "game.field.Inventory.tag"
+kind = "field"
+value = 0x0
+groups = ["stash"]
+evidence = "repeated with the same value: the stash group on w3/compat-stash-tabs 2155680 also queries it"
+
+[[binding]]
+name = "game.field.inventory.owner"
+kind = "field"
+value = 0x8
+groups = ["stash"]
+evidence = "repeated with the same value: the stash group on w3/compat-stash-tabs 2155680 also queries it"
+
+[[binding]]
+name = "game.field.item_data.owner_inventory"
+kind = "field"
+value = 0xa0
+groups = ["stash"]
+evidence = "repeated with the same value: the stash group on w3/compat-stash-tabs 2155680 also queries it"
+
+[[binding]]
+name = "game.field.item_data.page"
+kind = "field"
+value = 0x55
+groups = ["stash"]
+evidence = "repeated with the same value: the stash group on w3/compat-stash-tabs 2155680 also queries it"
+
+[[binding]]
+name = "game.field.unit.data"
+kind = "field"
+value = 0x10
+groups = ["stash"]
+evidence = "repeated with the same value: the stash group on w3/compat-stash-tabs 2155680 also queries it"
+
+[[binding]]
+name = "game.field.unit.id"
+kind = "field"
+value = 0x8
+groups = ["stash"]
+evidence = "repeated with the same value: the stash group on w3/compat-stash-tabs 2155680 also queries it"
+
+[[binding]]
+name = "game.field.unit.instance_key"
+kind = "field"
+value = 0xd8
+groups = ["stash"]
+evidence = "repeated with the same value: the stash group on w3/compat-stash-tabs 2155680 also queries it"
+
+[[binding]]
+name = "game.field.unit.kind"
+kind = "field"
+value = 0x0
+groups = ["stash"]
+evidence = "repeated with the same value: the stash group on w3/compat-stash-tabs 2155680 also queries it"
+
+[[binding]]
+name = "game.field.unit.mode"
+kind = "field"
+value = 0xc
+groups = ["stash"]
+evidence = "repeated with the same value: the stash group on w3/compat-stash-tabs 2155680 also queries it"
+
+[[binding]]
+name = "game.fn.client_find_unit"
+kind = "fn"
+rva = 0x9a5d0
+groups = ["stash"]
+evidence = "repeated with the same value: the stash group on w3/compat-stash-tabs 2155680 also queries it"
+
+[[binding]]
+name = "game.fn.get_launch_parameters"
+kind = "fn"
+rva = 0x76010
+groups = ["stash"]
+evidence = "repeated with the same value: the stash group on w3/compat-stash-tabs 2155680 also queries it"
+
+[[binding]]
+name = "game.fn.unit_get_inventory"
+kind = "fn"
+rva = 0x34a360
+groups = ["stash"]
+evidence = "repeated with the same value: the stash group on w3/compat-stash-tabs 2155680 also queries it"
+
+[[binding]]
+name = "game.fn.unit_has_state"
+kind = "fn"
+rva = 0x3351b0
+groups = ["stash"]
+evidence = "repeated with the same value: the stash group on w3/compat-stash-tabs 2155680 also queries it"
+
+[[binding]]
+name = "game.field.launch_params.extra_shared_tabs"
+kind = "field"
+value = 0xc96
+groups = ["saves", "stash"]
+evidence = "game image static (L10): the launch-parameters struct from FUN 0x76010 holds a signed 32-bit tab count at +0xc96; FUN 0x388c70 (shared_stash_tab_count) and 0x38824e/0x3882b5 read it with mov r32 and test/cmovle (value > 0 ? value + 3 : 3); the static field table at 0x2d722 puts the next field at +0xc9a, so the width is 4; matches compat's wr<int32_t> in stash.cpp"

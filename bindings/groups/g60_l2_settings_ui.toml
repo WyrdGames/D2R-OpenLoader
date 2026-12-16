@@ -1,0 +1,220 @@
+# PRIVATE PV-BIND lane L2 (OpenLoader Settings UI ImGui 1.77 bindings) for image key d2r-91923-clean; provenance in evidence/g60_l2_settings_ui.evidence.toml.
+
+schema = "olp-bindings/1"
+
+# Style
+
+[[binding]]
+name = "game.fn.imgui_push_style_color_u32"
+kind = "fn"
+rva = 0xcf4b80
+groups = ["host"]
+evidence_ref = "g60_l2_settings_ui:game.fn.imgui_push_style_color_u32"
+
+[[binding]]
+name = "game.fn.imgui_push_style_color_vec4"
+kind = "fn"
+rva = 0xcf4b20
+groups = ["host"]
+evidence_ref = "g60_l2_settings_ui:game.fn.imgui_push_style_color_vec4"
+
+[[binding]]
+name = "game.fn.imgui_pop_style_color"
+kind = "fn"
+rva = 0xcf4020
+groups = ["host"]
+evidence_ref = "g60_l2_settings_ui:game.fn.imgui_pop_style_color"
+
+[[binding]]
+name = "game.fn.imgui_push_style_var_float"
+kind = "fn"
+rva = 0xcf4ce0
+groups = ["host"]
+evidence_ref = "g60_l2_settings_ui:game.fn.imgui_push_style_var_float"
+
+[[binding]]
+name = "game.fn.imgui_push_style_var_vec2"
+kind = "fn"
+rva = 0xcf4c50
+groups = ["host"]
+evidence_ref = "g60_l2_settings_ui:game.fn.imgui_push_style_var_vec2"
+
+[[binding]]
+name = "game.fn.imgui_pop_style_var"
+kind = "fn"
+rva = 0xcf4070
+groups = ["host"]
+evidence_ref = "g60_l2_settings_ui:game.fn.imgui_pop_style_var"
+
+# Layout
+
+[[binding]]
+name = "game.fn.imgui_begin_child"
+kind = "fn"
+rva = 0xce4f00
+groups = ["host"]
+evidence_ref = "g60_l2_settings_ui:game.fn.imgui_begin_child"
+
+[[binding]]
+name = "game.fn.imgui_end_child"
+kind = "fn"
+rva = 0xce81a0
+groups = ["host"]
+evidence_ref = "g60_l2_settings_ui:game.fn.imgui_end_child"
+
+[[binding]]
+name = "game.fn.imgui_dummy"
+kind = "fn"
+rva = 0xcd1a70
+groups = ["host"]
+evidence_ref = "g60_l2_settings_ui:game.fn.imgui_dummy"
+
+[[binding]]
+name = "game.fn.imgui_set_cursor_pos"
+kind = "fn"
+rva = 0xcf7e80
+groups = ["host"]
+evidence_ref = "g60_l2_settings_ui:game.fn.imgui_set_cursor_pos"
+
+[[binding]]
+name = "game.fn.imgui_get_cursor_screen_pos"
+kind = "fn"
+rva = 0xce9bd0
+groups = ["host"]
+evidence_ref = "g60_l2_settings_ui:game.fn.imgui_get_cursor_screen_pos"
+
+[[binding]]
+name = "game.fn.imgui_get_content_region_avail"
+kind = "fn"
+rva = 0xce9aa0
+groups = ["host"]
+evidence_ref = "g60_l2_settings_ui:game.fn.imgui_get_content_region_avail"
+
+# Controls
+
+[[binding]]
+name = "game.fn.imgui_checkbox"
+kind = "fn"
+rva = 0xccb7a0
+groups = ["host"]
+evidence_ref = "g60_l2_settings_ui:game.fn.imgui_checkbox"
+
+[[binding]]
+name = "game.fn.imgui_slider_int"
+kind = "fn"
+rva = 0xcdb060
+groups = ["host"]
+evidence_ref = "g60_l2_settings_ui:game.fn.imgui_slider_int"
+
+[[binding]]
+name = "game.fn.imgui_selectable"
+kind = "fn"
+rva = 0xcd9c00
+groups = ["host"]
+evidence_ref = "g60_l2_settings_ui:game.fn.imgui_selectable"
+
+[[binding]]
+name = "game.fn.imgui_invisible_button"
+kind = "fn"
+rva = 0xcd64f0
+groups = ["host"]
+evidence_ref = "g60_l2_settings_ui:game.fn.imgui_invisible_button"
+
+# State, tooltips, IDs, item width
+
+[[binding]]
+name = "game.fn.imgui_is_item_hovered"
+kind = "fn"
+rva = 0xcec6b0
+groups = ["host"]
+evidence_ref = "g60_l2_settings_ui:game.fn.imgui_is_item_hovered"
+
+[[binding]]
+name = "game.fn.imgui_begin_tooltip"
+kind = "fn"
+rva = 0xce5ed0
+groups = ["host"]
+evidence_ref = "g60_l2_settings_ui:game.fn.imgui_begin_tooltip"
+
+[[binding]]
+name = "game.fn.imgui_end_tooltip"
+kind = "fn"
+rva = 0xce8aa0
+groups = ["host"]
+evidence_ref = "g60_l2_settings_ui:game.fn.imgui_end_tooltip"
+
+[[binding]]
+name = "game.fn.imgui_push_id_int"
+kind = "fn"
+rva = 0xcf4530
+groups = ["host"]
+evidence_ref = "g60_l2_settings_ui:game.fn.imgui_push_id_int"
+
+[[binding]]
+name = "game.fn.imgui_pop_id"
+kind = "fn"
+rva = 0xcf3fa0
+groups = ["host"]
+evidence_ref = "g60_l2_settings_ui:game.fn.imgui_pop_id"
+
+[[binding]]
+name = "game.fn.imgui_push_item_width"
+kind = "fn"
+rva = 0xcf4880
+groups = ["host"]
+evidence_ref = "g60_l2_settings_ui:game.fn.imgui_push_item_width"
+
+[[binding]]
+name = "game.fn.imgui_pop_item_width"
+kind = "fn"
+rva = 0xcf3fc0
+groups = ["host"]
+evidence_ref = "g60_l2_settings_ui:game.fn.imgui_pop_item_width"
+
+# Text
+
+[[binding]]
+name = "game.fn.imgui_text_wrapped"
+kind = "fn"
+rva = 0xcddab0
+groups = ["host"]
+evidence_ref = "g60_l2_settings_ui:game.fn.imgui_text_wrapped"
+
+[[binding]]
+name = "game.fn.imgui_text_colored"
+kind = "fn"
+rva = 0xcdd4e0
+groups = ["host"]
+evidence_ref = "g60_l2_settings_ui:game.fn.imgui_text_colored"
+
+# Vector drawing
+
+[[binding]]
+name = "game.fn.imgui_draw_list_add_circle"
+kind = "fn"
+rva = 0xcfd170
+groups = ["host"]
+evidence_ref = "g60_l2_settings_ui:game.fn.imgui_draw_list_add_circle"
+
+[[binding]]
+name = "game.fn.imgui_draw_list_add_circle_filled"
+kind = "fn"
+rva = 0xcfd2f0
+groups = ["host"]
+evidence_ref = "g60_l2_settings_ui:game.fn.imgui_draw_list_add_circle_filled"
+
+# IO capture fields
+
+[[binding]]
+name = "game.field.imgui_context.want_capture_mouse"
+kind = "field"
+value = 0x3a0
+groups = ["host"]
+evidence_ref = "g60_l2_settings_ui:game.field.imgui_context.want_capture_mouse"
+
+[[binding]]
+name = "game.field.imgui_context.want_capture_keyboard"
+kind = "field"
+value = 0x3a1
+groups = ["host"]
+evidence_ref = "g60_l2_settings_ui:game.field.imgui_context.want_capture_keyboard"

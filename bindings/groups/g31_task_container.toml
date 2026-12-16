@@ -1,0 +1,31 @@
+# PRIVATE PV-BIND task container (g31) for image key d2r-91923-clean; merge into d2r-91923-clean.toml, schema in README.md.
+# Game helpers the host's core.fn.task_* call behind ordinal 1361; provenance in the restricted g31_task_container.evidence.toml.
+
+schema = "olp-bindings/1"
+
+[image]
+key = "d2r-91923-clean"
+time_date_stamp = 0x6ab3782c
+size_of_image = 0x05643000
+image_base = 0x140000000
+
+[[binding]]
+name = "host.task.op_lock"
+kind = "fn"
+rva = 0x1173af0
+groups = []
+evidence_ref = "g31_task_container:host.task.op_lock"
+
+[[binding]]
+name = "host.task.op_release"
+kind = "fn"
+rva = 0x1173380
+groups = []
+evidence_ref = "g31_task_container:host.task.op_release"
+
+[[binding]]
+name = "host.task.map_erase"
+kind = "fn"
+rva = 0x11730b0
+groups = []
+evidence_ref = "g31_task_container:host.task.map_erase"

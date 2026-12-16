@@ -1,0 +1,16 @@
+# PRIVATE PV-BIND lane: the game original that FormatItemEligibilityNotice (1359) falls back to, and the prefetch callback that has none.
+
+schema = "olp-bindings/1"
+
+[[binding]]
+name = "game.fn.original_FormatItemEligibilityNotice"
+kind = "fn"
+rva = 0x2c23c0
+groups = ["items"]
+evidence_ref = "g39_fallback_originals:game.fn.original_FormatItemEligibilityNotice"
+
+[[stub]]
+name = "game.slot.casc_prefetch_cb"
+policy = "off"
+groups = ["noname"]
+reason = "reference ordinal 172 has no original: it logs and returns 0 without calling a slot"

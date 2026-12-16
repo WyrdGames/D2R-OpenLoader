@@ -1,0 +1,107 @@
+# Game-image-verified widestats, combat, and portal bindings for d2r-91923-clean.
+
+schema = "olp-bindings/1"
+
+[image]
+key = "d2r-91923-clean"
+time_date_stamp = 0x6ab3782c
+size_of_image = 0x05643000
+image_base = 0x140000000
+
+[[binding]]
+name = "game.fn.curse_apply_callback"
+kind = "fn"
+rva = 0x4a06b0
+groups = ["pluginsdk"]
+evidence = "d2r-91923-clean.exe 0x4a06b0: callback passed as 6th arg to apply_curse_in_radius (0x4346f0) in CastAmplifyDamage (#2007)"
+
+[[binding]]
+name = "game.field.DamageBlock.statBase"
+kind = "field"
+value = 0x4
+groups = ["widestats"]
+evidence = "d2r-91923-clean.exe: 16 sequential int32_t damage stats starting at offset 0x4 in #1298 at 0x3bdfed..0x3be11a"
+
+[[binding]]
+name = "game.field.TimedStatEffect.statId"
+kind = "field"
+value = 0x1c
+groups = ["widestats"]
+evidence = "d2r-91923-clean.exe: single statId at offset 0x1c in #1311 at 0x434171"
+
+[[binding]]
+name = "game.field.TimedStatEffect.statValue"
+kind = "field"
+value = 0x20
+groups = ["widestats"]
+evidence = "d2r-91923-clean.exe: single statValue at offset 0x20 in #1311 at 0x43418d"
+
+[[binding]]
+name = "game.field.TimedStatEffect.expireCallback"
+kind = "field"
+value = 0x28
+groups = ["widestats"]
+evidence = "d2r-91923-clean.exe: expireCallback at offset 0x28 in #1311 at 0x4341a3"
+
+[[binding]]
+name = "game.fn.DefaultTimedStatExpire"
+kind = "fn"
+rva = 0x436240
+groups = ["widestats"]
+evidence = "d2r-91923-clean.exe 0x436240: default expireCallback stored in TimedStatEffect.expireCallback in #1311 at 0x4341b8"
+
+[[binding]]
+name = "game.field.data_tables.charge_layer_mask"
+kind = "field"
+value = 0x14d4
+groups = ["widestats"]
+evidence = "d2r-91923-clean.exe: data_tables+0x14d4 paired with already-bound layer_shift_word (0x14d0); verified in #1325 at 0x37c1fd, #1333 at 0x1c7785, and #1324 at 0x3d4a9b"
+
+[[binding]]
+name = "game.field.data_tables.itemstatcost_names"
+kind = "field"
+value = 0x1270
+groups = ["widestats"]
+evidence = "d2r-91923-clean.exe: data_tables+0x1270 verified in #1302 at 0x1d26be"
+
+[[binding]]
+name = "game.fn.ItemStatCostNameLookup"
+kind = "fn"
+rva = 0xa12420
+groups = ["widestats"]
+evidence = "d2r-91923-clean.exe 0xa12420: ItemStatCost name lookup verified in #1302 at 0x1d26d4"
+
+[[binding]]
+name = "game.fn.ItemAppearanceChanged"
+kind = "fn"
+rva = 0x1c9610
+groups = ["widestats"]
+evidence = "d2r-91923-clean.exe 0x1c9610: ItemAppearanceChanged verified in #1333 at 0x1c77da"
+
+[[binding]]
+name = "game.fn.StackRefillContext"
+kind = "fn"
+rva = 0x3807b0
+groups = ["widestats"]
+evidence = "d2r-91923-clean.exe 0x3807b0: StackRefillContext verified in #1340 at 0x375439"
+
+[[binding]]
+name = "game.fn.UiTextFilter"
+kind = "fn"
+rva = 0x12964d0
+groups = ["widestats"]
+evidence = "d2r-91923-clean.exe 0x12964d0: UiTextFilter verified in #1302 at 0x1d26e6"
+
+[[binding]]
+name = "game.var.UiTextFilterObj"
+kind = "var"
+rva = 0x235a410
+groups = ["widestats"]
+evidence = "d2r-91923-clean.exe 0x235a410: UiTextFilterObj global passed to UiTextFilter in #1302 at 0x1d26e6"
+
+[[binding]]
+name = "game.var.CooldownReportVec"
+kind = "var"
+rva = 0x2a8fed0
+groups = ["widestats"]
+evidence = "d2r-91923-clean.exe 0x2a8fed0: CooldownReportVec global verified in #1317 at 0x184992 and #1318 at 0x184c7b"

@@ -1,0 +1,1029 @@
+# PRIVATE PV-BIND lane PV-BIND-G06 (tables) for image key d2r-91923-clean; merged into d2r-91923-clean.toml by the coordinator, schema and evidence key in ../README.md.
+
+schema = "olp-bindings/1"
+
+[image]
+key = "d2r-91923-clean"
+time_date_stamp = 0x6ab3782c
+size_of_image = 0x05643000
+image_base = 0x140000000
+
+
+# ── Excel entry points: InitializeDataTables (1025), CompileExcelFile (1039), LoadOrWriteExcelCodePage (1040), CreateExcelFile (1184) ────
+
+[[binding]]
+name = "game.fn.get_launch_parameters"
+kind = "fn"
+rva = 0x76010
+groups = ["tables", "host"]
+evidence_ref = "g06_tables:game.fn.get_launch_parameters"
+
+[[binding]]
+name = "game.fn.InitializeDataTables.original"
+kind = "fn"
+rva = 0x301590
+groups = ["tables"]
+evidence_ref = "g06_tables:game.fn.InitializeDataTables.original"
+
+[[binding]]
+name = "game.fn.unload_data_tables"
+kind = "fn"
+rva = 0x2ffcd0
+groups = ["tables"]
+evidence_ref = "g06_tables:game.fn.unload_data_tables"
+
+[[binding]]
+name = "game.field.launch_params.txt_mode"
+kind = "field"
+value = 0x640
+groups = ["tables"]
+evidence_ref = "g06_tables:game.field.launch_params.txt_mode"
+
+[[binding]]
+name = "game.field.launch_params.controller_ui"
+kind = "field"
+value = 0xdc8
+groups = ["tables"]
+evidence_ref = "g06_tables:game.field.launch_params.controller_ui"
+
+[[binding]]
+name = "game.var.controller_kind"
+kind = "var"
+rva = 0x22bd530
+groups = ["tables"]
+evidence_ref = "g06_tables:game.var.controller_kind"
+
+[[binding]]
+name = "game.fn.CompileExcelFile.original"
+kind = "fn"
+rva = 0x3091c0
+groups = ["tables"]
+evidence_ref = "g06_tables:game.fn.CompileExcelFile.original"
+
+[[binding]]
+name = "game.field.source.data"
+kind = "field"
+value = 0
+groups = ["tables"]
+evidence_ref = "g06_tables:game.field.source.data"
+
+[[binding]]
+name = "game.fn.LoadOrWriteExcelCodePage.original"
+kind = "fn"
+rva = 0x308a30
+groups = ["tables"]
+evidence_ref = "g06_tables:game.fn.LoadOrWriteExcelCodePage.original"
+
+[[binding]]
+name = "game.fn.vector_reserve"
+kind = "fn"
+rva = 0x2eea50
+groups = ["tables"]
+evidence_ref = "g06_tables:game.fn.vector_reserve"
+
+[[binding]]
+name = "game.field.vector.data"
+kind = "field"
+value = 0
+groups = ["tables", "frontend"]
+evidence_ref = "g06_tables:game.field.vector.data"
+
+[[binding]]
+name = "game.field.vector.count"
+kind = "field"
+value = 8
+groups = ["tables", "frontend"]
+evidence_ref = "g06_tables:game.field.vector.count"
+
+[[binding]]
+name = "game.field.vector.capacity"
+kind = "field"
+value = 0x10
+groups = ["tables"]
+evidence_ref = "g06_tables:game.field.vector.capacity"
+
+[[binding]]
+name = "game.fn.CreateExcelFile.original"
+kind = "fn"
+rva = 0xa14e10
+groups = ["tables"]
+evidence_ref = "g06_tables:game.fn.CreateExcelFile.original"
+
+
+# ── LoadExcelTable (1038): cubemain/cubeserver field widening ─────────────────
+
+[[binding]]
+name = "game.const.cube_row_size_original"
+kind = "const"
+value = 0x158
+groups = ["tables"]
+evidence_ref = "g06_tables:game.const.cube_row_size_original"
+
+[[binding]]
+name = "game.const.cube_row_size_widened"
+kind = "const"
+value = 0x16c
+groups = ["tables"]
+evidence_ref = "g06_tables:game.const.cube_row_size_widened"
+
+[[binding]]
+name = "game.const.excel_field_max"
+kind = "const"
+value = 0x69
+groups = ["tables"]
+evidence_ref = "g06_tables:game.const.excel_field_max"
+
+[[binding]]
+name = "game.const.excel_field_stride"
+kind = "const"
+value = 0x20
+groups = ["tables"]
+evidence_ref = "g06_tables:game.const.excel_field_stride"
+
+[[binding]]
+name = "game.field.excel_field.type"
+kind = "field"
+value = 8
+groups = ["tables"]
+evidence_ref = "g06_tables:game.field.excel_field.type"
+
+[[binding]]
+name = "game.field.excel_field.offset"
+kind = "field"
+value = 0x10
+groups = ["tables"]
+evidence_ref = "g06_tables:game.field.excel_field.offset"
+
+[[binding]]
+name = "game.const.excel_field_end"
+kind = "const"
+value = 0
+groups = ["tables"]
+evidence_ref = "g06_tables:game.const.excel_field_end"
+
+[[binding]]
+name = "game.const.excel_field_cube_input"
+kind = "const"
+value = 0x1a
+groups = ["tables"]
+evidence_ref = "g06_tables:game.const.excel_field_cube_input"
+
+[[binding]]
+name = "game.const.cube_output_base_original"
+kind = "const"
+value = 0x4c
+groups = ["tables"]
+evidence_ref = "g06_tables:game.const.cube_output_base_original"
+
+[[binding]]
+name = "game.const.cube_output_stride_original"
+kind = "const"
+value = 0x59
+groups = ["tables"]
+evidence_ref = "g06_tables:game.const.cube_output_stride_original"
+
+[[binding]]
+name = "game.const.cube_output_base_widened"
+kind = "const"
+value = 0x5a
+groups = ["tables"]
+evidence_ref = "g06_tables:game.const.cube_output_base_widened"
+
+[[binding]]
+name = "game.const.cube_output_stride_widened"
+kind = "const"
+value = 0x5b
+groups = ["tables"]
+evidence_ref = "g06_tables:game.const.cube_output_stride_widened"
+
+[[binding]]
+name = "game.const.excel_field_string"
+kind = "const"
+value = 3
+groups = ["tables"]
+evidence_ref = "g06_tables:game.const.excel_field_string"
+
+
+# ── Loaders and validators: LoadMonPetTable (1075), LoadLevelsValidated (1162), LoadLevelDefsValidated (1163) ────
+
+[[binding]]
+name = "game.fn.LoadMonPetTable.original"
+kind = "fn"
+rva = 0x399640
+groups = ["tables"]
+evidence_ref = "g06_tables:game.fn.LoadMonPetTable.original"
+
+[[binding]]
+name = "game.field.tables.monpet_rows"
+kind = "field"
+value = 0x12a8
+groups = ["tables"]
+evidence_ref = "g06_tables:game.field.tables.monpet_rows"
+
+[[binding]]
+name = "game.field.tables.monpet_count"
+kind = "field"
+value = 0x12b0
+groups = ["tables"]
+evidence_ref = "g06_tables:game.field.tables.monpet_count"
+
+[[binding]]
+name = "game.const.monpet_row_stride"
+kind = "const"
+value = 0x78
+groups = ["tables"]
+evidence_ref = "g06_tables:game.const.monpet_row_stride"
+
+[[binding]]
+name = "game.fn.load_levels"
+kind = "fn"
+rva = 0x32eac0
+groups = ["tables"]
+evidence_ref = "g06_tables:game.fn.load_levels"
+
+[[binding]]
+name = "game.field.tables.levels.rows"
+kind = "field"
+value = 0x1460
+groups = ["tables"]
+evidence_ref = "g06_tables:game.field.tables.levels.rows"
+
+[[binding]]
+name = "game.field.tables.levels.count"
+kind = "field"
+value = 0x1468
+groups = ["tables"]
+evidence_ref = "g06_tables:game.field.tables.levels.count"
+
+[[binding]]
+name = "game.field.level_row.id"
+kind = "field"
+value = 4
+groups = ["tables"]
+evidence_ref = "g06_tables:game.field.level_row.id"
+
+[[binding]]
+name = "game.field.level_row.act"
+kind = "field"
+value = 0xd
+groups = ["tables"]
+evidence_ref = "g06_tables:game.field.level_row.act"
+
+[[binding]]
+name = "game.fn.load_level_defs"
+kind = "fn"
+rva = 0x32d160
+groups = ["tables"]
+evidence_ref = "g06_tables:game.fn.load_level_defs"
+
+[[binding]]
+name = "game.field.tables.level_defs.rows"
+kind = "field"
+value = 0x14a0
+groups = ["tables"]
+evidence_ref = "g06_tables:game.field.tables.level_defs.rows"
+
+[[binding]]
+name = "game.field.tables.level_defs.count"
+kind = "field"
+value = 0x14a8
+groups = ["tables"]
+evidence_ref = "g06_tables:game.field.tables.level_defs.count"
+
+[[binding]]
+name = "game.field.row_span.first"
+kind = "field"
+value = 0
+groups = ["tables"]
+evidence_ref = "g06_tables:game.field.row_span.first"
+
+[[binding]]
+name = "game.field.row_span.count"
+kind = "field"
+value = 8
+groups = ["tables"]
+evidence_ref = "g06_tables:game.field.row_span.count"
+
+[[binding]]
+name = "game.field.skill_row.id"
+kind = "field"
+value = 0
+groups = ["tables"]
+evidence_ref = "g06_tables:game.field.skill_row.id"
+
+[[binding]]
+name = "game.field.missile_row.id"
+kind = "field"
+value = 0
+groups = ["tables"]
+evidence_ref = "g06_tables:game.field.missile_row.id"
+
+
+# ── Row strides (§0 row ranges) and the skills/missiles name index (1239/1183) ────
+
+[[binding]]
+name = "game.fn.LoadExcelTable.original"
+kind = "fn"
+rva = 0x2ff970
+groups = ["tables"]
+evidence_ref = "g06_tables:game.fn.LoadExcelTable.original"
+
+[[binding]]
+name = "game.const.level_row_stride"
+kind = "const"
+value = 0x18c
+groups = ["tables"]
+evidence_ref = "g06_tables:game.const.level_row_stride"
+
+[[binding]]
+name = "game.const.skill_row_stride"
+kind = "const"
+value = 0x2ec
+groups = ["tables"]
+evidence_ref = "g06_tables:game.const.skill_row_stride"
+
+[[binding]]
+name = "game.const.missile_row_stride"
+kind = "const"
+value = 0x1cc
+groups = ["tables"]
+evidence_ref = "g06_tables:game.const.missile_row_stride"
+
+[[binding]]
+name = "game.const.item_type_row_stride"
+kind = "const"
+value = 0xe8
+groups = ["tables"]
+evidence_ref = "g06_tables:game.const.item_type_row_stride"
+
+[[binding]]
+name = "game.const.gem_row_stride"
+kind = "const"
+value = 0xc0
+groups = ["tables"]
+evidence_ref = "g06_tables:game.const.gem_row_stride"
+
+[[binding]]
+name = "game.const.item_record_stride"
+kind = "const"
+value = 0x1c0
+groups = ["tables"]
+evidence_ref = "g06_tables:game.const.item_record_stride"
+
+[[binding]]
+name = "game.field.name_index.count"
+kind = "field"
+value = 0x28
+groups = ["tables"]
+evidence_ref = "g06_tables:game.field.name_index.count"
+
+[[binding]]
+name = "game.field.name_index.bucket_count"
+kind = "field"
+value = 0x18
+groups = ["tables"]
+evidence_ref = "g06_tables:game.field.name_index.bucket_count"
+
+[[binding]]
+name = "game.field.name_index.buckets"
+kind = "field"
+value = 0x20
+groups = ["tables"]
+evidence_ref = "g06_tables:game.field.name_index.buckets"
+
+[[binding]]
+name = "game.field.name_node.next"
+kind = "field"
+value = 0x0
+groups = ["tables"]
+evidence_ref = "g06_tables:game.field.name_node.next"
+
+[[binding]]
+name = "game.field.name_node.name"
+kind = "field"
+value = 0x8
+groups = ["tables"]
+evidence_ref = "g06_tables:game.field.name_node.name"
+
+[[binding]]
+name = "game.field.name_node.id"
+kind = "field"
+value = 0x30
+groups = ["tables"]
+evidence_ref = "g06_tables:game.field.name_node.id"
+
+# ── BuildItemTypeRelationships (1182), LinkGemRows (1181) ─────────────────────
+
+[[binding]]
+name = "game.field.tables.item_types.rows"
+kind = "field"
+value = 0x1348
+groups = ["tables"]
+evidence_ref = "g06_tables:game.field.tables.item_types.rows"
+
+[[binding]]
+name = "game.field.tables.item_types.count"
+kind = "field"
+value = 0x1350
+groups = ["tables"]
+evidence_ref = "g06_tables:game.field.tables.item_types.count"
+
+[[binding]]
+name = "game.field.tables.item_type_relations"
+kind = "field"
+value = 0x1368
+groups = ["tables"]
+evidence_ref = "g06_tables:game.field.tables.item_type_relations"
+
+[[binding]]
+name = "game.field.tables.item_type_relations_wc"
+kind = "field"
+value = 0x1370
+groups = ["tables"]
+evidence_ref = "g06_tables:game.field.tables.item_type_relations_wc"
+
+[[binding]]
+name = "game.field.item_type_row.equiv1"
+kind = "field"
+value = 4
+groups = ["tables"]
+evidence_ref = "g06_tables:game.field.item_type_row.equiv1"
+
+[[binding]]
+name = "game.field.item_type_row.equiv2"
+kind = "field"
+value = 6
+groups = ["tables"]
+evidence_ref = "g06_tables:game.field.item_type_row.equiv2"
+
+[[binding]]
+name = "game.field.tables.gems.rows"
+kind = "field"
+value = 0x1658
+groups = ["tables"]
+evidence_ref = "g06_tables:game.field.tables.gems.rows"
+
+[[binding]]
+name = "game.field.tables.gems.count"
+kind = "field"
+value = 0x1660
+groups = ["tables"]
+evidence_ref = "g06_tables:game.field.tables.gems.count"
+
+[[binding]]
+name = "game.field.tables.items.rows"
+kind = "field"
+value = 0x15a0
+groups = ["tables"]
+evidence_ref = "g06_tables:game.field.tables.items.rows"
+
+[[binding]]
+name = "game.field.tables.items.count"
+kind = "field"
+value = 0x15a8
+groups = ["tables"]
+evidence_ref = "g06_tables:game.field.tables.items.count"
+
+[[binding]]
+name = "game.field.gem_row.item_index"
+kind = "field"
+value = 0x28
+groups = ["tables"]
+evidence_ref = "g06_tables:game.field.gem_row.item_index"
+
+[[binding]]
+name = "game.field.item_record.gem_index"
+kind = "field"
+value = 0xf8
+groups = ["tables"]
+evidence_ref = "g06_tables:game.field.item_record.gem_index"
+
+
+# ── Containers: ResizeClassicItemIndexes (1173), cube fields (1178/1179), treasure classes (1176/1177) ────
+
+[[binding]]
+name = "game.const.classic_index_element_size"
+kind = "const"
+value = 4
+groups = ["tables"]
+evidence_ref = "g06_tables:game.const.classic_index_element_size"
+
+[[binding]]
+name = "game.const.cube_input_slots"
+kind = "const"
+value = 7
+groups = ["tables"]
+evidence_ref = "g06_tables:game.const.cube_input_slots"
+
+[[binding]]
+name = "game.fn.cube_parse_input"
+kind = "fn"
+rva = 0x3e56a0
+groups = ["tables"]
+evidence_ref = "g06_tables:game.fn.cube_parse_input"
+
+[[binding]]
+name = "game.const.cube_output_slots"
+kind = "const"
+value = 3
+groups = ["tables"]
+evidence_ref = "g06_tables:game.const.cube_output_slots"
+
+[[binding]]
+name = "game.fn.cube_parse_output"
+kind = "fn"
+rva = 0x3e5e60
+groups = ["tables"]
+evidence_ref = "g06_tables:game.fn.cube_parse_output"
+
+[[binding]]
+name = "game.field.tc.entries"
+kind = "field"
+value = 0x38
+groups = ["tables"]
+evidence_ref = "g06_tables:game.field.tc.entries"
+
+[[binding]]
+name = "game.const.tc_entry_element_size"
+kind = "const"
+value = 0x20
+groups = ["tables"]
+evidence_ref = "g06_tables:game.const.tc_entry_element_size"
+
+[[binding]]
+name = "game.field.tc_entry.cum_a"
+kind = "field"
+value = 0
+groups = ["tables"]
+evidence_ref = "g06_tables:game.field.tc_entry.cum_a"
+
+[[binding]]
+name = "game.field.tc_entry.cum_b"
+kind = "field"
+value = 4
+groups = ["tables"]
+evidence_ref = "g06_tables:game.field.tc_entry.cum_b"
+
+[[binding]]
+name = "game.field.tc_entry.link"
+kind = "field"
+value = 8
+groups = ["tables"]
+evidence_ref = "g06_tables:game.field.tc_entry.link"
+
+[[binding]]
+name = "game.field.tc.total_a"
+kind = "field"
+value = 0x10
+groups = ["tables"]
+evidence_ref = "g06_tables:game.field.tc.total_a"
+
+[[binding]]
+name = "game.field.tc.total_b"
+kind = "field"
+value = 0x14
+groups = ["tables"]
+evidence_ref = "g06_tables:game.field.tc.total_b"
+
+
+# ── Random selection: SelectExpansionMagicAffix (1232), SelectClassicMagicAffix (1233), SelectRareName (1234) ────
+
+[[binding]]
+name = "game.field.unit.data_set"
+kind = "field"
+value = 0x1bd
+groups = ["tables"]
+evidence_ref = "g06_tables:game.field.unit.data_set"
+
+[[binding]]
+name = "game.field.unit.class_id"
+kind = "field"
+value = 4
+groups = ["combat", "noname", "tables"]
+evidence_ref = "g06_tables:game.field.unit.class_id"
+
+[[binding]]
+name = "game.field.tables.magic_affixes.rows"
+kind = "field"
+value = 0x15e8
+groups = ["tables"]
+evidence_ref = "g06_tables:game.field.tables.magic_affixes.rows"
+
+[[binding]]
+name = "game.field.tables.magic_affixes.count"
+kind = "field"
+value = 0x15f0
+groups = ["tables"]
+evidence_ref = "g06_tables:game.field.tables.magic_affixes.count"
+
+[[binding]]
+name = "game.field.item_data.seed"
+kind = "field"
+value = 4
+groups = ["tables"]
+evidence_ref = "g06_tables:game.field.item_data.seed"
+
+[[binding]]
+name = "game.field.seed_pair.lo"
+kind = "field"
+value = 0
+groups = ["tables"]
+evidence_ref = "g06_tables:game.field.seed_pair.lo"
+
+[[binding]]
+name = "game.field.seed_pair.hi"
+kind = "field"
+value = 4
+groups = ["tables"]
+evidence_ref = "g06_tables:game.field.seed_pair.hi"
+
+[[binding]]
+name = "game.fn.get_item_record"
+kind = "fn"
+rva = 0x314110
+groups = ["pluginsdk", "tables"]
+evidence_ref = "g06_tables:game.fn.get_item_record"
+
+[[binding]]
+name = "game.field.item_data.level"
+kind = "field"
+value = 0x38
+groups = ["tables"]
+evidence_ref = "g06_tables:game.field.item_data.level"
+
+[[binding]]
+name = "game.field.item_record.level"
+kind = "field"
+value = 0x10d
+groups = ["tables"]
+evidence_ref = "g06_tables:game.field.item_record.level"
+
+[[binding]]
+name = "game.field.item_record.magic_level"
+kind = "field"
+value = 0x150
+groups = ["tables"]
+evidence_ref = "g06_tables:game.field.item_record.magic_level"
+
+[[binding]]
+name = "game.fn.item_get_prefix"
+kind = "fn"
+rva = 0x36cd50
+groups = ["tables"]
+evidence_ref = "g06_tables:game.fn.item_get_prefix"
+
+[[binding]]
+name = "game.fn.item_get_suffix"
+kind = "fn"
+rva = 0x36cde0
+groups = ["tables"]
+evidence_ref = "g06_tables:game.fn.item_get_suffix"
+
+[[binding]]
+name = "game.field.affix_row.group"
+kind = "field"
+value = 0x5c
+groups = ["tables"]
+evidence_ref = "g06_tables:game.field.affix_row.group"
+
+[[binding]]
+name = "game.fn.item_class_restriction"
+kind = "fn"
+rva = 0x374130
+groups = ["tables"]
+evidence_ref = "g06_tables:game.fn.item_class_restriction"
+
+[[binding]]
+name = "game.const.item_class_none"
+kind = "const"
+value = 8
+groups = ["tables"]
+evidence_ref = "g06_tables:game.const.item_class_none"
+
+[[binding]]
+name = "game.const.affix_class_none"
+kind = "const"
+value = 0xff
+groups = ["tables"]
+evidence_ref = "g06_tables:game.const.affix_class_none"
+
+[[binding]]
+name = "game.fn.affix_item_type_allowed"
+kind = "fn"
+rva = 0x3d4220
+groups = ["tables"]
+evidence_ref = "g06_tables:game.fn.affix_item_type_allowed"
+
+[[binding]]
+name = "game.field.affix_row.spawnable"
+kind = "field"
+value = 0x54
+groups = ["tables"]
+evidence_ref = "g06_tables:game.field.affix_row.spawnable"
+
+[[binding]]
+name = "game.field.affix_row.version"
+kind = "field"
+value = 0x22
+groups = ["tables"]
+evidence_ref = "g06_tables:game.field.affix_row.version"
+
+[[binding]]
+name = "game.field.item_data.version"
+kind = "field"
+value = 0x40
+groups = ["tables"]
+evidence_ref = "g06_tables:game.field.item_data.version"
+
+[[binding]]
+name = "game.field.affix_row.level"
+kind = "field"
+value = 0x58
+groups = ["tables"]
+evidence_ref = "g06_tables:game.field.affix_row.level"
+
+[[binding]]
+name = "game.field.affix_row.max_level"
+kind = "field"
+value = 0x60
+groups = ["tables"]
+evidence_ref = "g06_tables:game.field.affix_row.max_level"
+
+[[binding]]
+name = "game.field.affix_row.frequency"
+kind = "field"
+value = 0x82
+groups = ["tables"]
+evidence_ref = "g06_tables:game.field.affix_row.frequency"
+
+[[binding]]
+name = "game.field.affix_row.class_restriction"
+kind = "field"
+value = 0x66
+groups = ["tables"]
+evidence_ref = "g06_tables:game.field.affix_row.class_restriction"
+
+[[binding]]
+name = "game.field.affix_row.rare_allowed"
+kind = "field"
+value = 0x64
+groups = ["tables"]
+evidence_ref = "g06_tables:game.field.affix_row.rare_allowed"
+
+[[binding]]
+name = "game.field.tables.rare_names.rows"
+kind = "field"
+value = 0x1618
+groups = ["tables"]
+evidence_ref = "g06_tables:game.field.tables.rare_names.rows"
+
+[[binding]]
+name = "game.field.tables.rare_names.count"
+kind = "field"
+value = 0x1620
+groups = ["tables"]
+evidence_ref = "g06_tables:game.field.tables.rare_names.count"
+
+[[binding]]
+name = "game.fn.rare_name_item_type_allowed"
+kind = "fn"
+rva = 0x3d43f0
+groups = ["tables"]
+evidence_ref = "g06_tables:game.fn.rare_name_item_type_allowed"
+
+
+# ── Drop rows: SelectArmorDropRow (1170), SelectWeaponDropRow (1171), SelectMiscDropRow (1172), SelectCubeItemOfType (1180) ────
+
+[[binding]]
+name = "game.field.game.data_set"
+kind = "field"
+value = 0x106
+groups = ["tables"]
+evidence_ref = "g06_tables:game.field.game.data_set"
+
+[[binding]]
+name = "game.fn.item_can_drop"
+kind = "fn"
+rva = 0x4445e0
+groups = ["tables"]
+evidence_ref = "g06_tables:game.fn.item_can_drop"
+
+[[binding]]
+name = "game.field.item_record.type"
+kind = "field"
+value = 0x12e
+groups = ["tables"]
+evidence_ref = "g06_tables:game.field.item_record.type"
+
+[[binding]]
+name = "game.field.item_record.version"
+kind = "field"
+value = 0xfe
+groups = ["tables"]
+evidence_ref = "g06_tables:game.field.item_record.version"
+
+[[binding]]
+name = "game.const.data_set_classic"
+kind = "const"
+value = 1
+groups = ["tables"]
+evidence_ref = "g06_tables:game.const.data_set_classic"
+
+[[binding]]
+name = "game.const.itemtype_quest"
+kind = "const"
+value = 0x28
+groups = ["tables"]
+evidence_ref = "g06_tables:game.const.itemtype_quest"
+
+[[binding]]
+name = "game.fn.get_item_records"
+kind = "fn"
+rva = 0x314180
+groups = ["tables"]
+evidence_ref = "g06_tables:game.fn.get_item_records"
+
+[[binding]]
+name = "game.field.item_records.rows"
+kind = "field"
+value = 0
+groups = ["tables"]
+evidence_ref = "g06_tables:game.field.item_records.rows"
+
+[[binding]]
+name = "game.field.item_records.count"
+kind = "field"
+value = 8
+groups = ["tables"]
+evidence_ref = "g06_tables:game.field.item_records.count"
+
+[[binding]]
+name = "game.fn.item_record_is_type"
+kind = "fn"
+rva = 0x373a60
+groups = ["tables"]
+evidence_ref = "g06_tables:game.fn.item_record_is_type"
+
+[[binding]]
+name = "game.field.item_record.spawnable"
+kind = "field"
+value = 0x143
+groups = ["tables"]
+evidence_ref = "g06_tables:game.field.item_record.spawnable"
+
+[[binding]]
+name = "game.field.game.data_version"
+kind = "field"
+value = 0x128
+groups = ["tables"]
+evidence_ref = "g06_tables:game.field.game.data_version"
+
+[[binding]]
+name = "game.field.game.seed"
+kind = "field"
+value = 0x1a8
+groups = ["tables"]
+evidence_ref = "g06_tables:game.field.game.seed"
+
+
+# ── Namespaced strings: ord 1200-1206 ─────────────────────────────────────────
+
+[[binding]]
+name = "game.fn.LoadNamespacedStringTableSet.original"
+kind = "fn"
+rva = 0x5f3f70
+groups = ["tables"]
+evidence_ref = "g06_tables:game.fn.LoadNamespacedStringTableSet.original"
+
+[[binding]]
+name = "game.var.string_set_main"
+kind = "var"
+rva = 0x23ae158
+groups = ["tables"]
+evidence_ref = "g06_tables:game.var.string_set_main"
+
+[[binding]]
+name = "game.var.string_set_alt"
+kind = "var"
+rva = 0x23ae118
+groups = ["tables"]
+evidence_ref = "g06_tables:game.var.string_set_alt"
+
+[[binding]]
+name = "game.fn.get_language"
+kind = "fn"
+rva = 0x5f65f0
+groups = ["tables"]
+evidence_ref = "g06_tables:game.fn.get_language"
+
+[[binding]]
+name = "game.const.string_id_max"
+kind = "const"
+value = 0xffff
+groups = ["tables"]
+evidence_ref = "g06_tables:game.const.string_id_max"
+
+[[binding]]
+name = "game.var.missing_text"
+kind = "var"
+rva = 0x23ae198
+groups = ["tables", "host"]
+evidence_ref = "g06_tables:game.var.missing_text"
+
+[[binding]]
+name = "game.field.str_view.data"
+kind = "field"
+value = 0
+groups = ["tables", "host"]
+evidence_ref = "g06_tables:game.field.str_view.data"
+
+[[binding]]
+name = "game.field.str_view.length"
+kind = "field"
+value = 8
+groups = ["tables", "host"]
+evidence_ref = "g06_tables:game.field.str_view.length"
+
+[[binding]]
+name = "game.field.string_set.bucket_count"
+kind = "field"
+value = 0x0
+groups = ["tables"]
+evidence_ref = "g06_tables:game.field.string_set.bucket_count"
+
+[[binding]]
+name = "game.field.string_set.buckets"
+kind = "field"
+value = 0x8
+groups = ["tables"]
+evidence_ref = "g06_tables:game.field.string_set.buckets"
+
+[[binding]]
+name = "game.field.string_set_node.next"
+kind = "field"
+value = 0x0
+groups = ["tables"]
+evidence_ref = "g06_tables:game.field.string_set_node.next"
+
+[[binding]]
+name = "game.field.string_set_node.key"
+kind = "field"
+value = 0x8
+groups = ["tables"]
+evidence_ref = "g06_tables:game.field.string_set_node.key"
+
+[[binding]]
+name = "game.field.string_set_node.id"
+kind = "field"
+value = 0x18
+groups = ["tables"]
+evidence_ref = "g06_tables:game.field.string_set_node.id"
+
+[[binding]]
+name = "game.field.string_set_node.text"
+kind = "field"
+value = 0x20
+groups = ["tables"]
+evidence_ref = "g06_tables:game.field.string_set_node.text"
+
+[[binding]]
+name = "game.var.default_string_id"
+kind = "var"
+rva = 0x23ae0c0
+groups = ["tables"]
+evidence_ref = "g06_tables:game.var.default_string_id"
+
+[[binding]]
+name = "game.var.final_error_reason"
+kind = "var"
+rva = 0x2a23700
+groups = ["tables"]
+evidence_ref = "g06_tables:game.var.final_error_reason"
+
+[[binding]]
+name = "game.fn.SetNamespacedFieldElementFromString.original"
+kind = "fn"
+rva = 0x853400
+groups = ["tables"]
+evidence_ref = "g06_tables:game.fn.SetNamespacedFieldElementFromString.original"
+
+[[binding]]
+name = "game.fn.string_assign"
+kind = "fn"
+rva = 0x80cf0
+groups = ["tables", "items", "console", "noname"]
+evidence_ref = "g06_tables:game.fn.string_assign"
+
+[[binding]]
+name = "game.fn.excel_string_id_lookup"
+kind = "fn"
+rva = 0x308be0
+groups = ["tables"]
+evidence_ref = "g06_tables:game.fn.excel_string_id_lookup"
+
+[[binding]]
+name = "game.field.excel_field.lookup"
+kind = "field"
+value = 0x18
+groups = ["tables"]
+evidence_ref = "g06_tables:game.field.excel_field.lookup"

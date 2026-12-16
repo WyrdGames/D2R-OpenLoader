@@ -1,0 +1,1413 @@
+# PRIVATE PV-BIND lane PV-BIND-G04 (widestats) for image key d2r-91923-clean; merged into d2r-91923-clean.toml by the coordinator, schema and evidence key in ../README.md.
+# Provenance and held-name notes live in bindings/evidence/g04_widestats.notes.md and bindings/evidence/g04_widestats_findings.md.
+
+schema = "olp-bindings/1"
+
+[image]
+key = "d2r-91923-clean"
+time_date_stamp = 0x6ab3782c
+size_of_image = 0x05643000
+image_base = 0x140000000
+
+
+# ── Game functions ──────────────────────────────────────────────────────────
+
+[[binding]]
+name = "game.fn.ItemStatCostRow"
+kind = "fn"
+rva = 0x2d9730
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.fn.ItemStatCostRow"
+
+[[binding]]
+name = "game.fn.FindStateList"
+kind = "fn"
+rva = 0x2f5940
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.fn.FindStateList"
+
+[[binding]]
+name = "game.fn.CreateStatList"
+kind = "fn"
+rva = 0x2f7300
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.fn.CreateStatList"
+
+[[binding]]
+name = "game.fn.SetUnitState"
+kind = "fn"
+rva = 0x3354c0
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.fn.SetUnitState"
+
+[[binding]]
+name = "game.fn.UnitPendingRemoval"
+kind = "fn"
+rva = 0x34f950
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.fn.UnitPendingRemoval"
+
+[[binding]]
+name = "game.fn.StatePersistsOnDeath"
+kind = "fn"
+rva = 0x335b30
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.fn.StatePersistsOnDeath"
+
+[[binding]]
+name = "game.fn.FreeStatList"
+kind = "fn"
+rva = 0x2f9eb0
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.fn.FreeStatList"
+
+[[binding]]
+name = "game.fn.MaxSkillLevel"
+kind = "fn"
+rva = 0x300c70
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.fn.MaxSkillLevel"
+
+[[binding]]
+name = "game.fn.UnitHasState"
+kind = "fn"
+rva = 0x3351b0
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.fn.UnitHasState"
+
+[[binding]]
+name = "game.fn.UnitGame"
+kind = "fn"
+rva = 0x48ff00
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.fn.UnitGame"
+
+[[binding]]
+name = "game.fn.CombatTrace"
+kind = "fn"
+rva = 0x428ab0
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.fn.CombatTrace"
+
+[[binding]]
+name = "game.fn.EvalSkillCalc"
+kind = "fn"
+rva = 0x3b5160
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.fn.EvalSkillCalc"
+
+[[binding]]
+name = "game.fn.SkillRow"
+kind = "fn"
+rva = 0x97790
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.fn.SkillRow"
+
+[[binding]]
+name = "game.fn.ItemMatchesType"
+kind = "fn"
+rva = 0x373890
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.fn.ItemMatchesType"
+
+[[binding]]
+name = "game.fn.ItemTypeIs"
+kind = "fn"
+rva = 0x373c40
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.fn.ItemTypeIs"
+
+[[binding]]
+name = "game.fn.IsWeapon"
+kind = "fn"
+rva = 0x374710
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.fn.IsWeapon"
+
+[[binding]]
+name = "game.fn.ItemIsSelfRepairing"
+kind = "fn"
+rva = 0x3807b0
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.fn.ItemIsSelfRepairing"
+
+[[binding]]
+name = "game.fn.EquippedItemAt"
+kind = "fn"
+rva = 0x3886d0
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.fn.EquippedItemAt"
+
+[[binding]]
+name = "game.fn.ClientSetLightRadius"
+kind = "fn"
+rva = 0x102060
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.fn.ClientSetLightRadius"
+
+[[binding]]
+name = "game.fn.ClientUnitLight"
+kind = "fn"
+rva = 0x34a580
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.fn.ClientUnitLight"
+
+[[binding]]
+name = "game.fn.ClientSetLightColor"
+kind = "fn"
+rva = 0xe2a40
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.fn.ClientSetLightColor"
+
+[[binding]]
+name = "game.fn.FindUnitSkill"
+kind = "fn"
+rva = 0x33dcd0
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.fn.FindUnitSkill"
+
+[[binding]]
+name = "game.fn.AddUnitSkill"
+kind = "fn"
+rva = 0x33efb0
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.fn.AddUnitSkill"
+
+[[binding]]
+name = "game.fn.RemoveUnitSkill"
+kind = "fn"
+rva = 0x33ea00
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.fn.RemoveUnitSkill"
+
+[[binding]]
+name = "game.fn.ItemOwner"
+kind = "fn"
+rva = 0x2f8120
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.fn.ItemOwner"
+
+[[binding]]
+name = "game.fn.SetItemGrantedSkill"
+kind = "fn"
+rva = 0x33a000
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.fn.SetItemGrantedSkill"
+
+[[binding]]
+name = "game.fn.ConvertMonsterValue"
+kind = "fn"
+rva = 0x1df190
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.fn.ConvertMonsterValue"
+
+[[binding]]
+name = "game.fn.SetClientMonsterValue"
+kind = "fn"
+rva = 0x3af500
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.fn.SetClientMonsterValue"
+
+[[binding]]
+name = "game.fn.RecalcSkillBonuses"
+kind = "fn"
+rva = 0x4388b0
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.fn.RecalcSkillBonuses"
+
+[[binding]]
+name = "game.fn.UnitClient"
+kind = "fn"
+rva = 0x48fde0
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.fn.UnitClient"
+
+[[binding]]
+name = "game.fn.UnitUsedSkill"
+kind = "fn"
+rva = 0x34ba40
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.fn.UnitUsedSkill"
+
+[[binding]]
+name = "game.fn.SkillId"
+kind = "fn"
+rva = 0x33e080
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.fn.SkillId"
+
+[[binding]]
+name = "game.fn.SkillOwnerItemId"
+kind = "fn"
+rva = 0x33cc10
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.fn.SkillOwnerItemId"
+
+[[binding]]
+name = "game.fn.FindServerUnit"
+kind = "fn"
+rva = 0x48fe80
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.fn.FindServerUnit"
+
+[[binding]]
+name = "game.fn.SkillManaCost"
+kind = "fn"
+rva = 0x33aa00
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.fn.SkillManaCost"
+
+[[binding]]
+name = "game.fn.CostWaiverCheck"
+kind = "fn"
+rva = 0x34fb00
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.fn.CostWaiverCheck"
+
+[[binding]]
+name = "game.fn.SetSkillFlags"
+kind = "fn"
+rva = 0x33ec20
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.fn.SetSkillFlags"
+
+[[binding]]
+name = "game.fn.SkillFlags"
+kind = "fn"
+rva = 0x33cc00
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.fn.SkillFlags"
+
+[[binding]]
+name = "game.fn.SendStateOff"
+kind = "fn"
+rva = 0x4800a0
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.fn.SendStateOff"
+
+[[binding]]
+name = "game.fn.FindClientUnit"
+kind = "fn"
+rva = 0x9a5d0
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.fn.FindClientUnit"
+
+[[binding]]
+name = "game.fn.FindUnit"
+kind = "fn"
+rva = 0x9a5d0
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.fn.FindUnit"
+
+[[binding]]
+name = "game.fn.ClientStateBegin"
+kind = "fn"
+rva = 0x21a880
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.fn.ClientStateBegin"
+
+[[binding]]
+name = "game.fn.ClientStateEnd"
+kind = "fn"
+rva = 0x21aed0
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.fn.ClientStateEnd"
+
+[[binding]]
+name = "game.fn.ClientAlignmentChanged"
+kind = "fn"
+rva = 0x99840
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.fn.ClientAlignmentChanged"
+
+[[binding]]
+name = "game.fn.ClientRefreshUnit"
+kind = "fn"
+rva = 0x350b40
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.fn.ClientRefreshUnit"
+
+[[binding]]
+name = "game.fn.FindModifierList"
+kind = "fn"
+rva = 0x2f5a00
+groups = ["widestats", "items"]
+evidence_ref = "g04_widestats:game.fn.FindModifierList"
+
+[[binding]]
+name = "game.fn.MonsterTypeIsA"
+kind = "fn"
+rva = 0x449fb0
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.fn.MonsterTypeIsA"
+
+[[binding]]
+name = "game.fn.StateUsesAltList"
+kind = "fn"
+rva = 0x335a40
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.fn.StateUsesAltList"
+
+[[binding]]
+name = "game.fn.SetStatListExpiry"
+kind = "fn"
+rva = 0x2f7ab0
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.fn.SetStatListExpiry"
+
+[[binding]]
+name = "game.fn.ItemLevel"
+kind = "fn"
+rva = 0x36ccf0
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.fn.ItemLevel"
+
+[[binding]]
+name = "game.fn.FindStateListFlagged"
+kind = "fn"
+rva = 0x2f5b80
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.fn.FindStateListFlagged"
+
+[[binding]]
+name = "game.fn.ItemNotify"
+kind = "fn"
+rva = 0x36d8f0
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.fn.ItemNotify"
+
+# ── Fields ──────────────────────────────────────────────────────────────────
+
+[[binding]]
+name = "game.field.StatList.baseStats"
+kind = "field"
+value = 0x30
+groups = ["saves", "widestats"]
+evidence_ref = "g04_widestats:game.field.StatList.baseStats"
+
+[[binding]]
+name = "game.field.StatList.fullStats"
+kind = "field"
+value = 0xa8
+groups = ["saves", "widestats"]
+evidence_ref = "g04_widestats:game.field.StatList.fullStats"
+
+[[binding]]
+name = "game.field.StatList.changedKeys"
+kind = "field"
+value = 0xc0
+groups = ["saves", "widestats"]
+evidence_ref = "g04_widestats:game.field.StatList.changedKeys"
+
+[[binding]]
+name = "game.field.StatList.poisonSources"
+kind = "field"
+value = 0xd8
+groups = ["saves", "widestats"]
+evidence_ref = "g04_widestats:game.field.StatList.poisonSources"
+
+[[binding]]
+name = "game.field.StatList.flags"
+kind = "field"
+value = 0x1c
+groups = ["saves", "widestats"]
+evidence_ref = "g04_widestats:game.field.StatList.flags"
+
+[[binding]]
+name = "game.field.StatList.ownerType"
+kind = "field"
+value = 0x8
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.field.StatList.ownerType"
+
+[[binding]]
+name = "game.field.StatList.ownerUnit"
+kind = "field"
+value = 0xa0
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.field.StatList.ownerUnit"
+
+[[binding]]
+name = "game.field.StatList.unit"
+kind = "field"
+value = 0x0
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.field.StatList.unit"
+
+[[binding]]
+name = "game.field.StatList.parent"
+kind = "field"
+value = 0x78
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.field.StatList.parent"
+
+[[binding]]
+name = "game.field.StatList.firstModifier"
+kind = "field"
+value = 0x90
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.field.StatList.firstModifier"
+
+[[binding]]
+name = "game.field.StatList.secondModifierHead"
+kind = "field"
+value = 0x98
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.field.StatList.secondModifierHead"
+
+[[binding]]
+name = "game.field.StatList.next"
+kind = "field"
+value = 0x68
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.field.StatList.next"
+
+[[binding]]
+name = "game.field.StatList.prev"
+kind = "field"
+value = 0x70
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.field.StatList.prev"
+
+[[binding]]
+name = "game.field.StatList.stateId"
+kind = "field"
+value = 0x20
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.field.StatList.stateId"
+
+[[binding]]
+name = "game.field.StatList.remainingTime"
+kind = "field"
+value = 0x24
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.field.StatList.remainingTime"
+
+[[binding]]
+name = "game.field.StatList.expireCallback"
+kind = "field"
+value = 0x88
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.field.StatList.expireCallback"
+
+[[binding]]
+name = "game.field.StatList.removeCallback"
+kind = "field"
+value = 0x80
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.field.StatList.removeCallback"
+
+[[binding]]
+name = "game.field.StatList.statChangeCallback"
+kind = "field"
+value = 0x2af0
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.field.StatList.statChangeCallback"
+
+[[binding]]
+name = "game.field.StatList.statChangeCallbackCtx"
+kind = "field"
+value = 0x2af8
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.field.StatList.statChangeCallbackCtx"
+
+[[binding]]
+name = "game.field.StatList.level"
+kind = "field"
+value = 0x2c
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.field.StatList.level"
+
+[[binding]]
+name = "game.field.Unit.type"
+kind = "field"
+value = 0x0
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.field.Unit.type"
+
+[[binding]]
+name = "game.field.Unit.classId"
+kind = "field"
+value = 0x4
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.field.Unit.classId"
+
+[[binding]]
+name = "game.field.Unit.id"
+kind = "field"
+value = 0x8
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.field.Unit.id"
+
+[[binding]]
+name = "game.field.Unit.statList"
+kind = "field"
+value = 0x88
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.field.Unit.statList"
+
+[[binding]]
+name = "game.field.Unit.dataCtx"
+kind = "field"
+value = 0x1bd
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.field.Unit.dataCtx"
+
+[[binding]]
+name = "game.field.Unit.itemData"
+kind = "field"
+value = 0x10
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.field.Unit.itemData"
+
+[[binding]]
+name = "game.field.Skill.baseLevel"
+kind = "field"
+value = 0x40
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.field.Skill.baseLevel"
+
+[[binding]]
+name = "game.field.Skill.quantity"
+kind = "field"
+value = 0x50
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.field.Skill.quantity"
+
+[[binding]]
+name = "game.field.Skill.row"
+kind = "field"
+value = 0x0
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.field.Skill.row"
+
+[[binding]]
+name = "game.field.SkillRow.calcA"
+kind = "field"
+value = 0x1a8
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.field.SkillRow.calcA"
+
+[[binding]]
+name = "game.field.SkillRow.calcB"
+kind = "field"
+value = 0x1b0
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.field.SkillRow.calcB"
+
+[[binding]]
+name = "game.field.SkillRow.costMult"
+kind = "field"
+value = 0x2dc
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.field.SkillRow.costMult"
+
+[[binding]]
+name = "game.field.SkillRow.costAdd"
+kind = "field"
+value = 0x2e0
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.field.SkillRow.costAdd"
+
+[[binding]]
+name = "game.field.SkillRow.lifeFloor"
+kind = "field"
+value = 0x1c8
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.field.SkillRow.lifeFloor"
+
+[[binding]]
+name = "game.field.ItemStatCost.minAccr"
+kind = "field"
+value = 0x28
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.field.ItemStatCost.minAccr"
+
+[[binding]]
+name = "game.field.ItemStatCost.priceMultiply"
+kind = "field"
+value = 0xc
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.field.ItemStatCost.priceMultiply"
+
+[[binding]]
+name = "game.field.ItemStatCost.priceAdd"
+kind = "field"
+value = 0x10
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.field.ItemStatCost.priceAdd"
+
+[[binding]]
+name = "game.field.ItemStatCost.saveAdd"
+kind = "field"
+value = 0x18
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.field.ItemStatCost.saveAdd"
+
+[[binding]]
+name = "game.field.ItemStatCost.saveParamBits"
+kind = "field"
+value = 0x20
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.field.ItemStatCost.saveParamBits"
+
+[[binding]]
+name = "game.field.ItemData.quality"
+kind = "field"
+value = 0x0
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.field.ItemData.quality"
+
+[[binding]]
+name = "game.field.ItemData.flags"
+kind = "field"
+value = 0x18
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.field.ItemData.flags"
+
+[[binding]]
+name = "game.field.ItemData.fileIndex"
+kind = "field"
+value = 0x34
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.field.ItemData.fileIndex"
+
+[[binding]]
+name = "game.field.Inventory.tag"
+kind = "field"
+value = 0x0
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.field.Inventory.tag"
+
+[[binding]]
+name = "game.field.Game.dataCtx"
+kind = "field"
+value = 0x106
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.field.Game.dataCtx"
+
+[[binding]]
+name = "game.field.Game.frame"
+kind = "field"
+value = 0x170
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.field.Game.frame"
+
+[[binding]]
+name = "game.field.BitStream.error"
+kind = "field"
+value = 0x20
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.field.BitStream.error"
+
+[[binding]]
+name = "game.field.BitStream.buffer"
+kind = "field"
+value = 0x0
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.field.BitStream.buffer"
+
+[[binding]]
+name = "game.field.BitStream.bitLen"
+kind = "field"
+value = 0x8
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.field.BitStream.bitLen"
+
+[[binding]]
+name = "game.field.BitStream.byteCursor"
+kind = "field"
+value = 0x10
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.field.BitStream.byteCursor"
+
+[[binding]]
+name = "game.field.BitStream.bitCursor"
+kind = "field"
+value = 0x18
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.field.BitStream.bitCursor"
+
+[[binding]]
+name = "game.fn.ItemBodyLocation"
+kind = "fn"
+rva = 0x36ca10
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.fn.ItemBodyLocation"
+
+[[binding]]
+name = "game.field.TimedStatEffect.stateId"
+kind = "field"
+value = 0x24
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.field.TimedStatEffect.stateId"
+
+[[binding]]
+name = "game.field.TimedStatEffect.level"
+kind = "field"
+value = 0x14
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.field.TimedStatEffect.level"
+
+[[binding]]
+name = "game.field.TimedStatEffect.duration"
+kind = "field"
+value = 0x18
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.field.TimedStatEffect.duration"
+
+[[binding]]
+name = "game.field.TimedStatEffect.skillId"
+kind = "field"
+value = 0x10
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.field.TimedStatEffect.skillId"
+
+[[binding]]
+name = "game.field.MonStats2Row.componentCounts"
+kind = "field"
+value = 0x15
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.field.MonStats2Row.componentCounts"
+
+[[binding]]
+name = "game.field.Property.param"
+kind = "field"
+value = 0x4
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.field.Property.param"
+
+[[binding]]
+name = "game.field.Property.min"
+kind = "field"
+value = 0x8
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.field.Property.min"
+
+[[binding]]
+name = "game.field.Property.max"
+kind = "field"
+value = 0xc
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.field.Property.max"
+
+[[binding]]
+name = "game.field.ItemsRow.maxStack"
+kind = "field"
+value = 0xf0
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.field.ItemsRow.maxStack"
+
+[[binding]]
+name = "game.field.DamageBlock.flags"
+kind = "field"
+value = 0x0
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.field.DamageBlock.flags"
+
+# ── Constants ───────────────────────────────────────────────────────────────
+
+[[binding]]
+name = "game.const.UnitTypePlayer"
+kind = "const"
+value = 0
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.const.UnitTypePlayer"
+
+[[binding]]
+name = "game.const.UnitTypeMonster"
+kind = "const"
+value = 1
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.const.UnitTypeMonster"
+
+[[binding]]
+name = "game.const.UnitTypeItem"
+kind = "const"
+value = 4
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.const.UnitTypeItem"
+
+[[binding]]
+name = "game.const.UnitTypeMissile"
+kind = "const"
+value = 3
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.const.UnitTypeMissile"
+
+[[binding]]
+name = "game.const.UnitTypeMaxForStateSend"
+kind = "const"
+value = 5
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.const.UnitTypeMaxForStateSend"
+
+[[binding]]
+name = "game.const.InventoryTag"
+kind = "const"
+value = 0x1020304
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.const.InventoryTag"
+
+[[binding]]
+name = "game.const.StatListCreateCooldown"
+kind = "const"
+value = 0x8000
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.const.StatListCreateCooldown"
+
+[[binding]]
+name = "game.const.StatListCreateMonsterSection"
+kind = "const"
+value = 0x40
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.const.StatListCreateMonsterSection"
+
+[[binding]]
+name = "game.const.StatListFlagMonsterSection"
+kind = "const"
+value = 0x40
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.const.StatListFlagMonsterSection"
+
+[[binding]]
+name = "game.const.PlayerClassCount"
+kind = "const"
+value = 8
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.const.PlayerClassCount"
+
+[[binding]]
+name = "game.const.StatListFlagExtended"
+kind = "const"
+value = 0x80000000
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.const.StatListFlagExtended"
+
+[[binding]]
+name = "game.const.StatListFlagTracked"
+kind = "const"
+value = 0x100
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.const.StatListFlagTracked"
+
+[[binding]]
+name = "game.const.StatListFlagTrackedMarker"
+kind = "const"
+value = 0x80
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.const.StatListFlagTrackedMarker"
+
+[[binding]]
+name = "game.const.StatListFlagDisabledOrRemoved"
+kind = "const"
+value = 0x2000
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.const.StatListFlagDisabledOrRemoved"
+
+[[binding]]
+name = "game.const.StatListFlagTimed"
+kind = "const"
+value = 0x2
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.const.StatListFlagTimed"
+
+[[binding]]
+name = "game.const.StatListFlagCallbackExpire"
+kind = "const"
+value = 0x8000
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.const.StatListFlagCallbackExpire"
+
+[[binding]]
+name = "game.const.StatListFlagInactive"
+kind = "const"
+value = 0x40000000
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.const.StatListFlagInactive"
+
+[[binding]]
+name = "game.const.StatListFlagSkipDamageRelated"
+kind = "const"
+value = 0x40000000
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.const.StatListFlagSkipDamageRelated"
+
+[[binding]]
+name = "game.const.StatListFlagNeedsRecompute"
+kind = "const"
+value = 0x20000000
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.const.StatListFlagNeedsRecompute"
+
+[[binding]]
+name = "game.const.StatListFlagDeathKeep"
+kind = "const"
+value = 0x181
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.const.StatListFlagDeathKeep"
+
+[[binding]]
+name = "game.const.StatListFlagChargeHolder"
+kind = "const"
+value = 0x40
+groups = ["widestats", "items"]
+evidence_ref = "g04_widestats:game.const.StatListFlagChargeHolder"
+
+[[binding]]
+name = "game.const.EffectTypeImmediate"
+kind = "const"
+value = 14
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.const.EffectTypeImmediate"
+
+[[binding]]
+name = "game.const.MirroredBladesAltMode"
+kind = "const"
+value = 6
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.const.MirroredBladesAltMode"
+
+[[binding]]
+name = "game.const.ItemRepairClassFlag"
+kind = "const"
+value = 0x10
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.const.ItemRepairClassFlag"
+
+[[binding]]
+name = "game.const.ItemRepairExcludedFlag"
+kind = "const"
+value = 0x400000
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.const.ItemRepairExcludedFlag"
+
+[[binding]]
+name = "game.const.ItemQualityMagic"
+kind = "const"
+value = 4
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.const.ItemQualityMagic"
+
+[[binding]]
+name = "game.const.ItemQualitySet"
+kind = "const"
+value = 5
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.const.ItemQualitySet"
+
+[[binding]]
+name = "game.const.ItemQualityRare"
+kind = "const"
+value = 6
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.const.ItemQualityRare"
+
+[[binding]]
+name = "game.const.ItemQualityUnique"
+kind = "const"
+value = 7
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.const.ItemQualityUnique"
+
+[[binding]]
+name = "game.const.ItemQualityCrafted"
+kind = "const"
+value = 8
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.const.ItemQualityCrafted"
+
+[[binding]]
+name = "game.const.ItemTypeSkipSkillPrice"
+kind = "const"
+value = 8
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.const.ItemTypeSkipSkillPrice"
+
+[[binding]]
+name = "game.const.ItemTypeWeapon"
+kind = "const"
+value = 0x2d
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.const.ItemTypeWeapon"
+
+[[binding]]
+name = "game.const.ItemTypeThrowable"
+kind = "const"
+value = 0x30
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.const.ItemTypeThrowable"
+
+[[binding]]
+name = "game.const.EquippedBodyLocCount"
+kind = "const"
+value = 13
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.const.EquippedBodyLocCount"
+
+[[binding]]
+name = "game.const.RepairPriceKind"
+kind = "const"
+value = 3
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.const.RepairPriceKind"
+
+[[binding]]
+name = "game.const.CooldownFrameDivisor"
+kind = "const"
+value = 0x28
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.const.CooldownFrameDivisor"
+
+[[binding]]
+name = "game.const.DefaultLightColor"
+kind = "const"
+value = 0xffffff
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.const.DefaultLightColor"
+
+[[binding]]
+name = "game.const.AddSkillLine97"
+kind = "const"
+value = 0x2f
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.const.AddSkillLine97"
+
+[[binding]]
+name = "game.const.RemoveSkillLine97"
+kind = "const"
+value = 0x31
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.const.RemoveSkillLine97"
+
+[[binding]]
+name = "game.const.StateLifeForMana"
+kind = "const"
+value = 0x72
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.const.StateLifeForMana"
+
+[[binding]]
+name = "game.const.CostWaiverSkillFunc"
+kind = "const"
+value = 0x74
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.const.CostWaiverSkillFunc"
+
+[[binding]]
+name = "game.const.CostWaiverFlag"
+kind = "const"
+value = 8
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.const.CostWaiverFlag"
+
+[[binding]]
+name = "game.const.SkillChargePending"
+kind = "const"
+value = 0x10
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.const.SkillChargePending"
+
+[[binding]]
+name = "game.const.MonsterStatKey"
+kind = "const"
+value = 0x16f00000200
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.const.MonsterStatKey"
+
+[[binding]]
+name = "game.const.MonsterSpawnPacketId"
+kind = "const"
+value = 0xac
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.const.MonsterSpawnPacketId"
+
+[[binding]]
+name = "game.const.MonsterSpawnLengthOffset"
+kind = "const"
+value = 0xc
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.const.MonsterSpawnLengthOffset"
+
+[[binding]]
+name = "game.const.MonsterSpawnMinLength"
+kind = "const"
+value = 0xe
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.const.MonsterSpawnMinLength"
+
+[[binding]]
+name = "game.const.MonsterSpawnMaxLength"
+kind = "const"
+value = 0xf3
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.const.MonsterSpawnMaxLength"
+
+[[binding]]
+name = "game.const.MonsterSpawnClassOffset"
+kind = "const"
+value = 5
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.const.MonsterSpawnClassOffset"
+
+[[binding]]
+name = "game.const.MonsterSpawnClassWidth"
+kind = "const"
+value = 2
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.const.MonsterSpawnClassWidth"
+
+[[binding]]
+name = "game.const.MonsterSpawnHeaderStart"
+kind = "const"
+value = 0xd
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.const.MonsterSpawnHeaderStart"
+
+[[binding]]
+name = "game.const.WideStatSectionMaxRecords"
+kind = "const"
+value = 0x71
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.const.WideStatSectionMaxRecords"
+
+[[binding]]
+name = "game.const.WideStatSectionMaxBytes"
+kind = "const"
+value = 0xf5
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.const.WideStatSectionMaxBytes"
+
+[[binding]]
+name = "game.const.WideStatSectionMaxBits"
+kind = "const"
+value = 0x731
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.const.WideStatSectionMaxBits"
+
+[[binding]]
+name = "game.const.WideStatSectionWriterMargin"
+kind = "const"
+value = 0x70
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.const.WideStatSectionWriterMargin"
+
+[[binding]]
+name = "game.const.BitStreamSize"
+kind = "const"
+value = 0x28
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.const.BitStreamSize"
+
+[[binding]]
+name = "game.const.ItemStatIdBits"
+kind = "const"
+value = 9
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.const.ItemStatIdBits"
+
+[[binding]]
+name = "game.const.ItemStatTerminator"
+kind = "const"
+value = 0x1ff
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.const.ItemStatTerminator"
+
+[[binding]]
+name = "game.const.LegacyItemVersionLimit"
+kind = "const"
+value = 0x5d
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.const.LegacyItemVersionLimit"
+
+[[binding]]
+name = "game.const.ItemNotifyStackRefresh"
+kind = "const"
+value = 0x4000
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.const.ItemNotifyStackRefresh"
+
+[[binding]]
+name = "game.const.ItemStackNotifyFlag"
+kind = "const"
+value = 0x4000
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.const.ItemStackNotifyFlag"
+
+[[binding]]
+name = "game.const.MaxStackQuantity"
+kind = "const"
+value = 0x1ff
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.const.MaxStackQuantity"
+
+[[binding]]
+name = "game.field.StatRenderOut.done"
+kind = "field"
+value = 0x8
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.field.StatRenderOut.done"
+
+# ── Item stat line renderer (1341) ──
+
+[[binding]]
+name = "game.fn.ItemPropertyRangeCollect"
+kind = "fn"
+rva = 0x2daed0
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.fn.ItemPropertyRangeCollect"
+
+[[binding]]
+name = "game.fn.LookupStringByName"
+kind = "fn"
+rva = 0x5f4b90
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.fn.LookupStringByName"
+
+[[binding]]
+name = "game.fn.StringAppendBounded"
+kind = "fn"
+rva = 0x12276a0
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.fn.StringAppendBounded"
+
+[[binding]]
+name = "game.fn.PropertyAssignsStat"
+kind = "fn"
+rva = 0x36a560
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.fn.PropertyAssignsStat"
+
+[[binding]]
+name = "game.fn.PropertyFunction"
+kind = "fn"
+rva = 0x36a630
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.fn.PropertyFunction"
+
+[[binding]]
+name = "game.fn.FormatGroupedRangeLine"
+kind = "fn"
+rva = 0x2db800
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.fn.FormatGroupedRangeLine"
+
+[[binding]]
+name = "game.fn.FormatStatPairLine"
+kind = "fn"
+rva = 0x2d6330
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.fn.FormatStatPairLine"
+
+[[binding]]
+name = "game.fn.ScaleStatDisplayValue"
+kind = "fn"
+rva = 0x2db700
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.fn.ScaleStatDisplayValue"
+
+[[binding]]
+name = "game.fn.StatGroupCheck"
+kind = "fn"
+rva = 0x2dad40
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.fn.StatGroupCheck"
+
+[[binding]]
+name = "game.fn.FormatStatLine"
+kind = "fn"
+rva = 0x2d6520
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.fn.FormatStatLine"
+
+
+[[binding]]
+name = "game.fn.get_data_tables"
+kind = "fn"
+rva = 0x300a90
+groups = []
+evidence_ref = "g04_widestats:game.fn.get_data_tables"
+
+[[binding]]
+name = "game.field.StatRenderOut.count"
+kind = "field"
+value = 0x0
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.field.StatRenderOut.count"
+
+[[binding]]
+name = "game.field.data_tables.stat_order"
+kind = "field"
+value = 0x1278
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.field.data_tables.stat_order"
+
+[[binding]]
+name = "game.field.data_tables.stat_order_count"
+kind = "field"
+value = 0x1280
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.field.data_tables.stat_order_count"
+
+[[binding]]
+name = "game.field.data_tables.itemstatcost_count"
+kind = "field"
+value = 0x1260
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.field.data_tables.itemstatcost_count"
+
+[[binding]]
+name = "game.field.data_tables.layer_shift_word"
+kind = "field"
+value = 0x14d0
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.field.data_tables.layer_shift_word"
+
+[[binding]]
+name = "game.field.StatPropertyRecord.id"
+kind = "field"
+value = 0x0
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.field.StatPropertyRecord.id"
+
+[[binding]]
+name = "game.field.StatPropertyRecord.match"
+kind = "field"
+value = 0x4
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.field.StatPropertyRecord.match"
+
+[[binding]]
+name = "game.field.StatPropertyRecord.min"
+kind = "field"
+value = 0x8
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.field.StatPropertyRecord.min"
+
+[[binding]]
+name = "game.field.StatPropertyRecord.max"
+kind = "field"
+value = 0xc
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.field.StatPropertyRecord.max"
+
+[[binding]]
+name = "game.const.StatRenderOutSize"
+kind = "const"
+value = 0x10
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.const.StatRenderOutSize"
+
+[[binding]]
+name = "game.const.StatRangeTableSize"
+kind = "const"
+value = 0x118
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.const.StatRangeTableSize"
+
+[[binding]]
+name = "game.const.StatPropertyRecordSize"
+kind = "const"
+value = 0x10
+groups = ["widestats"]
+evidence_ref = "g04_widestats:game.const.StatPropertyRecordSize"

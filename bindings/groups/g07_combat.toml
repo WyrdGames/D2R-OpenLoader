@@ -1,0 +1,1536 @@
+# PRIVATE PV-BIND lane G07 (combat) fragment for image key d2r-91923-clean; schema and evidence key in ../README.md.
+# Merge into d2r-91923-clean.toml. Provenance and held-name notes live in bindings/evidence/g07_combat.notes.md.
+
+[[binding]]
+name = "game.fn.add_unit_skill"
+kind = "fn"
+rva = 0x433910
+groups = ["combat"]
+evidence_ref = "g07_combat:game.fn.add_unit_skill"
+
+[[binding]]
+name = "game.fn.apply_owner_follow_up"
+kind = "fn"
+rva = 0x441b10
+groups = ["combat"]
+evidence_ref = "g07_combat:game.fn.apply_owner_follow_up"
+
+[[binding]]
+name = "game.fn.attach_missile_link"
+kind = "fn"
+rva = 0x3394c0
+groups = ["combat"]
+evidence_ref = "g07_combat:game.fn.attach_missile_link"
+
+[[binding]]
+name = "game.fn.cancel_event"
+kind = "fn"
+rva = 0x48cc10
+groups = ["combat"]
+evidence_ref = "g07_combat:game.fn.cancel_event"
+
+[[binding]]
+name = "game.fn.chronicle_build_preview"
+kind = "fn"
+rva = 0x232730
+groups = ["combat"]
+evidence_ref = "g07_combat:game.fn.chronicle_build_preview"
+
+[[binding]]
+name = "game.fn.chronicle_release_preview"
+kind = "fn"
+rva = 0x1508940
+groups = ["combat"]
+evidence_ref = "g07_combat:game.fn.chronicle_release_preview"
+
+[[binding]]
+name = "game.fn.client_complete_landing"
+kind = "fn"
+rva = 0x34d9e0
+groups = ["combat"]
+evidence_ref = "g07_combat:game.fn.client_complete_landing"
+
+[[binding]]
+name = "game.fn.client_missile_context"
+kind = "fn"
+rva = 0x9a7b0
+groups = ["combat"]
+evidence_ref = "g07_combat:game.fn.client_missile_context"
+
+[[binding]]
+name = "game.fn.client_missile_init"
+kind = "fn"
+rva = 0x1bbea0
+groups = ["combat"]
+evidence_ref = "g07_combat:game.fn.client_missile_init"
+
+[[binding]]
+name = "game.fn.client_skill_fail"
+kind = "fn"
+rva = 0x106b70
+groups = ["combat"]
+evidence_ref = "g07_combat:game.fn.client_skill_fail"
+
+[[binding]]
+name = "game.fn.client_skill_target"
+kind = "fn"
+rva = 0x9a570
+groups = ["combat"]
+evidence_ref = "g07_combat:game.fn.client_skill_target"
+
+[[binding]]
+name = "game.fn.context_current"
+kind = "fn"
+rva = 0x8b2d0
+groups = ["combat"]
+evidence_ref = "g07_combat:game.fn.context_current"
+
+[[binding]]
+name = "game.fn.context_data_tables"
+kind = "fn"
+rva = 0x300a90
+groups = ["combat"]
+evidence_ref = "g07_combat:game.fn.context_data_tables"
+
+[[binding]]
+name = "game.fn.context_derive"
+kind = "fn"
+rva = 0x9a480
+groups = ["combat"]
+evidence_ref = "g07_combat:game.fn.context_derive"
+
+[[binding]]
+name = "game.fn.end_death_room_cleanup"
+kind = "fn"
+rva = 0x2ef4d0
+groups = ["combat"]
+evidence_ref = "g07_combat:game.fn.end_death_room_cleanup"
+
+[[binding]]
+name = "game.fn.end_death_unit_cleanup"
+kind = "fn"
+rva = 0x48faa0
+groups = ["combat"]
+evidence_ref = "g07_combat:game.fn.end_death_unit_cleanup"
+
+[[binding]]
+name = "game.fn.eval_missile_calc"
+kind = "fn"
+rva = 0x3b4a90
+groups = ["combat"]
+evidence_ref = "g07_combat:game.fn.eval_missile_calc"
+
+[[binding]]
+name = "game.fn.find_collision_target"
+kind = "fn"
+rva = 0x464b30
+groups = ["combat"]
+evidence_ref = "g07_combat:game.fn.find_collision_target"
+
+[[binding]]
+name = "game.fn.get_missile_record"
+kind = "fn"
+rva = 0x166040
+groups = ["combat"]
+evidence_ref = "g07_combat:game.fn.get_missile_record"
+
+[[binding]]
+name = "game.fn.get_monstats_record"
+kind = "fn"
+rva = 0x976e0
+groups = ["combat"]
+evidence_ref = "g07_combat:game.fn.get_monstats_record"
+
+[[binding]]
+name = "game.fn.get_skill_record"
+kind = "fn"
+rva = 0x97790
+groups = ["combat", "pluginsdk"]
+evidence_ref = "g07_combat:game.fn.get_skill_record"
+
+[[binding]]
+name = "game.fn.get_superunique_record"
+kind = "fn"
+rva = 0x397220
+groups = ["combat"]
+evidence_ref = "g07_combat:game.fn.get_superunique_record"
+
+[[binding]]
+name = "game.fn.item_refresh_preview_stats"
+kind = "fn"
+rva = 0x3d3310
+groups = ["combat"]
+evidence_ref = "g07_combat:game.fn.item_refresh_preview_stats"
+
+[[binding]]
+name = "game.fn.missile_frame"
+kind = "fn"
+rva = 0x3bb0f0
+groups = ["combat"]
+evidence_ref = "g07_combat:game.fn.missile_frame"
+
+[[binding]]
+name = "game.fn.missile_level"
+kind = "fn"
+rva = 0x3bb470
+groups = ["combat"]
+evidence_ref = "g07_combat:game.fn.missile_level"
+
+[[binding]]
+name = "game.fn.missile_lifetime"
+kind = "fn"
+rva = 0x3bb1e0
+groups = ["combat"]
+evidence_ref = "g07_combat:game.fn.missile_lifetime"
+
+[[binding]]
+name = "game.fn.missile_mark_hit"
+kind = "fn"
+rva = 0x381820
+groups = ["combat"]
+evidence_ref = "g07_combat:game.fn.missile_mark_hit"
+
+[[binding]]
+name = "game.fn.missile_owner"
+kind = "fn"
+rva = 0x490300
+groups = ["combat"]
+evidence_ref = "g07_combat:game.fn.missile_owner"
+
+[[binding]]
+name = "game.fn.missile_set_target"
+kind = "fn"
+rva = 0x3be460
+groups = ["combat"]
+evidence_ref = "g07_combat:game.fn.missile_set_target"
+
+[[binding]]
+name = "game.fn.monster_aura_seed"
+kind = "fn"
+rva = 0x38e370
+groups = ["combat"]
+evidence_ref = "g07_combat:game.fn.monster_aura_seed"
+
+[[binding]]
+name = "game.fn.monster_base_id"
+kind = "fn"
+rva = 0x38e3d0
+groups = ["combat"]
+evidence_ref = "g07_combat:game.fn.monster_base_id"
+
+[[binding]]
+name = "game.fn.monster_has_type_flags"
+kind = "fn"
+rva = 0x38e870
+groups = ["combat"]
+evidence_ref = "g07_combat:game.fn.monster_has_type_flags"
+
+[[binding]]
+name = "game.fn.monster_is_bind_immune"
+kind = "fn"
+rva = 0x3af240
+groups = ["combat"]
+evidence_ref = "g07_combat:game.fn.monster_is_bind_immune"
+
+[[binding]]
+name = "game.fn.monster_matches_tier"
+kind = "fn"
+rva = 0x35f010
+groups = ["combat"]
+evidence_ref = "g07_combat:game.fn.monster_matches_tier"
+
+[[binding]]
+name = "game.fn.orig_ApplyAuraEnchanted"
+kind = "fn"
+rva = 0x495cd0
+groups = ["combat"]
+evidence_ref = "g07_combat:game.fn.orig_ApplyAuraEnchanted"
+
+[[binding]]
+name = "game.fn.orig_ApplyBindDemonBoundStats"
+kind = "fn"
+rva = 0x55ec60
+groups = ["combat"]
+evidence_ref = "g07_combat:game.fn.orig_ApplyBindDemonBoundStats"
+
+[[binding]]
+name = "game.fn.orig_ApplyResistanceComponentWithPrimeEvilThreat"
+kind = "fn"
+rva = 0x4523e0
+groups = ["combat"]
+evidence_ref = "g07_combat:game.fn.orig_ApplyResistanceComponentWithPrimeEvilThreat"
+
+[[binding]]
+name = "game.fn.orig_ClientDoHerald"
+kind = "fn"
+rva = 0x1a9690
+groups = ["combat"]
+evidence_ref = "g07_combat:game.fn.orig_ClientDoHerald"
+
+[[binding]]
+name = "game.fn.orig_ClientSkillStartBindDemon"
+kind = "fn"
+rva = 0x213000
+groups = ["combat"]
+evidence_ref = "g07_combat:game.fn.orig_ClientSkillStartBindDemon"
+
+[[binding]]
+name = "game.fn.orig_CreateMirroredUnitInstance"
+kind = "fn"
+rva = 0x769bb0
+groups = ["combat"]
+evidence_ref = "g07_combat:game.fn.orig_CreateMirroredUnitInstance"
+
+[[binding]]
+name = "game.fn.orig_FinalizeMissileLinkSpawn"
+kind = "fn"
+rva = 0x462640
+groups = ["combat"]
+evidence_ref = "g07_combat:game.fn.orig_FinalizeMissileLinkSpawn"
+
+[[binding]]
+name = "game.fn.orig_FormatItemDamageWithChronicleRanges"
+kind = "fn"
+rva = 0x2c0fb0
+groups = ["combat"]
+evidence_ref = "g07_combat:game.fn.orig_FormatItemDamageWithChronicleRanges"
+
+[[binding]]
+name = "game.fn.orig_PrepareBindDemonRules"
+kind = "fn"
+rva = 0x38e7b0
+groups = ["combat"]
+evidence_ref = "g07_combat:game.fn.orig_PrepareBindDemonRules"
+
+[[binding]]
+name = "game.fn.orig_ProcessMonsterSpecialEndDeath"
+kind = "fn"
+rva = 0x4457b0
+groups = ["combat"]
+evidence_ref = "g07_combat:game.fn.orig_ProcessMonsterSpecialEndDeath"
+
+[[binding]]
+name = "game.fn.orig_ProgressClientLeapWithLandingRecovery"
+kind = "fn"
+rva = 0x22ff40
+groups = ["combat"]
+evidence_ref = "g07_combat:game.fn.orig_ProgressClientLeapWithLandingRecovery"
+
+[[binding]]
+name = "game.fn.orig_ReconstructCreatedMissile"
+kind = "fn"
+rva = 0x2159d0
+groups = ["combat"]
+evidence_ref = "g07_combat:game.fn.orig_ReconstructCreatedMissile"
+
+[[binding]]
+name = "game.fn.orig_ScoreAiThink4TargetWithPrimeEvilThreat"
+kind = "fn"
+rva = 0x5cba10
+groups = ["combat"]
+evidence_ref = "g07_combat:game.fn.orig_ScoreAiThink4TargetWithPrimeEvilThreat"
+
+[[binding]]
+name = "game.fn.orig_ScoreBaalTargetWithPrimeEvilThreat"
+kind = "fn"
+rva = 0x5aa430
+groups = ["combat"]
+evidence_ref = "g07_combat:game.fn.orig_ScoreBaalTargetWithPrimeEvilThreat"
+
+[[binding]]
+name = "game.fn.orig_SendDebugMissileUpdateToObservers"
+kind = "fn"
+rva = 0x536cd0
+groups = ["combat"]
+evidence_ref = "g07_combat:game.fn.orig_SendDebugMissileUpdateToObservers"
+
+[[binding]]
+name = "game.fn.orig_ServerSkillDoHexBane"
+kind = "fn"
+rva = 0x552d00
+groups = ["combat"]
+evidence_ref = "g07_combat:game.fn.orig_ServerSkillDoHexBane"
+
+[[binding]]
+name = "game.fn.orig_ServerSkillDoSigilDeath"
+kind = "fn"
+rva = 0x523f70
+groups = ["combat"]
+evidence_ref = "g07_combat:game.fn.orig_ServerSkillDoSigilDeath"
+
+[[binding]]
+name = "game.fn.owner_follow_up"
+kind = "fn"
+rva = 0x4242b0
+groups = ["combat"]
+evidence_ref = "g07_combat:game.fn.owner_follow_up"
+
+[[binding]]
+name = "game.fn.path_set_flags"
+kind = "fn"
+rva = 0x342670
+groups = ["combat"]
+evidence_ref = "g07_combat:game.fn.path_set_flags"
+
+[[binding]]
+name = "game.fn.path_x"
+kind = "fn"
+rva = 0x341a20
+groups = ["combat"]
+evidence_ref = "g07_combat:game.fn.path_x"
+
+[[binding]]
+name = "game.fn.path_y"
+kind = "fn"
+rva = 0x341a30
+groups = ["combat"]
+evidence_ref = "g07_combat:game.fn.path_y"
+
+[[binding]]
+name = "game.fn.room_check_collision"
+kind = "fn"
+rva = 0x364b10
+groups = ["combat"]
+evidence_ref = "g07_combat:game.fn.room_check_collision"
+
+[[binding]]
+name = "game.fn.run_skill_hit_event"
+kind = "fn"
+rva = 0x44d570
+groups = ["combat"]
+evidence_ref = "g07_combat:game.fn.run_skill_hit_event"
+
+[[binding]]
+name = "game.fn.schedule_unit_event"
+kind = "fn"
+rva = 0x48b720
+groups = ["combat"]
+evidence_ref = "g07_combat:game.fn.schedule_unit_event"
+
+[[binding]]
+name = "game.fn.server_skill_target"
+kind = "fn"
+rva = 0x48fe20
+groups = ["combat"]
+evidence_ref = "g07_combat:game.fn.server_skill_target"
+
+[[binding]]
+name = "game.fn.server_skill_target_point"
+kind = "fn"
+rva = 0x432b70
+groups = ["combat"]
+evidence_ref = "g07_combat:game.fn.server_skill_target_point"
+
+[[binding]]
+name = "game.fn.set_active_skill"
+kind = "fn"
+rva = 0x438a70
+groups = ["combat"]
+evidence_ref = "g07_combat:game.fn.set_active_skill"
+
+[[binding]]
+name = "game.fn.set_unit_state"
+kind = "fn"
+rva = 0x3354c0
+groups = ["combat"]
+evidence_ref = "g07_combat:game.fn.set_unit_state"
+
+[[binding]]
+name = "game.fn.set_unit_state_synced"
+kind = "fn"
+rva = 0x3355a0
+groups = ["combat"]
+evidence_ref = "g07_combat:game.fn.set_unit_state_synced"
+
+[[binding]]
+name = "game.fn.spawn_herald_at"
+kind = "fn"
+rva = 0x498810
+groups = ["combat"]
+evidence_ref = "g07_combat:game.fn.spawn_herald_at"
+
+[[binding]]
+name = "game.fn.stat_update_token"
+kind = "fn"
+rva = 0x34a330
+groups = ["combat"]
+evidence_ref = "g07_combat:game.fn.stat_update_token"
+
+[[binding]]
+name = "game.fn.statlist_create"
+kind = "fn"
+rva = 0x2f7300
+groups = ["combat"]
+evidence_ref = "g07_combat:game.fn.statlist_create"
+
+[[binding]]
+name = "game.fn.statlist_detach"
+kind = "fn"
+rva = 0x2f7920
+groups = ["combat"]
+evidence_ref = "g07_combat:game.fn.statlist_detach"
+
+[[binding]]
+name = "game.fn.statlist_find_by_flag"
+kind = "fn"
+rva = 0x2f5810
+groups = ["combat"]
+evidence_ref = "g07_combat:game.fn.statlist_find_by_flag"
+
+[[binding]]
+name = "game.fn.statlist_find_by_state"
+kind = "fn"
+rva = 0x2f5940
+groups = ["combat"]
+evidence_ref = "g07_combat:game.fn.statlist_find_by_state"
+
+[[binding]]
+name = "game.fn.statlist_free"
+kind = "fn"
+rva = 0x2f4180
+groups = ["combat"]
+evidence_ref = "g07_combat:game.fn.statlist_free"
+
+[[binding]]
+name = "game.fn.statlist_set_expire_callback"
+kind = "fn"
+rva = 0x2f7a50
+groups = ["combat"]
+evidence_ref = "g07_combat:game.fn.statlist_set_expire_callback"
+
+[[binding]]
+name = "game.fn.statlist_set_expiry"
+kind = "fn"
+rva = 0x2f7ab0
+groups = ["combat"]
+evidence_ref = "g07_combat:game.fn.statlist_set_expiry"
+
+[[binding]]
+name = "game.fn.statlist_set_state"
+kind = "fn"
+rva = 0x2f72f0
+groups = ["combat"]
+evidence_ref = "g07_combat:game.fn.statlist_set_state"
+
+[[binding]]
+name = "game.fn.unit_can_be_targeted"
+kind = "fn"
+rva = 0x34c730
+groups = ["combat"]
+evidence_ref = "g07_combat:game.fn.unit_can_be_targeted"
+
+[[binding]]
+name = "game.fn.unit_data_context"
+kind = "fn"
+rva = 0x34a0e0
+groups = ["combat"]
+evidence_ref = "g07_combat:game.fn.unit_data_context"
+
+[[binding]]
+name = "game.fn.unit_distance_to"
+kind = "fn"
+rva = 0x596a20
+groups = ["combat"]
+evidence_ref = "g07_combat:game.fn.unit_distance_to"
+
+[[binding]]
+name = "game.fn.unit_room"
+kind = "fn"
+rva = 0x34b440
+groups = ["combat"]
+evidence_ref = "g07_combat:game.fn.unit_room"
+
+[[binding]]
+name = "game.fn.unit_set_action_flag"
+kind = "fn"
+rva = 0x34da20
+groups = ["combat"]
+evidence_ref = "g07_combat:game.fn.unit_set_action_flag"
+
+[[binding]]
+name = "game.fn.unit_statlist"
+kind = "fn"
+rva = 0x34b870
+groups = ["combat"]
+evidence_ref = "g07_combat:game.fn.unit_statlist"
+
+[[binding]]
+name = "game.fn.unit_update_flags"
+kind = "fn"
+rva = 0x490ef0
+groups = ["combat"]
+evidence_ref = "g07_combat:game.fn.unit_update_flags"
+
+[[binding]]
+name = "game.var.calc_function_table"
+kind = "var"
+rva = 0x1d09c50
+groups = ["combat"]
+evidence_ref = "g07_combat:game.var.calc_function_table"
+
+[[binding]]
+name = "game.var.debug_disabled"
+kind = "var"
+rva = 0x2a96102
+groups = ["combat", "console", "noname", "pluginsdk", "ui", "world"]
+evidence_ref = "g07_combat:game.var.debug_disabled"
+
+[[binding]]
+name = "game.var.missile_link_closure_fn"
+kind = "var"
+rva = 0x1d3bf10
+groups = ["combat"]
+evidence_ref = "g07_combat:game.var.missile_link_closure_fn"
+
+[[binding]]
+name = "game.field.collision_ctx.game"
+kind = "field"
+value = 0
+groups = ["combat"]
+evidence_ref = "g07_combat:game.field.collision_ctx.game"
+
+[[binding]]
+name = "game.field.damage_ctx.attacker"
+kind = "field"
+value = 0x10
+groups = ["combat"]
+evidence_ref = "g07_combat:game.field.damage_ctx.attacker"
+
+[[binding]]
+name = "game.field.damage_ctx.defender"
+kind = "field"
+value = 0x18
+groups = ["combat"]
+evidence_ref = "g07_combat:game.field.damage_ctx.defender"
+
+[[binding]]
+name = "game.field.damage_ctx.game"
+kind = "field"
+value = 0
+groups = ["combat"]
+evidence_ref = "g07_combat:game.field.damage_ctx.game"
+
+[[binding]]
+name = "game.field.damage_info.flags"
+kind = "field"
+value = 0
+groups = ["combat"]
+evidence_ref = "g07_combat:game.field.damage_info.flags"
+
+[[binding]]
+name = "game.field.damage_info.flags2"
+kind = "field"
+value = 4
+groups = ["combat"]
+evidence_ref = "g07_combat:game.field.damage_info.flags2"
+
+[[binding]]
+name = "game.field.data_tables.itemstatcost_count"
+kind = "field"
+value = 0x1260
+groups = ["combat"]
+evidence_ref = "g07_combat:game.field.data_tables.itemstatcost_count"
+
+[[binding]]
+name = "game.field.data_tables.remhit_states"
+kind = "field"
+value = 0x300
+groups = ["combat"]
+evidence_ref = "g07_combat:game.field.data_tables.remhit_states"
+
+[[binding]]
+name = "game.field.data_tables.state_count"
+kind = "field"
+value = 0x298
+groups = ["combat"]
+evidence_ref = "g07_combat:game.field.data_tables.state_count"
+
+[[binding]]
+name = "game.field.event.kind"
+kind = "field"
+value = 0
+groups = ["combat"]
+evidence_ref = "g07_combat:game.field.event.kind"
+
+[[binding]]
+name = "game.field.event.next"
+kind = "field"
+value = 0x38
+groups = ["combat"]
+evidence_ref = "g07_combat:game.field.event.next"
+
+[[binding]]
+name = "game.field.event.source_class"
+kind = "field"
+value = 0x20
+groups = ["combat"]
+evidence_ref = "g07_combat:game.field.event.source_class"
+
+[[binding]]
+name = "game.field.event.source_id"
+kind = "field"
+value = 0x1c
+groups = ["combat"]
+evidence_ref = "g07_combat:game.field.event.source_id"
+
+[[binding]]
+name = "game.field.event.state"
+kind = "field"
+value = 0x18
+groups = ["combat"]
+evidence_ref = "g07_combat:game.field.event.state"
+
+[[binding]]
+name = "game.field.game.difficulty"
+kind = "field"
+value = 0x104
+groups = ["combat", "noname"]
+evidence_ref = "g07_combat:game.field.game.difficulty"
+
+[[binding]]
+name = "game.field.game.frame"
+kind = "field"
+value = 0x170
+groups = ["combat"]
+evidence_ref = "g07_combat:game.field.game.frame"
+
+[[binding]]
+name = "game.field.game.game_version"
+kind = "field"
+value = 0x106
+groups = ["combat", "world"]
+evidence_ref = "g07_combat:game.field.game.game_version"
+
+[[binding]]
+name = "game.field.game.herald_tier"
+kind = "field"
+value = 0x1a5c4
+groups = ["combat"]
+evidence_ref = "g07_combat:game.field.game.herald_tier"
+
+[[binding]]
+name = "game.field.game.init_seed"
+kind = "field"
+value = 0x12c
+groups = ["combat"]
+evidence_ref = "g07_combat:game.field.game.init_seed"
+
+[[binding]]
+name = "game.field.item_data.file_index"
+kind = "field"
+value = 0x34
+groups = ["combat", "items"]
+evidence_ref = "g07_combat:game.field.item_data.file_index"
+
+[[binding]]
+name = "game.field.leap.landed"
+kind = "field"
+value = 0x34
+groups = ["combat"]
+evidence_ref = "g07_combat:game.field.leap.landed"
+
+[[binding]]
+name = "game.field.leap.recovery_armed"
+kind = "field"
+value = 0x35
+groups = ["combat"]
+evidence_ref = "g07_combat:game.field.leap.recovery_armed"
+
+[[binding]]
+name = "game.field.link_spawn.missile"
+kind = "field"
+value = 8
+groups = ["combat"]
+evidence_ref = "g07_combat:game.field.link_spawn.missile"
+
+[[binding]]
+name = "game.field.link_spawn.owner"
+kind = "field"
+value = 0x18
+groups = ["combat"]
+evidence_ref = "g07_combat:game.field.link_spawn.owner"
+
+[[binding]]
+name = "game.field.missile_create_params.carried_a"
+kind = "field"
+value = 0x34
+groups = ["combat"]
+evidence_ref = "g07_combat:game.field.missile_create_params.carried_a"
+
+[[binding]]
+name = "game.field.missile_create_params.carried_b"
+kind = "field"
+value = 0x38
+groups = ["combat"]
+evidence_ref = "g07_combat:game.field.missile_create_params.carried_b"
+
+[[binding]]
+name = "game.field.missile_data.carried_a"
+kind = "field"
+value = 0x30
+groups = ["combat"]
+evidence_ref = "g07_combat:game.field.missile_data.carried_a"
+
+[[binding]]
+name = "game.field.missile_data.carried_b"
+kind = "field"
+value = 0x34
+groups = ["combat"]
+evidence_ref = "g07_combat:game.field.missile_data.carried_b"
+
+[[binding]]
+name = "game.field.missile_data.chain_key"
+kind = "field"
+value = 6
+groups = ["combat"]
+evidence_ref = "g07_combat:game.field.missile_data.chain_key"
+
+[[binding]]
+name = "game.field.missile_data.flags"
+kind = "field"
+value = 0x1c
+groups = ["combat"]
+evidence_ref = "g07_combat:game.field.missile_data.flags"
+
+[[binding]]
+name = "game.field.missile_data.flags2"
+kind = "field"
+value = 0x30
+groups = ["combat"]
+evidence_ref = "g07_combat:game.field.missile_data.flags2"
+
+[[binding]]
+name = "game.field.missile_data.level"
+kind = "field"
+value = 0xe
+groups = ["combat"]
+evidence_ref = "g07_combat:game.field.missile_data.level"
+
+[[binding]]
+name = "game.field.missile_data.life_total"
+kind = "field"
+value = 0x10
+groups = ["combat"]
+evidence_ref = "g07_combat:game.field.missile_data.life_total"
+
+[[binding]]
+name = "game.field.missile_data.life_value"
+kind = "field"
+value = 0x14
+groups = ["combat"]
+evidence_ref = "g07_combat:game.field.missile_data.life_value"
+
+[[binding]]
+name = "game.field.missile_data.link_id"
+kind = "field"
+value = 0x2c
+groups = ["combat"]
+evidence_ref = "g07_combat:game.field.missile_data.link_id"
+
+[[binding]]
+name = "game.field.missile_data.link_kind"
+kind = "field"
+value = 0x28
+groups = ["combat"]
+evidence_ref = "g07_combat:game.field.missile_data.link_kind"
+
+[[binding]]
+name = "game.field.missile_data.skill_id"
+kind = "field"
+value = 0xc
+groups = ["combat"]
+evidence_ref = "g07_combat:game.field.missile_data.skill_id"
+
+[[binding]]
+name = "game.field.missile_data.state_flags"
+kind = "field"
+value = 0x40
+groups = ["combat"]
+evidence_ref = "g07_combat:game.field.missile_data.state_flags"
+
+[[binding]]
+name = "game.field.missile_data.trail_multiplier"
+kind = "field"
+value = 0x34
+groups = ["combat"]
+evidence_ref = "g07_combat:game.field.missile_data.trail_multiplier"
+
+[[binding]]
+name = "game.field.missile_record.bonus_calc"
+kind = "field"
+value = 0xb4
+groups = ["combat"]
+evidence_ref = "g07_combat:game.field.missile_record.bonus_calc"
+
+[[binding]]
+name = "game.field.missile_record.burst_frame"
+kind = "field"
+value = 0x8c
+groups = ["combat"]
+evidence_ref = "g07_combat:game.field.missile_record.burst_frame"
+
+[[binding]]
+name = "game.field.missile_record.burst_missile"
+kind = "field"
+value = 0x44
+groups = ["combat"]
+evidence_ref = "g07_combat:game.field.missile_record.burst_missile"
+
+[[binding]]
+name = "game.field.missile_record.damage_flags"
+kind = "field"
+value = 0xd0
+groups = ["combat"]
+evidence_ref = "g07_combat:game.field.missile_record.damage_flags"
+
+[[binding]]
+name = "game.field.missile_record.damage_flags2"
+kind = "field"
+value = 0xd4
+groups = ["combat"]
+evidence_ref = "g07_combat:game.field.missile_record.damage_flags2"
+
+[[binding]]
+name = "game.field.missile_record.herald_calc"
+kind = "field"
+value = 0xac
+groups = ["combat"]
+evidence_ref = "g07_combat:game.field.missile_record.herald_calc"
+
+[[binding]]
+name = "game.field.missile_record.herald_tier_override"
+kind = "field"
+value = 0x78
+groups = ["combat"]
+evidence_ref = "g07_combat:game.field.missile_record.herald_tier_override"
+
+[[binding]]
+name = "game.field.missile_record.link_calc"
+kind = "field"
+value = 0xa8
+groups = ["combat"]
+evidence_ref = "g07_combat:game.field.missile_record.link_calc"
+
+[[binding]]
+name = "game.field.missile_record.owner_follow_up"
+kind = "field"
+value = 0x9c
+groups = ["combat"]
+evidence_ref = "g07_combat:game.field.missile_record.owner_follow_up"
+
+[[binding]]
+name = "game.field.missile_record.trail_calc"
+kind = "field"
+value = 0xa8
+groups = ["combat"]
+evidence_ref = "g07_combat:game.field.missile_record.trail_calc"
+
+[[binding]]
+name = "game.field.missile_record.trail_count"
+kind = "field"
+value = 0x88
+groups = ["combat"]
+evidence_ref = "g07_combat:game.field.missile_record.trail_count"
+
+[[binding]]
+name = "game.field.missile_record.trail_missile"
+kind = "field"
+value = 0x42
+groups = ["combat"]
+evidence_ref = "g07_combat:game.field.missile_record.trail_missile"
+
+[[binding]]
+name = "game.field.monstats_record.monpet_link"
+kind = "field"
+value = 0x60
+groups = ["combat"]
+evidence_ref = "g07_combat:game.field.monstats_record.monpet_link"
+
+[[binding]]
+name = "game.field.monstats_record.monstats_flags"
+kind = "field"
+value = 0x3c
+groups = ["combat"]
+evidence_ref = "g07_combat:game.field.monstats_record.monstats_flags"
+
+[[binding]]
+name = "game.field.monstats_record.special_end_death"
+kind = "field"
+value = 0x1f8
+groups = ["combat"]
+evidence_ref = "g07_combat:game.field.monstats_record.special_end_death"
+
+[[binding]]
+name = "game.field.monstats_record.threat_range"
+kind = "field"
+value = 0x8d
+groups = ["combat"]
+evidence_ref = "g07_combat:game.field.monstats_record.threat_range"
+
+[[binding]]
+name = "game.field.monster_data.fixed_tier"
+kind = "field"
+value = 0x78
+groups = ["combat"]
+evidence_ref = "g07_combat:game.field.monster_data.fixed_tier"
+
+[[binding]]
+name = "game.field.monster_data.fixed_tier_set"
+kind = "field"
+value = 0x70
+groups = ["combat"]
+evidence_ref = "g07_combat:game.field.monster_data.fixed_tier_set"
+
+[[binding]]
+name = "game.field.monster_data.modifier_ids"
+kind = "field"
+value = 0x20
+groups = ["combat"]
+evidence_ref = "g07_combat:game.field.monster_data.modifier_ids"
+
+[[binding]]
+name = "game.field.monster_data.superunique_id"
+kind = "field"
+value = 0x2a
+groups = ["combat"]
+evidence_ref = "g07_combat:game.field.monster_data.superunique_id"
+
+[[binding]]
+name = "game.field.monster_data.type_flags"
+kind = "field"
+value = 0x1a
+groups = ["combat"]
+evidence_ref = "g07_combat:game.field.monster_data.type_flags"
+
+[[binding]]
+name = "game.field.resist_component.value"
+kind = "field"
+value = 0
+groups = ["combat"]
+evidence_ref = "g07_combat:game.field.resist_component.value"
+
+[[binding]]
+name = "game.field.skill_record.server_missile"
+kind = "field"
+value = 0x68
+groups = ["combat"]
+evidence_ref = "g07_combat:game.field.skill_record.server_missile"
+
+[[binding]]
+name = "game.field.skill_record.state_id"
+kind = "field"
+value = 0xa0
+groups = ["combat"]
+evidence_ref = "g07_combat:game.field.skill_record.state_id"
+
+[[binding]]
+name = "game.field.superunique_record.monpet_link"
+kind = "field"
+value = 4
+groups = ["combat"]
+evidence_ref = "g07_combat:game.field.superunique_record.monpet_link"
+
+[[binding]]
+name = "game.field.unit.class_id"
+kind = "field"
+value = 4
+groups = ["combat", "tables"]
+evidence_ref = "g07_combat:game.field.unit.class_id"
+
+[[binding]]
+name = "game.field.unit.client_owner_key"
+kind = "field"
+value = 0x12c
+groups = ["combat"]
+evidence_ref = "g07_combat:game.field.unit.client_owner_key"
+
+[[binding]]
+name = "game.field.unit.events"
+kind = "field"
+value = 0x148
+groups = ["combat"]
+evidence_ref = "g07_combat:game.field.unit.events"
+
+# Combat binds the first unit flags dword; items needs the second one under its own name (see bindings/evidence/g08_items.findings.md finding 5).
+[[binding]]
+name = "game.field.unit.flags"
+kind = "field"
+value = 0x124
+groups = ["combat", "widestats"]
+evidence_ref = "g07_combat:game.field.unit.flags"
+
+[[binding]]
+name = "game.field.unit.game_version"
+kind = "field"
+value = 0x1bd
+groups = ["combat"]
+evidence_ref = "g07_combat:game.field.unit.game_version"
+
+[[binding]]
+name = "game.field.unit.instance_key"
+kind = "field"
+value = 0xd8
+groups = ["combat", "world"]
+evidence_ref = "g07_combat:game.field.unit.instance_key"
+
+[[binding]]
+name = "game.field.unit.owner_id"
+kind = "field"
+value = 0xec
+groups = ["combat"]
+evidence_ref = "g07_combat:game.field.unit.owner_id"
+
+[[binding]]
+name = "game.field.unit.owner_kind"
+kind = "field"
+value = 0xe8
+groups = ["combat"]
+evidence_ref = "g07_combat:game.field.unit.owner_kind"
+
+[[binding]]
+name = "game.field.unit.path"
+kind = "field"
+value = 0x38
+groups = ["combat"]
+evidence_ref = "g07_combat:game.field.unit.path"
+
+[[binding]]
+name = "game.field.unit.state_set"
+kind = "field"
+value = 0x88
+groups = ["combat"]
+evidence_ref = "g07_combat:game.field.unit.state_set"
+
+[[binding]]
+name = "game.const.action_flag_channel"
+kind = "const"
+value = 8
+groups = ["combat"]
+evidence_ref = "g07_combat:game.const.action_flag_channel"
+
+[[binding]]
+name = "game.const.collision_mask_trail"
+kind = "const"
+value = 4
+groups = ["combat"]
+evidence_ref = "g07_combat:game.const.collision_mask_trail"
+
+[[binding]]
+name = "game.const.damage_flag_bonus_hit"
+kind = "const"
+value = 0x40
+groups = ["combat"]
+evidence_ref = "g07_combat:game.const.damage_flag_bonus_hit"
+
+[[binding]]
+name = "game.const.damage_text_capacity"
+kind = "const"
+value = 0x400
+groups = ["combat"]
+evidence_ref = "g07_combat:game.const.damage_text_capacity"
+
+[[binding]]
+name = "game.const.event_statlist_expire"
+kind = "const"
+value = 0xc
+groups = ["combat"]
+evidence_ref = "g07_combat:game.const.event_statlist_expire"
+
+[[binding]]
+name = "game.const.item_flag_chronicle_excluded"
+kind = "const"
+value = 0x4000000
+groups = ["combat"]
+evidence_ref = "g07_combat:game.const.item_flag_chronicle_excluded"
+
+[[binding]]
+name = "game.const.item_flag_chronicle_preview"
+kind = "const"
+value = 0x80000000
+groups = ["combat", "items"]
+evidence_ref = "g07_combat:game.const.item_flag_chronicle_preview"
+
+[[binding]]
+name = "game.const.item_flag_range_variant"
+kind = "const"
+value = 0x10000000
+groups = ["combat"]
+evidence_ref = "g07_combat:game.const.item_flag_range_variant"
+
+[[binding]]
+name = "game.const.item_quality_set"
+kind = "const"
+value = 5
+groups = ["combat", "items", "noname"]
+evidence_ref = "g07_combat:game.const.item_quality_set"
+
+[[binding]]
+name = "game.const.item_quality_unique"
+kind = "const"
+value = 7
+groups = ["combat", "items", "noname"]
+evidence_ref = "g07_combat:game.const.item_quality_unique"
+
+[[binding]]
+name = "game.const.max_state_count"
+kind = "const"
+value = 0x8000
+groups = ["combat"]
+evidence_ref = "g07_combat:game.const.max_state_count"
+
+[[binding]]
+name = "game.const.missile_create_default"
+kind = "const"
+value = 1
+groups = ["combat"]
+evidence_ref = "g07_combat:game.const.missile_create_default"
+
+[[binding]]
+name = "game.const.missile_create_trail"
+kind = "const"
+value = 0x2003
+groups = ["combat"]
+evidence_ref = "g07_combat:game.const.missile_create_trail"
+
+[[binding]]
+name = "game.const.missile_flag_bonus_enabled"
+kind = "const"
+value = 4
+groups = ["combat"]
+evidence_ref = "g07_combat:game.const.missile_flag_bonus_enabled"
+
+[[binding]]
+name = "game.const.missile_flag_first_hit_done"
+kind = "const"
+value = 4
+groups = ["combat"]
+evidence_ref = "g07_combat:game.const.missile_flag_first_hit_done"
+
+[[binding]]
+name = "game.const.missile_flag_follow_up_done"
+kind = "const"
+value = 0x10
+groups = ["combat"]
+evidence_ref = "g07_combat:game.const.missile_flag_follow_up_done"
+
+[[binding]]
+name = "game.const.missile_flag_has_link"
+kind = "const"
+value = 8
+groups = ["combat"]
+evidence_ref = "g07_combat:game.const.missile_flag_has_link"
+
+[[binding]]
+name = "game.const.missile_link_kind"
+kind = "const"
+value = 0xe6
+groups = ["combat"]
+evidence_ref = "g07_combat:game.const.missile_link_kind"
+
+[[binding]]
+name = "game.const.missile_state_follow_up_blocked"
+kind = "const"
+value = 0x40000
+groups = ["combat"]
+evidence_ref = "g07_combat:game.const.missile_state_follow_up_blocked"
+
+[[binding]]
+name = "game.const.monpet_link_none"
+kind = "const"
+value = 0x7fff
+groups = ["combat"]
+evidence_ref = "g07_combat:game.const.monpet_link_none"
+
+[[binding]]
+name = "game.const.monstats_flag_prime_evil"
+kind = "const"
+value = 0x80
+groups = ["combat"]
+evidence_ref = "g07_combat:game.const.monstats_flag_prime_evil"
+
+[[binding]]
+name = "game.const.monster_flag_bind_rules"
+kind = "const"
+value = 0x800
+groups = ["combat"]
+evidence_ref = "g07_combat:game.const.monster_flag_bind_rules"
+
+[[binding]]
+name = "game.const.monster_flag_champion"
+kind = "const"
+value = 4
+groups = ["combat"]
+evidence_ref = "g07_combat:game.const.monster_flag_champion"
+
+[[binding]]
+name = "game.const.monster_flag_minion"
+kind = "const"
+value = 0x10
+groups = ["combat"]
+evidence_ref = "g07_combat:game.const.monster_flag_minion"
+
+[[binding]]
+name = "game.const.monster_flag_rank_a"
+kind = "const"
+value = 0x200
+groups = ["combat"]
+evidence_ref = "g07_combat:game.const.monster_flag_rank_a"
+
+[[binding]]
+name = "game.const.monster_flag_rank_b"
+kind = "const"
+value = 0x400
+groups = ["combat"]
+evidence_ref = "g07_combat:game.const.monster_flag_rank_b"
+
+[[binding]]
+name = "game.const.monster_flag_superunique"
+kind = "const"
+value = 2
+groups = ["combat"]
+evidence_ref = "g07_combat:game.const.monster_flag_superunique"
+
+[[binding]]
+name = "game.const.monster_flag_unique"
+kind = "const"
+value = 8
+groups = ["combat"]
+evidence_ref = "g07_combat:game.const.monster_flag_unique"
+
+[[binding]]
+name = "game.const.monster_flags_unbindable"
+kind = "const"
+value = 0x600
+groups = ["combat"]
+evidence_ref = "g07_combat:game.const.monster_flags_unbindable"
+
+[[binding]]
+name = "game.const.monumod_aura_enchanted"
+kind = "const"
+value = 0x1e
+groups = ["combat"]
+evidence_ref = "g07_combat:game.const.monumod_aura_enchanted"
+
+[[binding]]
+name = "game.const.path_flag_client_herald"
+kind = "const"
+value = 0x1000
+groups = ["combat"]
+evidence_ref = "g07_combat:game.const.path_flag_client_herald"
+
+[[binding]]
+name = "game.const.player_mode_dead"
+kind = "const"
+value = 0x11
+groups = ["combat", "network"]
+evidence_ref = "g07_combat:game.const.player_mode_dead"
+
+[[binding]]
+name = "game.const.player_mode_death"
+kind = "const"
+value = 0
+groups = ["combat"]
+evidence_ref = "g07_combat:game.const.player_mode_death"
+
+[[binding]]
+name = "game.const.seed_increment"
+kind = "const"
+value = 0x29a
+groups = ["combat"]
+evidence_ref = "g07_combat:game.const.seed_increment"
+
+[[binding]]
+name = "game.const.seed_multiplier"
+kind = "const"
+value = 0x6ac690c5
+groups = ["combat", "other", "world"]
+evidence_ref = "g07_combat:game.const.seed_multiplier"
+
+[[binding]]
+name = "game.const.skill_event_hit"
+kind = "const"
+value = 0xf
+groups = ["combat"]
+evidence_ref = "g07_combat:game.const.skill_event_hit"
+
+[[binding]]
+name = "game.const.skill_fail_reason_bind"
+kind = "const"
+value = 0x14
+groups = ["combat"]
+evidence_ref = "g07_combat:game.const.skill_fail_reason_bind"
+
+[[binding]]
+name = "game.const.special_end_death_kind3"
+kind = "const"
+value = 3
+groups = ["combat"]
+evidence_ref = "g07_combat:game.const.special_end_death_kind3"
+
+[[binding]]
+name = "game.const.stat_aura"
+kind = "const"
+value = 0x97
+groups = ["combat"]
+evidence_ref = "g07_combat:game.const.stat_aura"
+
+[[binding]]
+name = "game.const.stat_bind_refreshes"
+kind = "const"
+value = 0x16b
+groups = ["combat"]
+evidence_ref = "g07_combat:game.const.stat_bind_refreshes"
+
+[[binding]]
+name = "game.const.stat_bound_skill"
+kind = "const"
+value = 0x15e
+groups = ["combat"]
+evidence_ref = "g07_combat:game.const.stat_bound_skill"
+
+[[binding]]
+name = "game.const.stat_bound_target"
+kind = "const"
+value = 0x54
+groups = ["combat"]
+evidence_ref = "g07_combat:game.const.stat_bound_target"
+
+[[binding]]
+name = "game.const.stat_change_kind"
+kind = "const"
+value = 2
+groups = ["combat"]
+evidence_ref = "g07_combat:game.const.stat_change_kind"
+
+[[binding]]
+name = "game.const.stat_change_mode"
+kind = "const"
+value = 2
+groups = ["combat"]
+evidence_ref = "g07_combat:game.const.stat_change_mode"
+
+[[binding]]
+name = "game.const.stat_level"
+kind = "const"
+value = 0xc
+groups = ["combat", "pluginsdk"]
+evidence_ref = "g07_combat:game.const.stat_level"
+
+[[binding]]
+name = "game.const.stat_life"
+kind = "const"
+value = 6
+groups = ["combat", "network"]
+evidence_ref = "g07_combat:game.const.stat_life"
+
+[[binding]]
+name = "game.const.stat_max_life"
+kind = "const"
+value = 7
+groups = ["combat"]
+evidence_ref = "g07_combat:game.const.stat_max_life"
+
+[[binding]]
+name = "game.const.stat_tether_id"
+kind = "const"
+value = 0x162
+groups = ["combat"]
+evidence_ref = "g07_combat:game.const.stat_tether_id"
+
+[[binding]]
+name = "game.const.stat_tether_kind"
+kind = "const"
+value = 0x161
+groups = ["combat"]
+evidence_ref = "g07_combat:game.const.stat_tether_kind"
+
+[[binding]]
+name = "game.const.stat_threat"
+kind = "const"
+value = 0x54
+groups = ["combat"]
+evidence_ref = "g07_combat:game.const.stat_threat"
+
+[[binding]]
+name = "game.const.state_bind_demon"
+kind = "const"
+value = 0xd8
+groups = ["combat"]
+evidence_ref = "g07_combat:game.const.state_bind_demon"
+
+[[binding]]
+name = "game.const.state_prime_evil_threat"
+kind = "const"
+value = 0xe7
+groups = ["combat"]
+evidence_ref = "g07_combat:game.const.state_prime_evil_threat"
+
+[[binding]]
+name = "game.const.statlist_attach_mode"
+kind = "const"
+value = 1
+groups = ["combat"]
+evidence_ref = "g07_combat:game.const.statlist_attach_mode"
+
+[[binding]]
+name = "game.const.statlist_flag_aura"
+kind = "const"
+value = 0x10000
+groups = ["combat"]
+evidence_ref = "g07_combat:game.const.statlist_flag_aura"
+
+[[binding]]
+name = "game.const.statlist_kind_plain"
+kind = "const"
+value = 0
+groups = ["combat"]
+evidence_ref = "g07_combat:game.const.statlist_kind_plain"
+
+[[binding]]
+name = "game.const.statlist_kind_timed"
+kind = "const"
+value = 2
+groups = ["combat"]
+evidence_ref = "g07_combat:game.const.statlist_kind_timed"
+
+[[binding]]
+name = "game.const.tier_query_kind"
+kind = "const"
+value = 6
+groups = ["combat"]
+evidence_ref = "g07_combat:game.const.tier_query_kind"
+
+[[binding]]
+name = "game.const.unit_flag_channel_refresh"
+kind = "const"
+value = 0x800
+groups = ["combat"]
+evidence_ref = "g07_combat:game.const.unit_flag_channel_refresh"
+
+[[binding]]
+name = "game.const.unit_flag_skill_aborted"
+kind = "const"
+value = 0x40
+groups = ["combat"]
+evidence_ref = "g07_combat:game.const.unit_flag_skill_aborted"
+
+[[binding]]
+name = "game.const.unit_flag_threat_excluded"
+kind = "const"
+value = 0x10000
+groups = ["combat"]
+evidence_ref = "g07_combat:game.const.unit_flag_threat_excluded"
+
+[[binding]]
+name = "game.const.unit_kind_missile"
+kind = "const"
+value = 3
+groups = ["combat"]
+evidence_ref = "g07_combat:game.const.unit_kind_missile"
+
+[[binding]]
+name = "game.const.unit_kind_monster"
+kind = "const"
+value = 1
+groups = ["combat", "pluginsdk"]
+evidence_ref = "g07_combat:game.const.unit_kind_monster"

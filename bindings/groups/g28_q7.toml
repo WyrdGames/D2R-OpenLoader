@@ -1,0 +1,189 @@
+# G28 Q7 placeholders (P1 encounter hooks, P2 boot/title hooks): the game routines and fields the vanilla bodies of
+# compat 1111, 1117, 1145, 1146, 1147, 1164, 1165, 112, 113, 121 and 130 forward to (specs q7-p1-encounter.md,
+# q7-placeholders.md). game.field.level_entry.activation_count stays unbound: the image cannot prove it.
+
+[[binding]]
+name = "game.fn.broadcast_to_clients"
+kind = "fn"
+rva = 0x4f2390
+groups = ["noname"]
+evidence_ref = "g28_q7:game.fn.broadcast_to_clients"
+
+[[binding]]
+name = "game.fn.room_level_id"
+kind = "fn"
+rva = 0x2efc10
+groups = ["noname"]
+evidence_ref = "g28_q7:game.fn.room_level_id"
+
+[[binding]]
+name = "game.fn.room_level_id_drlg"
+kind = "fn"
+rva = 0x2efd00
+groups = ["noname"]
+evidence_ref = "g28_q7:game.fn.room_level_id_drlg"
+
+[[binding]]
+name = "game.fn.spawn_monster_minions"
+kind = "fn"
+rva = 0x4944c0
+groups = ["noname"]
+evidence_ref = "g28_q7:game.fn.spawn_monster_minions"
+
+[[binding]]
+name = "game.fn.monster_treasure_class"
+kind = "fn"
+rva = 0x447070
+groups = ["noname"]
+evidence_ref = "g28_q7:game.fn.monster_treasure_class"
+
+[[binding]]
+name = "game.fn.apply_monster_tier"
+kind = "fn"
+rva = 0x49c420
+groups = ["noname"]
+evidence_ref = "g28_q7:game.fn.apply_monster_tier"
+
+[[binding]]
+name = "game.fn.roll_monster_modifiers"
+kind = "fn"
+rva = 0x49e160
+groups = ["noname"]
+evidence_ref = "g28_q7:game.fn.roll_monster_modifiers"
+
+[[binding]]
+name = "game.fn.assign_monster_modifier"
+kind = "fn"
+rva = 0x4995e0
+groups = ["noname"]
+evidence_ref = "g28_q7:game.fn.assign_monster_modifier"
+
+[[binding]]
+name = "game.field.level_table"
+kind = "field"
+value = 0x1d0
+groups = ["noname"]
+evidence = "game image: the room population routine 0x50acf0 loads rcx = [game+0x1d0], edx = room level id (0x2efc10) and calls 0x508740 (movsxd rax,edx; mov rax,[rcx+rax*8]; ret); at least six more sites in 0x489000-0x48a000 load [reg+0x1d0] the same way before calling 0x508740"
+
+[[binding]]
+name = "game.fn.label_set_text"
+kind = "fn"
+rva = 0x86dd50
+groups = ["noname"]
+evidence_ref = "g28_q7:game.fn.label_set_text"
+
+[[binding]]
+name = "game.fn.register_input_handler"
+kind = "fn"
+rva = 0xb5e10
+groups = ["noname"]
+evidence_ref = "g28_q7:game.fn.register_input_handler"
+
+[[binding]]
+name = "game.fn.enumerate_language_pack"
+kind = "fn"
+rva = 0x2ee210
+groups = ["noname"]
+evidence_ref = "g28_q7:game.fn.enumerate_language_pack"
+
+# P3 forward targets (q7-placeholders.md section 6.6, plus 222's logger).
+
+[[binding]]
+name = "game.fn.keybind_panel_build_list"
+kind = "fn"
+rva = 0x14d2390
+groups = ["noname"]
+evidence_ref = "g28_q7:game.fn.keybind_panel_build_list"
+
+[[binding]]
+name = "game.fn.keybind_panel_on_message"
+kind = "fn"
+rva = 0x14d29a0
+groups = ["noname"]
+evidence_ref = "g28_q7:game.fn.keybind_panel_on_message"
+
+[[binding]]
+name = "game.fn.keybind_assign"
+kind = "fn"
+rva = 0x11f860
+groups = ["noname"]
+evidence_ref = "g28_q7:game.fn.keybind_assign"
+
+[[binding]]
+name = "game.fn.keybind_clear"
+kind = "fn"
+rva = 0x11dff0
+groups = ["noname"]
+evidence_ref = "g28_q7:game.fn.keybind_clear"
+
+[[binding]]
+name = "game.fn.keybind_action_name"
+kind = "fn"
+rva = 0x14d6860
+groups = ["noname"]
+evidence_ref = "g28_q7:game.fn.keybind_action_name"
+
+[[binding]]
+name = "game.fn.keybind_key_text"
+kind = "fn"
+rva = 0x11e500
+groups = ["noname"]
+evidence_ref = "g28_q7:game.fn.keybind_key_text"
+
+[[binding]]
+name = "game.fn.keybind_is_bound"
+kind = "fn"
+rva = 0x11e450
+groups = ["noname"]
+evidence_ref = "g28_q7:game.fn.keybind_is_bound"
+
+[[binding]]
+name = "game.fn.net_client_session_start"
+kind = "fn"
+rva = 0x64b3d0
+groups = ["noname"]
+evidence_ref = "g28_q7:game.fn.net_client_session_start"
+
+[[binding]]
+name = "game.fn.mp_panel_refresh_password"
+kind = "fn"
+rva = 0x1473830
+groups = ["noname"]
+evidence_ref = "g28_q7:game.fn.mp_panel_refresh_password"
+
+[[binding]]
+name = "game.fn.mp_panel_on_message"
+kind = "fn"
+rva = 0x1470d10
+groups = ["noname"]
+evidence_ref = "g28_q7:game.fn.mp_panel_on_message"
+
+[[binding]]
+name = "game.fn.mp_panel_build_text"
+kind = "fn"
+rva = 0x14751e0
+groups = ["noname"]
+evidence_ref = "g28_q7:game.fn.mp_panel_build_text"
+
+[[binding]]
+name = "game.fn.net_address_to_text"
+kind = "fn"
+rva = 0xd282d0
+groups = ["noname"]
+evidence_ref = "g28_q7:game.fn.net_address_to_text"
+
+[[binding]]
+name = "game.fn.log_message"
+kind = "fn"
+rva = 0x123b050
+groups = ["noname"]
+evidence_ref = "g28_q7:game.fn.log_message"
+
+# P3 release additions.
+
+[[binding]]
+name = "game.const.server_manager.start_listener_slot"
+kind = "const"
+value = 0x0
+groups = ["noname"]
+evidence_ref = "g28_q7:game.const.server_manager.start_listener_slot"

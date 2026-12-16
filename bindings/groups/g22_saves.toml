@@ -1,0 +1,580 @@
+# PV-BIND group G05 (saves): the names the compat saves group (D2R-OpenLoader compat-saves 1e0d654) reads.
+# New values come from read-only static reading of the d2r-91923-clean game image and the d2rAI-toolkit knowledge files.
+# Import numbers (#nnnn) are the game image import table of D2RCore ordinals (game_d2rcore_imports.tsv); no D2RCore
+# code or data was read.
+# Names already bound by other groups are repeated here with the same value so merge_groups.py adds "saves" to them.
+
+schema = "olp-bindings/1"
+
+[image]
+key = "d2r-91923-clean"
+time_date_stamp = 0x69a774a9
+size_of_image = 0x03e79000
+image_base = 0x140000000
+
+[[binding]]
+name = "game.fn.bit_writer_write"
+kind = "fn"
+rva = 0xa1b710
+groups = ["saves"]
+evidence = "toolkit address notes 'bit writer init / write / bytes used' row; game image static: FUN 0xa1b710(writer, value, bits) ORs value LSB-first into the byte cursor, and on overflow sets the dword at writer+0x20 (game.field.BitStream.error) and returns; returns nothing, so compat's int32 result is garbage and must not be read"
+
+[[binding]]
+name = "game.fn.shared_stash_tab_count"
+kind = "fn"
+rva = 0x388c70
+groups = ["saves"]
+evidence = "toolkit address notes 'shared-stash tab count' row; game image static: FUN 0x388c70() returns (launch value +0xc96 > 0 ? value + 3 : 3) + (2 when the edition byte +0x9cf is 3, RotW) + FUN 0x1380a00(): the game's total tab count, not the raw launch field"
+
+[[binding]]
+name = "game.fn.client_reset_save_streams"
+kind = "fn"
+rva = 0x486190
+groups = ["saves"]
+evidence = "game image static: the game's own save processor FUN 0x52e910 and its caller FUN 0x41df40 end every failure with free unit (0x48faa0), *out = 0, then FUN 0x486190(client, 0); with a null unit it clears the client's player-unit link (client+0x278). Arg 2 is a unit pointer (null clears), 64-bit. The stream-vector reset is a different function, FUN 0x484b00(client): it frees each stream, zeroes client+0x288 and clears flag 0x10 at client+0x4e0"
+
+[[binding]]
+name = "game.field.client.save_streams"
+kind = "field"
+value = 0x280
+groups = ["saves"]
+evidence = "game image static: stream getters FUN 0x484fe0(client, i) and FUN 0x485070(client, i) index the vector data pointer at client+0x280; FUN 0x484b00 frees it"
+
+[[binding]]
+name = "game.field.client.save_stream_count"
+kind = "field"
+value = 0x288
+groups = ["saves"]
+evidence = "game image static: FUN 0x484fe0/0x485070 bound-check i against the u64 at client+0x288 (vector size; capacity at +0x290 with bit 63 = not owned). Compat reads the low 32 bits"
+
+[[binding]]
+name = "game.field.save_stream.data"
+kind = "field"
+value = 0x0
+groups = ["saves"]
+evidence = "game image static: FUN 0x484fe0 returns the qword at streams + i*0x18 + 0 (stream 0 is the .d2s, 1..n stash pages: FUN 0x41df40, 0x52fae0, 0x52fdb0)"
+
+[[binding]]
+name = "game.field.save_stream.size"
+kind = "field"
+value = 0x8
+groups = ["saves"]
+evidence = "game image static: FUN 0x485070 returns the u32 at streams + i*0x18 + 8"
+
+[[binding]]
+name = "game.const.save_stream_stride"
+kind = "const"
+value = 0x18
+groups = ["saves"]
+evidence = "game image static: FUN 0x484fe0/0x485070 index with i*0x18; FUN 0x484b00 walks the vector 3 qwords at a time"
+
+[[binding]]
+name = "game.const.state_advanced_stash"
+kind = "const"
+value = 0xd1
+groups = ["saves"]
+evidence_ref = "g22_saves:game.const.state_advanced_stash"
+
+[[binding]]
+name = "game.const.chronicle_data_edition"
+kind = "const"
+value = 0x3
+groups = ["saves"]
+evidence = "game image static: the chronicle section (import #1217, thunk 0x3e2b6c4) is written in FUN 0x41e0d0 only when FUN 0x3d9560(edition) = feature test FUN 0x3b06c0(edition, 4); its mask table at 0x1d09620 is {0, 0, 1, 0xf} for editions 0..3, so only edition 3 has chronicle data; the chronicle row builder FUN 0x3d8b00 also reads tables of edition 3 (get_data_tables(3))"
+
+[[binding]]
+name = "game.field.data_tables.setitems_count"
+kind = "field"
+value = 0x13b0
+groups = ["saves"]
+evidence = "game image static: the setitems loader FUN 0x31c2d0 (R15 = get_data_tables(e)) compares the u64 at tables+0x13b0 with 0x8001 and raises 'setitems table exceeded maximum number of entries.' (FUN 0x310850), then loops to it"
+
+[[binding]]
+name = "game.field.data_tables.uniqueitems_count"
+kind = "field"
+value = 0x13d0
+groups = ["saves"]
+evidence = "game image static: the uniqueitems loader FUN 0x31f1d0 (R15 = get_data_tables(e)) compares the u64 at tables+0x13d0 with 0x8001 and raises 'uniqueitems table exceeded maximum number of entries.' (FUN 0x311030)"
+
+[[binding]]
+name = "game.field.chronicle_sets.sets"
+kind = "field"
+value = 0x0
+groups = ["saves"]
+evidence = "game image static: the discovery set is player data +0x220 (FUN 0x347440(unit), passed to import #1104 by FUN 0x530900); lookup FUN 0x3d87d0 and insert FUN 0x3d8060 pick the table for category 0 at +0"
+
+[[binding]]
+name = "game.field.chronicle_sets.uniques"
+kind = "field"
+value = 0x20
+groups = ["saves"]
+evidence = "game image static: FUN 0x3d8060 adds 0x20 for category 1 (FUN 0x3d87d0: +4 qwords)"
+
+[[binding]]
+name = "game.field.chronicle_sets.runewords"
+kind = "field"
+value = 0x40
+groups = ["saves"]
+evidence = "game image static: FUN 0x3d8060 adds 0x40 for category 2 (FUN 0x3d87d0: +8 qwords)"
+
+[[binding]]
+name = "game.field.chronicle_table.bucket_count"
+kind = "field"
+value = 0x0
+groups = ["saves"]
+evidence = "game image static: FUN 0x3d79d0/0x3d87d0 mask the hash with (u64 at table+0 - 1); power-of-two bucket count; size at +0x10, max load float at +0x18"
+
+[[binding]]
+name = "game.field.chronicle_table.buckets"
+kind = "field"
+value = 0x8
+groups = ["saves"]
+evidence = "game image static: FUN 0x3d79d0/0x3d87d0 read the bucket array pointer at table+8; each bucket is a null-terminated singly linked chain (new nodes are appended at the chain end)"
+
+[[binding]]
+name = "game.field.chronicle_node.next"
+kind = "field"
+value = 0x0
+groups = ["saves"]
+evidence = "game image static: insert FUN 0x3d79d0 allocates 0x18-byte nodes and writes next = 0 at +0; lookups follow *node"
+
+[[binding]]
+name = "game.field.chronicle_node.id"
+kind = "field"
+value = 0xc
+groups = ["saves"]
+evidence = "game image static: FUN 0x3d79d0 writes the u32 id twice, as the hash key at +8 and in the value record at +0xc; lookups return node+0xc"
+
+[[binding]]
+name = "game.field.chronicle_node.category"
+kind = "field"
+value = 0x10
+groups = ["saves"]
+evidence = "game image static: FUN 0x3d79d0 stores the category byte at node+0x10"
+
+[[binding]]
+name = "game.field.chronicle_node.tag"
+kind = "field"
+value = 0x12
+groups = ["saves"]
+evidence = "game image static: FUN 0x3d79d0 stores the u16 at node+0x12"
+
+[[binding]]
+name = "game.field.chronicle_node.value"
+kind = "field"
+value = 0x14
+groups = ["saves"]
+evidence = "game image static: FUN 0x3d79d0 stores the u32 at node+0x14"
+
+[[binding]]
+name = "game.field.chronicle_list.entries"
+kind = "field"
+value = 0x0
+groups = ["saves"]
+evidence = "game image static: the chronicle page loader FUN 0x52fae0 passes a 0x20-byte record to import #1105 and moves it with FUN 0x52e200: entries pointer at +0 (12-byte entries {u32 id, u8 category @4, u16 @6, u32 @8}, freed with the default allocator)"
+
+[[binding]]
+name = "game.field.chronicle_list.count"
+kind = "field"
+value = 0x8
+groups = ["saves"]
+evidence = "game image static: FUN 0x52e200 / FUN 0x52fae0 read the entry count as a u64 at +8 (loop end = entries + count*0xc). The record is not zeroed before #1105, so the writer must store all 64 bits"
+
+[[binding]]
+name = "game.field.chronicle_list.capacity"
+kind = "field"
+value = 0x10
+groups = ["saves"]
+evidence = "game image static: FUN 0x52e200 reads the u64 capacity at +0x10; bit 63 set means borrowed (the entries are copied), clear means owned (the pointer is moved and later freed). The record is not zeroed before #1105, so the writer must store all 64 bits"
+
+[[binding]]
+name = "game.field.chronicle_list.valid"
+kind = "field"
+value = 0x18
+groups = ["saves"]
+evidence = "game image static: FUN 0x52fae0 tests the byte at result+0x18 after import #1105"
+
+[[binding]]
+name = "game.fn.ProcessSaveFile.original"
+kind = "fn"
+rva = 0x52e910
+groups = ["saves"]
+evidence = "game image static: FUN 0x52e910 has no code callers (only its .pdata entry), so its call site was retargeted to import #1215 (thunk 0x3e2b694, called by FUN 0x41df40 with 9 args); it takes (game, client, buffer, count, out unit, a6, a7, a8, version), reads the items through #1043 and the stash through #1214, and on failure frees the unit and calls 0x486190(client, 0). Toolkit saves.md names it the save processor"
+
+[[binding]]
+name = "game.fn.ReadItemsByVersion.original"
+kind = "fn"
+rva = 0x41f0b0
+groups = ["saves"]
+evidence_ref = "g22_saves:game.fn.ReadItemsByVersion.original"
+
+[[binding]]
+name = "game.fn.WritePlayerSaveWithEnvironmentCapture.original"
+kind = "fn"
+rva = 0x52f090
+groups = ["saves"]
+evidence = "toolkit saves.md: save assembly 0x52f090; game image static: no code callers (the save loops FUN 0x41e0d0 / 0x4135d0 call import #1058 instead), takes (game, player, buffer, out count, capacity, a6) and calls the header writer through #1213 and the stats writer through #1227"
+
+[[binding]]
+name = "game.fn.WritePlayerSaveIntro.original"
+kind = "fn"
+rva = 0x534340
+groups = ["saves"]
+evidence_ref = "g22_saves:game.fn.WritePlayerSaveIntro.original"
+
+[[binding]]
+name = "game.fn.ReadSharedStashStreams.original"
+kind = "fn"
+rva = 0x52fdb0
+groups = ["saves"]
+evidence = "game image static: FUN 0x52fdb0 has no code callers (data refs only); takes (game, client, player), walks client streams 1..n (0x485070/0x484fe0) checking the 0xaa55aa55 page signature, creates one tab body per page (0x52f8d0) and returns an int. The import #1214 sites (0x420070, 0x420280, 0x52e910, 0x5355b0) pass the same three arguments: compat's int32(void*, void*) drops arg 3"
+
+[[binding]]
+name = "game.const.item_flag_runeword"
+kind = "const"
+value = 0x4000000
+groups = ["saves"]
+evidence = "same value as the entry in the other group fragments; the saves group reads it too"
+
+[[binding]]
+name = "game.const.item_page_custom"
+kind = "const"
+value = 0x6
+groups = ["saves"]
+evidence = "same value as the entry in the other group fragments; the saves group reads it too"
+
+[[binding]]
+name = "game.const.stat_level"
+kind = "const"
+value = 0xc
+groups = ["saves"]
+evidence = "same value as the entry in the other group fragments; the saves group reads it too"
+
+[[binding]]
+name = "game.const.unit_type_item"
+kind = "const"
+value = 4
+groups = ["saves"]
+evidence = "same value as the entry in the other group fragments; the saves group reads it too"
+
+[[binding]]
+name = "game.const.unit_type_player"
+kind = "const"
+value = 0
+groups = ["saves"]
+evidence = "same value as the entry in the other group fragments; the saves group reads it too"
+
+[[binding]]
+name = "game.field.BitStream.error"
+kind = "field"
+value = 0x20
+groups = ["saves"]
+evidence = "same value as the entry in the other group fragments; the saves group reads it too"
+
+[[binding]]
+name = "game.field.ItemStatCost.saveAdd"
+kind = "field"
+value = 0x18
+groups = ["saves"]
+evidence = "same value as the entry in the other group fragments; the saves group reads it too"
+
+[[binding]]
+name = "game.field.ItemStatCost.saveParamBits"
+kind = "field"
+value = 0x20
+groups = ["saves"]
+evidence = "same value as the entry in the other group fragments; the saves group reads it too"
+
+[[binding]]
+name = "game.field.Unit.dataCtx"
+kind = "field"
+value = 0x1bd
+groups = ["saves"]
+evidence = "same value as the entry in the other group fragments; the saves group reads it too"
+
+[[binding]]
+name = "game.field.Unit.statList"
+kind = "field"
+value = 0x88
+groups = ["saves"]
+evidence = "same value as the entry in the other group fragments; the saves group reads it too"
+
+[[binding]]
+name = "game.field.item_data.file_index"
+kind = "field"
+value = 0x34
+groups = ["saves"]
+evidence = "same value as the entry in the other group fragments; the saves group reads it too"
+
+[[binding]]
+name = "game.field.item_data.flags"
+kind = "field"
+value = 0x18
+groups = ["saves"]
+evidence = "same value as the entry in the other group fragments; the saves group reads it too"
+
+[[binding]]
+name = "game.field.item_data.page"
+kind = "field"
+value = 0x55
+groups = ["saves"]
+evidence = "same value as the entry in the other group fragments; the saves group reads it too"
+
+[[binding]]
+name = "game.field.unit.data"
+kind = "field"
+value = 0x10
+groups = ["saves"]
+evidence = "same value as the entry in the other group fragments; the saves group reads it too"
+
+[[binding]]
+name = "game.field.unit.id"
+kind = "field"
+value = 0x8
+groups = ["saves"]
+evidence = "same value as the entry in the other group fragments; the saves group reads it too"
+
+[[binding]]
+name = "game.field.unit.kind"
+kind = "field"
+value = 0x0
+groups = ["saves"]
+evidence = "same value as the entry in the other group fragments; the saves group reads it too"
+
+[[binding]]
+name = "game.fn.ItemStatCostRow"
+kind = "fn"
+rva = 0x2d9730
+groups = ["saves"]
+evidence = "same value as the entry in the other group fragments; the saves group reads it too"
+
+[[binding]]
+name = "game.fn.bit_reader_read"
+kind = "fn"
+rva = 0xa1b6c0
+groups = ["saves"]
+evidence = "same value as the entry in the other group fragments; the saves group reads it too"
+
+[[binding]]
+name = "game.fn.end_death_room_cleanup"
+kind = "fn"
+rva = 0x2ef4d0
+groups = ["saves"]
+evidence = "same value as the entry in the other group fragments; the saves group reads it too"
+
+[[binding]]
+name = "game.fn.end_death_unit_cleanup"
+kind = "fn"
+rva = 0x48faa0
+groups = ["saves"]
+evidence = "same value as the entry in the other group fragments; the saves group reads it too"
+
+[[binding]]
+name = "game.fn.find_client"
+kind = "fn"
+rva = 0x485320
+groups = ["saves"]
+evidence = "same value as the entry in the other group fragments; the saves group reads it too"
+
+[[binding]]
+name = "game.fn.get_data_tables"
+kind = "fn"
+rva = 0x300a90
+groups = ["saves"]
+evidence = "same value as the entry in the other group fragments; the saves group reads it too"
+
+[[binding]]
+name = "game.fn.unit_has_state"
+kind = "fn"
+rva = 0x3351b0
+groups = ["saves"]
+evidence = "same value as the entry in the other group fragments; the saves group reads it too"
+
+[[binding]]
+name = "game.fn.unit_room"
+kind = "fn"
+rva = 0x34b440
+groups = ["saves"]
+evidence = "same value as the entry in the other group fragments; the saves group reads it too"
+
+[[binding]]
+name = "game.fn.WriteD2sFileWithEnvironment.original"
+kind = "fn"
+rva = 0x122bff0
+groups = ["saves"]
+evidence = "game image static: the import #1061 site 0x9f95e4 in FUN 0x9f94a0 sits in the holder sequence init 0x11c7e20, open 0x122b920(holder, path, 4), #1061(holder, data, size, &written), #1062(holder), dtor 0x11c7e30. The same sequence elsewhere (0xa18250, 0xd60a40) calls FUN 0x122bff0(holder, data, size, &written) directly: WriteFile(*holder, data, size, &n, 0), *written = n, returns 0 or GetLastError. Live game function (39 callers), not an orphan. Arg 2 is a plain data pointer, not const uint8_t**"
+
+[[binding]]
+name = "game.fn.CloseD2sFileWithEnvironment.original"
+kind = "fn"
+rva = 0x11c7e30
+groups = ["saves"]
+evidence = "game image static: the step after the write in the same holder sequence (0xa18250, 0xd60a40 call it where 0x9f94a0 calls import #1062): FUN 0x11c7e30(holder) CloseHandle(*holder) when it is not -1, then sets -1. Returns nothing, so compat's int32 result is garbage. Live game function (96 callers)"
+
+[[binding]]
+name = "game.fn.DeleteCharacterSaveFile.original"
+kind = "fn"
+rva = 0x122bbe0
+groups = ["saves"]
+evidence = "game image static: import #1360 is called once, at 0x9ed021 in the SaveData::DeleteContainer loop FUN 0x9ecf80 (path built by 0x122a7f0 from the container dir and each entry name). FUN 0x9f94a0 deletes a save path with FUN 0x122bbe0(utf8 path) directly: UTF-8 to wide, DeleteFileW, on ERROR_ACCESS_DENIED SetFileAttributesW(0x80) and retry. Returns nothing meaningful (eax is the last BOOL or GetLastError); compat's int32 result is unreliable. Live game function (14 callers)"
+
+[[binding]]
+name = "game.fn.WriteAdvancedStashProxySaveToBuffer.original"
+kind = "fn"
+rva = 0x530760
+groups = ["saves"]
+evidence = "game image static: FUN 0x530760 has no code callers; it takes (game, tab body, page header, flag), writes the item list at header+0x40 through import #1220 (game, body, header+0x40, 0x3fc0, flag, 0), then the 0x40-byte page header: 0xaa55aa55, dword 2, version 0x69, gold (stat 15), size, stat 0xb8, advanced-stash byte from unit_has_state(body, 0xd1). The #1216 site 0x41e323 in the save loop 0x41e0d0 passes (game, body, buffer, 0): 4 args, compat declares 3"
+
+[[binding]]
+name = "game.fn.WriteExpansionPlayerDataSaveToBuffer.original"
+kind = "fn"
+rva = 0x530900
+groups = ["saves"]
+evidence = "game image static: FUN 0x530900 has no code callers; it takes (game, player, page header), writes the section through import (thunk 0x3e2b4d2) at header+0x40 and the header 0xaa55aa55, dword 2, version 0x69, size, stat 0xb8, dword 2 at +0x14. The #1217 site 0x41e370 in 0x41e0d0 passes (game, player, buffer) when the edition has feature 0x3d9560; 3 args, matches compat"
+
+[[binding]]
+name = "game.fn.PlaceDecodedSaveItem.original"
+kind = "fn"
+rva = 0x41a730
+groups = ["saves"]
+evidence = "game image static: FUN 0x41a730 has no code callers; takes (game, player, item**, parent**) like the #1044 sites (0x4223b2, 0x422567 in 0x422081; 0x41f4b6 in 0x41f0f0) and places a decoded item by mode (switch on 0x34ab60); for a player with state 0xd1 it merges stackable stash items (ItemsRow +0x1bd, 'Found non-stackable item in stash' AdvancedStash log), and returns 0, 1 or 0xc"
+
+[[binding]]
+name = "game.fn.ItemsRow"
+kind = "fn"
+rva = 0x314110
+groups = ["saves", "widestats"]
+evidence_ref = "g22_saves:game.fn.ItemsRow"
+
+[[binding]]
+name = "game.field.ItemsRow.advancedStashStackable"
+kind = "field"
+value = 0x1bd
+groups = ["saves"]
+evidence = "game image static: the items txt loader FUN 0x315fd0 builds column descriptor 'AdvancedStashStackable' type 4 (u8; same type as 'stackable' at 0x142) offset 0x1bd; 0x41a730 tests the byte at record+0x1bd. One byte, matches compat uint8 read"
+
+[[binding]]
+name = "game.fn.save_batch_abort"
+kind = "fn"
+rva = 0x484b00
+groups = ["saves"]
+evidence = "game image static: takes the client; frees every pending save stream (vector at client+0x280, count +0x288) and clears the send-ready bit 0x10 of client+0x4e0. The game calls it itself before building a save batch (0x41e164 in 0x41e0d0), after loading from a stream (0x41e076) and after sending the streams (0x408c3a), so calling it instead of the commit sends nothing"
+
+[[binding]]
+name = "game.fn.FinishSaveBatch.original"
+kind = "fn"
+rva = 0x486450
+groups = ["saves"]
+evidence = "game image static: takes the client and only sets bit 0x10 of client+0x4e0, which 0x485210 tests before 0x408ab0 sends the streams; the one function in the client module found setting that bit; no code or pointer references left, and the #1221 site (0x41e3ad, rcx=client) is where the batch ends"
+
+[[binding]]
+name = "game.fn.AppendSaveInputBytes.original"
+kind = "fn"
+rva = 0x4838a0
+groups = ["saves"]
+evidence = "game image static: (ecx=client id, rdx=bytes, r8=count, r9b=start new) like the #1343 sites; finds the client by id, pushes a stream when r9b is set, appends to the last stream (client+0x280), rejects an oversized stream above 0x100000, sets bit 8 of client+0x4e0 on a zero count and returns al; no code or pointer references left"
+
+[[binding]]
+name = "game.fn.SerializeItem.original"
+kind = "fn"
+rva = 0x375ee0
+groups = ["saves"]
+evidence = "game image static: the single caller-less root above the item writer exports #1059, #1208, #1222, #1224, #1225 and #1235 (via 0x37ffd0); builds a bit writer over (rdx=buffer, r8d=capacity), passes r9d and THREE stack arguments (entry rsp+0x28, +0x30, +0x38) on with rcx=item, and returns the byte count or 0. ABI is seven arguments, matching the #1218 sites"
+
+[[binding]]
+name = "game.fn.WriteStashItemList.original"
+kind = "fn"
+rva = 0x41f770
+groups = ["saves"]
+evidence = "game image static: (game, unit, buffer, capacity, flag, flag) writes the JM item list through 0x41e420 and #1218 and returns the byte count or a negative value; the #1220 site (0x53087c) passes that shape and handles the result like the other caller 0x534ea0. It is the only item-list writer taking a buffer and capacity"
+
+[[binding]]
+name = "game.fn.ReadOfflineCharacterSummaryWithEnvironment.original"
+kind = "fn"
+rva = 0x61cef0
+groups = ["saves"]
+evidence = "game image static: the only function calling #1219 (preview bytes); checks the 0xaa55aa55 signature and fills the summary; takes five arguments (entry rsp+0x28 is the byte out) matching the #1063 sites (0x5fd79f, 0x5fea35, 0x5fed95), writes the three progression bytes through r9 and returns a bool in al; no code or pointer references left"
+
+[[binding]]
+name = "game.fn.ReadSavePreviewBytes.original"
+kind = "fn"
+rva = 0xa1e110
+groups = ["saves"]
+evidence = "game image static: SaveFile read (this, dst, size, offset): logs 'Reading From: %s' (Fog SaveSystem SaveFile.cpp), copies min(size, length at +0x10 - offset) from the buffer at +8 and returns the count. The only #1219 site 0x61cf90 passes (SaveFile, buffer, 0x4000, 0), and FUN 0x61da60 calls 0xa1e110(file, dst, size, 0) directly on a cache entry. Live game function (23 callers)"
+
+[[binding]]
+name = "game.fn.ReadItemHeader.original"
+kind = "fn"
+rva = 0x375010
+groups = ["saves"]
+evidence = "game image static: FUN 0x375010 has no code or pointer references; takes (cl data context, data, size, fromSave, out header, version) like the #1212 sites (0x421e4c, 0x532efc), checks the 'JM' tag, reads the format flags through #1207, fills the header record and returns 0 or 1"
+
+[[binding]]
+name = "game.fn.DecodeItem.original"
+kind = "fn"
+rva = 0x374bf0
+groups = ["saves"]
+evidence = "game image static: FUN 0x374bf0 has no code or pointer references; takes seven arguments (item unit, data, size, fromSave, int32 out at entry rsp+0x28, version, int32 error) like the #1211 sites (0x1c2c19, 0x61de90, 0x87e161), reads the flags through #1207, decodes the body through 0x378860 (the #1209/#1237/#1238 sites), sets *error on failure and returns the byte count. With 0x375010 it is the only #1207 caller"
+
+[[binding]]
+name = "game.fn.FindFrontendLaunchCachedSaveFile.original"
+kind = "fn"
+rva = 0x9f7880
+groups = ["saves"]
+evidence = "game image static: (container, name, byte caseless) walks the entry pointers at container+0x360 (count +0x368), compares each entry string at +0x20 with name and returns the entry or null. The only #1141 site 0x604165 builds the name with 0x5fb850 and passes (container, name, 0), as the direct calls 0x601a4f and 0x603b18 do, and uses the result with the same SaveFile setter 0xa1e210. Live game function (26 callers). Takes three arguments: compat's two-argument call leaves r8b undefined"
+
+[[binding]]
+name = "game.field.save_cache.entries"
+kind = "field"
+value = 0x360
+groups = ["saves"]
+evidence = "game image static: FUN 0x9f7880 loads the array of entry pointers at container+0x360 and steps it by 8"
+
+[[binding]]
+name = "game.field.save_cache.count"
+kind = "field"
+value = 0x368
+groups = ["saves"]
+evidence = "game image static: FUN 0x9f7880 ends the walk at entries + (u64 at container+0x368)*8. Compat reads the low 32 bits"
+
+[[binding]]
+name = "game.field.save_cache_entry.path"
+kind = "field"
+value = 0x20
+groups = ["saves"]
+evidence = "game image static: FUN 0x9f7880 takes entry+0x20 (accessor 0x1d3b20) as a string whose first qword is the character pointer; entries are SaveFile objects (FUN 0x61da60 passes one to the read 0xa1e110), and 0xa1e110 prints the qword at this+0x20 with %s"
+
+[[binding]]
+name = "game.fn.SetSavedGameDirectoryName.original"
+kind = "fn"
+rva = 0xa01140
+groups = ["saves"]
+evidence = "game image static: leaf FUN 0xa01140(name) is a bounded copy (0x1227840, 0x30c bytes) into the buffer 0x27d11f0, which the Saved Games path builder 0xa001c0 (SHGetKnownFolderPath FOLDERID_SavedGames) appends as the game folder. No code or pointer references; it is the only writer of that buffer found, and the only #1142 site 0x7e48b passes 'Diablo II Resurrected'"
+
+[[binding]]
+name = "game.field.char_summary.level"
+kind = "field"
+value = 0x19
+groups = ["saves"]
+evidence = "game image static: the summary reader 0x61cef0 takes the header level byte (+0x1b for versions 0x68 and up) and stores it at summary+0x19 (0x61d84c, rbx = summary+0xe), where summary is its second argument"
+
+[[binding]]
+name = "game.fn.advanced_stash_item_by_id"
+kind = "fn"
+rva = 0x46d8f0
+groups = ["saves"]
+evidence = "game image static: (owner, item class id) asserts state 0xd1, walks the owner's inventory and returns the item whose class id (0x349860, unit+4) matches, or null. The game's own quantity helpers 0x46dc90 (decrement) and 0x46ddb0 (set) find the item through it, and one #1000 site (0x1c2c68) passes the class id"
+
+[[binding]]
+name = "game.field.item_data.advanced_stash_quantity"
+kind = "field"
+value = 0x9c
+groups = ["saves"]
+evidence = "game image static: for a stackable item (ItemsRow +0x1bd) FUN 0x46dc90 decrements and FUN 0x46dd30/0x46ddb0 write the byte at item data +0x9c"
+
+[[binding]]
+name = "game.fn.runeword_id_valid"
+kind = "fn"
+rva = 0x5f4fd0
+groups = ["saves"]
+evidence = "game image static: leaf (cx = id) looks the u16 up in a hash set and returns al. The chronicle reader 0x3d8100 and writer 0x3d9650 (sValidateChronicalEntry) accept a category 2 (runeword) entry only with tag 0 and this predicate true for its id. A miss leaves eax zero, so compat's int32 result is usable"

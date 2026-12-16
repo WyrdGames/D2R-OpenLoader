@@ -1,0 +1,1777 @@
+# PRIVATE PV-BIND lane G10 network + G13 world for d2r-91923-clean; merge into d2r-91923-clean.toml. Schema and evidence key in README.md.
+# Held-name notes live in bindings/evidence/g10_g13.notes.md.
+
+# ── G10 network ───────────────────────────────────────────────────────────
+
+[[binding]]
+name = "game.fn.orig_AddPlayerToGame"
+kind = "fn"
+rva = 0x483b20
+groups = ["network"]
+evidence_ref = "g10_g13:game.fn.orig_AddPlayerToGame"
+
+[[binding]]
+name = "game.fn.orig_BeginActiveGameShutdown"
+kind = "fn"
+rva = 0x8d7e0
+groups = ["network"]
+evidence_ref = "g10_g13:game.fn.orig_BeginActiveGameShutdown"
+
+[[binding]]
+name = "game.fn.orig_CopyTcpSocketPendingReadCallbackRetained"
+kind = "fn"
+rva = 0x19d5330
+groups = ["network"]
+evidence_ref = "g10_g13:game.fn.orig_CopyTcpSocketPendingReadCallbackRetained"
+
+[[binding]]
+name = "game.fn.orig_DestroyTcpSocketPendingReadCallbackRetained"
+kind = "fn"
+rva = 0x7de00
+groups = ["network"]
+evidence_ref = "g10_g13:game.fn.orig_DestroyTcpSocketPendingReadCallbackRetained"
+
+[[binding]]
+name = "game.fn.orig_DisplayServerChatMessage"
+kind = "fn"
+rva = 0x1991a0
+groups = ["network"]
+evidence_ref = "g10_g13:game.fn.orig_DisplayServerChatMessage"
+
+[[binding]]
+name = "game.fn.orig_DisplayServerSystemMessage"
+kind = "fn"
+rva = 0x199cb0
+groups = ["network"]
+evidence_ref = "g10_g13:game.fn.orig_DisplayServerSystemMessage"
+
+[[binding]]
+name = "game.fn.orig_HandleClientEndGameCommand"
+kind = "fn"
+rva = 0x406120
+groups = ["network"]
+evidence_ref = "g10_g13:game.fn.orig_HandleClientEndGameCommand"
+
+[[binding]]
+name = "game.fn.orig_HandleServerControlPacket"
+kind = "fn"
+rva = 0x131a70
+groups = ["network"]
+evidence_ref = "g10_g13:game.fn.orig_HandleServerControlPacket"
+
+[[binding]]
+name = "game.fn.orig_MoveTcpSocketPendingReadCallbackRetained"
+kind = "fn"
+rva = 0x19d5330
+groups = ["network"]
+evidence_ref = "g10_g13:game.fn.orig_MoveTcpSocketPendingReadCallbackRetained"
+
+[[binding]]
+name = "game.fn.orig_NotifyServerListenerFailed"
+kind = "fn"
+rva = 0x1a16bb0
+groups = ["network"]
+evidence_ref = "g10_g13:game.fn.orig_NotifyServerListenerFailed"
+
+[[binding]]
+name = "game.fn.orig_NotifyServerListenerReady"
+kind = "fn"
+rva = 0x1a16b90
+groups = ["network"]
+evidence_ref = "g10_g13:game.fn.orig_NotifyServerListenerReady"
+
+[[binding]]
+name = "game.fn.orig_ProcessTcpSocketPendingReadsSynchronized"
+kind = "fn"
+rva = 0x19d4b70
+groups = ["network"]
+evidence_ref = "g10_g13:game.fn.orig_ProcessTcpSocketPendingReadsSynchronized"
+
+[[binding]]
+name = "game.fn.orig_PushChatEntry"
+kind = "fn"
+rva = 0x8617d0
+groups = ["network"]
+evidence_ref = "g10_g13:game.fn.orig_PushChatEntry"
+
+[[binding]]
+name = "game.fn.orig_ReceiveServerEndGame"
+kind = "fn"
+rva = 0x129b10
+groups = ["network"]
+evidence_ref = "g10_g13:game.fn.orig_ReceiveServerEndGame"
+
+[[binding]]
+name = "game.fn.orig_RemoveClientFromGame"
+kind = "fn"
+rva = 0x485ab0
+groups = ["network"]
+evidence_ref = "g10_g13:game.fn.orig_RemoveClientFromGame"
+
+[[binding]]
+name = "game.fn.orig_RequestActiveGameShutdown"
+kind = "fn"
+rva = 0x7b2b0
+groups = ["network"]
+evidence_ref = "g10_g13:game.fn.orig_RequestActiveGameShutdown"
+
+[[binding]]
+name = "game.fn.orig_ResetPacketStreamParser"
+kind = "fn"
+rva = 0x649440
+groups = ["network"]
+evidence_ref = "g10_g13:game.fn.orig_ResetPacketStreamParser"
+
+[[binding]]
+name = "game.fn.orig_SendActiveGameSessionPacket"
+kind = "fn"
+rva = 0x640360
+groups = ["network"]
+evidence_ref = "g10_g13:game.fn.orig_SendActiveGameSessionPacket"
+
+[[binding]]
+name = "game.fn.orig_SendServerDisconnectCommandByClientId"
+kind = "fn"
+rva = 0x4770c0
+groups = ["network"]
+evidence_ref = "g10_g13:game.fn.orig_SendServerDisconnectCommandByClientId"
+
+[[binding]]
+name = "game.fn.orig_StopServerPacketQueueManager"
+kind = "fn"
+rva = 0x640bc0
+groups = ["network"]
+evidence_ref = "g10_g13:game.fn.orig_StopServerPacketQueueManager"
+
+[[binding]]
+name = "game.fn.orig_UpdateClientsAndAutosave"
+kind = "fn"
+rva = 0x408ea0
+groups = ["network"]
+evidence_ref = "g10_g13:game.fn.orig_UpdateClientsAndAutosave"
+
+[[binding]]
+name = "game.fn.after_client_send"
+kind = "fn"
+rva = 0x184180
+groups = ["network"]
+evidence_ref = "g10_g13:game.fn.after_client_send"
+
+[[binding]]
+name = "game.fn.before_client_send"
+kind = "fn"
+rva = 0x1edaa0
+groups = ["network"]
+evidence_ref = "g10_g13:game.fn.before_client_send"
+
+[[binding]]
+name = "game.fn.chat_data"
+kind = "fn"
+rva = 0x85e5c0
+groups = ["network"]
+evidence_ref = "g10_g13:game.fn.chat_data"
+
+[[binding]]
+name = "game.fn.client_frame"
+kind = "fn"
+rva = 0x8f220
+groups = ["network"]
+evidence_ref = "g10_g13:game.fn.client_frame"
+
+[[binding]]
+name = "game.fn.client_id"
+kind = "fn"
+rva = 0x484ef0
+groups = ["network"]
+evidence_ref = "g10_g13:game.fn.client_id"
+
+[[binding]]
+name = "game.fn.client_player_unit_by_slot"
+kind = "fn"
+rva = 0x9a480
+groups = ["network"]
+evidence_ref = "g10_g13:game.fn.client_player_unit_by_slot"
+
+[[binding]]
+name = "game.fn.client_request_leave"
+kind = "fn"
+rva = 0x63f710
+groups = ["network"]
+evidence_ref = "g10_g13:game.fn.client_request_leave"
+
+[[binding]]
+name = "game.fn.client_send"
+kind = "fn"
+rva = 0x4817f0
+groups = ["network"]
+evidence_ref = "g10_g13:game.fn.client_send"
+
+[[binding]]
+name = "game.fn.client_send_packet"
+kind = "fn"
+rva = 0xee360
+groups = ["network"]
+evidence_ref = "g10_g13:game.fn.client_send_packet"
+
+[[binding]]
+name = "game.fn.client_show_end_screen"
+kind = "fn"
+rva = 0x8aa90
+groups = ["network"]
+evidence_ref = "g10_g13:game.fn.client_show_end_screen"
+
+[[binding]]
+name = "game.fn.client_sync_value"
+kind = "fn"
+rva = 0x924d0
+groups = ["network"]
+evidence_ref = "g10_g13:game.fn.client_sync_value"
+
+[[binding]]
+name = "game.fn.console_context"
+kind = "fn"
+rva = 0xa8650
+groups = ["network"]
+evidence_ref = "g10_g13:game.fn.console_context"
+
+[[binding]]
+name = "game.fn.default_allocator"
+kind = "fn"
+rva = 0x12063c0
+groups = ["network"]
+evidence_ref = "g10_g13:game.fn.default_allocator"
+
+[[binding]]
+name = "game.fn.find_client"
+kind = "fn"
+rva = 0x485320
+groups = ["network"]
+evidence_ref = "g10_g13:game.fn.find_client"
+
+[[binding]]
+name = "game.fn.find_roster_record"
+kind = "fn"
+rva = 0x136200
+groups = ["network"]
+evidence_ref = "g10_g13:game.fn.find_roster_record"
+
+[[binding]]
+name = "game.fn.local_player_slot"
+kind = "fn"
+rva = 0x8b2d0
+groups = ["network"]
+evidence_ref = "g10_g13:game.fn.local_player_slot"
+
+[[binding]]
+name = "game.fn.local_player_unit"
+kind = "fn"
+rva = 0x9a480
+groups = ["network"]
+evidence_ref = "g10_g13:game.fn.local_player_unit"
+
+[[binding]]
+name = "game.fn.localized_string"
+kind = "fn"
+rva = 0x5f4a50
+groups = ["network"]
+evidence_ref = "g10_g13:game.fn.localized_string"
+
+[[binding]]
+name = "game.fn.run_debug_command"
+kind = "fn"
+rva = 0x417760
+groups = ["network"]
+evidence_ref = "g10_g13:game.fn.run_debug_command"
+
+[[binding]]
+name = "game.fn.server_instance"
+kind = "fn"
+rva = 0x649610
+groups = ["network"]
+evidence_ref = "g10_g13:game.fn.server_instance"
+
+[[binding]]
+name = "game.fn.server_send_raw"
+kind = "fn"
+rva = 0x641d20
+groups = ["network"]
+evidence = "d2r-91923-clean.exe 0x641d20: same function and signature as game.fn.server_send_packet_span, verified against orig_SendServerDisconnectCommandByClientId at 0x1404770c0"
+
+[[binding]]
+name = "game.fn.server_send_to_client"
+kind = "fn"
+rva = 0x477a30
+groups = ["network"]
+evidence_ref = "g10_g13:game.fn.server_send_to_client"
+
+[[binding]]
+name = "game.fn.social_display_name"
+kind = "fn"
+rva = 0x136340
+groups = ["network"]
+evidence_ref = "g10_g13:game.fn.social_display_name"
+
+[[binding]]
+name = "game.fn.social_message_format"
+kind = "fn"
+rva = 0x1972c0
+groups = ["network"]
+evidence_ref = "g10_g13:game.fn.social_message_format"
+
+[[binding]]
+name = "game.fn.unit_mode"
+kind = "fn"
+rva = 0x34ab60
+groups = ["network"]
+evidence_ref = "g10_g13:game.fn.unit_mode"
+
+[[binding]]
+name = "game.fn.unit_refresh"
+kind = "fn"
+rva = 0x99900
+groups = ["network"]
+evidence_ref = "g10_g13:game.fn.unit_refresh"
+
+[[binding]]
+name = "game.fn.unit_set_extra"
+kind = "fn"
+rva = 0xfda50
+groups = ["network"]
+evidence_ref = "g10_g13:game.fn.unit_set_extra"
+
+[[binding]]
+name = "game.fn.unit_set_mode"
+kind = "fn"
+rva = 0xf9860
+groups = ["network"]
+evidence_ref = "g10_g13:game.fn.unit_set_mode"
+
+[[binding]]
+name = "game.fn.unit_set_path_target"
+kind = "fn"
+rva = 0xfb730
+groups = ["network"]
+evidence_ref = "g10_g13:game.fn.unit_set_path_target"
+
+[[binding]]
+name = "game.var.debug_command_point_a"
+kind = "var"
+rva = 0x2aa6054
+groups = ["network"]
+evidence_ref = "g10_g13:game.var.debug_command_point_a"
+
+[[binding]]
+name = "game.var.debug_command_point_b"
+kind = "var"
+rva = 0x2aa6058
+groups = ["network"]
+evidence_ref = "g10_g13:game.var.debug_command_point_b"
+
+[[binding]]
+name = "game.var.server_overlay_locked"
+kind = "var"
+rva = 0x2a96102
+groups = ["network"]
+evidence_ref = "g10_g13:game.var.server_overlay_locked"
+
+[[binding]]
+name = "game.var.server_overlay_visible"
+kind = "var"
+rva = 0x2a233fc
+groups = ["network"]
+evidence_ref = "g10_g13:game.var.server_overlay_visible"
+
+[[binding]]
+name = "game.const.chat_color_notice"
+kind = "const"
+value = 0x3
+groups = ["network"]
+evidence_ref = "g10_g13:game.const.chat_color_notice"
+
+[[binding]]
+name = "game.const.chat_color_player"
+kind = "const"
+value = 0x0
+groups = ["network"]
+evidence_ref = "g10_g13:game.const.chat_color_player"
+
+[[binding]]
+name = "game.const.chat_keep_visible_frames"
+kind = "const"
+value = 0x4b0
+groups = ["network"]
+evidence_ref = "g10_g13:game.const.chat_keep_visible_frames"
+
+[[binding]]
+name = "game.const.chat_kind_normal"
+kind = "const"
+value = 0x1
+groups = ["network"]
+evidence_ref = "g10_g13:game.const.chat_kind_normal"
+
+[[binding]]
+name = "game.const.chat_line_max"
+kind = "const"
+value = 0x15c
+groups = ["network"]
+evidence_ref = "g10_g13:game.const.chat_line_max"
+
+[[binding]]
+name = "game.const.chat_style_normal"
+kind = "const"
+value = 0x4
+groups = ["network"]
+evidence_ref = "g10_g13:game.const.chat_style_normal"
+
+[[binding]]
+name = "game.const.chat_style_notice"
+kind = "const"
+value = 0x4
+groups = ["network"]
+evidence_ref = "g10_g13:game.const.chat_style_notice"
+
+[[binding]]
+name = "game.const.chat_text_max"
+kind = "const"
+value = 0x131
+groups = ["network"]
+evidence_ref = "g10_g13:game.const.chat_text_max"
+
+[[binding]]
+name = "game.const.client_chat_debug_tail_size"
+kind = "const"
+value = 0x8
+groups = ["network"]
+evidence_ref = "g10_g13:game.const.client_chat_debug_tail_size"
+
+[[binding]]
+name = "game.const.client_chat_header_size"
+kind = "const"
+value = 0x3
+groups = ["network"]
+evidence_ref = "g10_g13:game.const.client_chat_header_size"
+
+[[binding]]
+name = "game.const.client_chat_min_size"
+kind = "const"
+value = 0x3
+groups = ["network"]
+evidence_ref = "g10_g13:game.const.client_chat_min_size"
+
+[[binding]]
+name = "game.const.client_chat_tail_prefix_bits"
+kind = "const"
+value = 0x8
+groups = ["network"]
+evidence_ref = "g10_g13:game.const.client_chat_tail_prefix_bits"
+
+[[binding]]
+name = "game.const.client_opcode_handshake"
+kind = "const"
+value = 0x68
+groups = ["network"]
+evidence_ref = "g10_g13:game.const.client_opcode_handshake"
+
+[[binding]]
+name = "game.const.client_opcode_init"
+kind = "const"
+value = 0x69
+groups = ["network"]
+evidence_ref = "g10_g13:game.const.client_opcode_init"
+
+[[binding]]
+name = "game.const.client_opcode_never_dedupe"
+kind = "const"
+value = 0x3a
+groups = ["network"]
+evidence_ref = "g10_g13:game.const.client_opcode_never_dedupe"
+
+[[binding]]
+name = "game.const.client_opcode_ping"
+kind = "const"
+value = 0x70
+groups = ["network"]
+evidence_ref = "g10_g13:game.const.client_opcode_ping"
+
+[[binding]]
+name = "game.const.client_opcode_sync"
+kind = "const"
+value = 0x6f
+groups = ["network"]
+evidence_ref = "g10_g13:game.const.client_opcode_sync"
+
+[[binding]]
+name = "game.const.client_opcode_sync_limit"
+kind = "const"
+value = 0x67
+groups = ["network"]
+evidence_ref = "g10_g13:game.const.client_opcode_sync_limit"
+
+[[binding]]
+name = "game.const.content_tier_classic"
+kind = "const"
+value = 0x1
+groups = ["network"]
+evidence_ref = "g10_g13:game.const.content_tier_classic"
+
+[[binding]]
+name = "game.const.content_tier_expansion"
+kind = "const"
+value = 0x2
+groups = ["network"]
+evidence_ref = "g10_g13:game.const.content_tier_expansion"
+
+[[binding]]
+name = "game.const.content_tier_third"
+kind = "const"
+value = 0x3
+groups = ["network"]
+evidence_ref = "g10_g13:game.const.content_tier_third"
+
+[[binding]]
+name = "game.const.coord_wrap"
+kind = "const"
+value = 0x10000
+groups = ["network"]
+evidence_ref = "g10_g13:game.const.coord_wrap"
+
+[[binding]]
+name = "game.const.end_screen_content_required"
+kind = "const"
+value = 0x23
+groups = ["network"]
+evidence_ref = "g10_g13:game.const.end_screen_content_required"
+
+[[binding]]
+name = "game.const.end_screen_content_too_new"
+kind = "const"
+value = 0x22
+groups = ["network"]
+evidence_ref = "g10_g13:game.const.end_screen_content_too_new"
+
+[[binding]]
+name = "game.const.end_screen_duplicate_name"
+kind = "const"
+value = 0x21
+groups = ["network"]
+evidence_ref = "g10_g13:game.const.end_screen_duplicate_name"
+
+[[binding]]
+name = "game.const.end_screen_environment"
+kind = "const"
+value = 0x24
+groups = ["network"]
+evidence_ref = "g10_g13:game.const.end_screen_environment"
+
+[[binding]]
+name = "game.const.end_screen_generic"
+kind = "const"
+value = 0xa
+groups = ["network"]
+evidence_ref = "g10_g13:game.const.end_screen_generic"
+
+[[binding]]
+name = "game.const.end_screen_level_range"
+kind = "const"
+value = 0x25
+groups = ["network"]
+evidence_ref = "g10_g13:game.const.end_screen_level_range"
+
+[[binding]]
+name = "game.const.error_classic_in_expansion"
+kind = "const"
+value = 0x17
+groups = ["network"]
+evidence_ref = "g10_g13:game.const.error_classic_in_expansion"
+
+[[binding]]
+name = "game.const.error_expansion_in_classic"
+kind = "const"
+value = 0x18
+groups = ["network"]
+evidence_ref = "g10_g13:game.const.error_expansion_in_classic"
+
+[[binding]]
+name = "game.const.level_spread_none"
+kind = "const"
+value = 0xff
+groups = ["network"]
+evidence_ref = "g10_g13:game.const.level_spread_none"
+
+[[binding]]
+name = "game.const.max_players"
+kind = "const"
+value = 0x8
+groups = ["network"]
+evidence_ref = "g10_g13:game.const.max_players"
+
+[[binding]]
+name = "game.const.packet_client_chat"
+kind = "const"
+value = 0x15
+groups = ["network"]
+evidence_ref = "g10_g13:game.const.packet_client_chat"
+
+[[binding]]
+name = "game.const.packet_large_limit"
+kind = "const"
+value = 0x71a
+groups = ["network"]
+evidence_ref = "g10_g13:game.const.packet_large_limit"
+
+[[binding]]
+name = "game.const.packet_server_chat"
+kind = "const"
+value = 0x26
+groups = ["network"]
+evidence_ref = "g10_g13:game.const.packet_server_chat"
+
+[[binding]]
+name = "game.const.packet_server_error"
+kind = "const"
+value = 0xb4
+groups = ["network"]
+evidence_ref = "g10_g13:game.const.packet_server_error"
+
+[[binding]]
+name = "game.const.packet_server_game_exit"
+kind = "const"
+value = 0x6
+groups = ["network"]
+evidence_ref = "g10_g13:game.const.packet_server_game_exit"
+
+[[binding]]
+name = "game.const.packet_single_max"
+kind = "const"
+value = 0x200
+groups = ["network"]
+evidence_ref = "g10_g13:game.const.packet_single_max"
+
+[[binding]]
+name = "game.const.packet_stat_big"
+kind = "const"
+value = 0x18
+groups = ["network"]
+evidence_ref = "g10_g13:game.const.packet_stat_big"
+
+[[binding]]
+name = "game.const.packet_stat_medium"
+kind = "const"
+value = 0x95
+groups = ["network"]
+evidence_ref = "g10_g13:game.const.packet_stat_medium"
+
+[[binding]]
+name = "game.const.packet_stat_small"
+kind = "const"
+value = 0x96
+groups = ["network"]
+evidence_ref = "g10_g13:game.const.packet_stat_small"
+
+[[binding]]
+name = "game.const.player_mode_dead"
+kind = "const"
+value = 0x11
+groups = ["combat", "network"]
+evidence_ref = "g10_g13:game.const.player_mode_dead"
+
+[[binding]]
+name = "game.const.player_mode_revive"
+kind = "const"
+value = 0x5
+groups = ["network"]
+evidence_ref = "g10_g13:game.const.player_mode_revive"
+
+[[binding]]
+name = "game.const.reader_state_stopping"
+kind = "const"
+value = 0x1
+groups = ["network"]
+evidence_ref = "g10_g13:game.const.reader_state_stopping"
+
+[[binding]]
+name = "game.const.roster_alt_name_max"
+kind = "const"
+value = 0x31
+groups = ["network"]
+evidence_ref = "g10_g13:game.const.roster_alt_name_max"
+
+[[binding]]
+name = "game.const.roster_social_name_max"
+kind = "const"
+value = 0x54
+groups = ["network"]
+evidence_ref = "g10_g13:game.const.roster_social_name_max"
+
+[[binding]]
+name = "game.const.server_chat_packet_size"
+kind = "const"
+value = 0x147
+groups = ["network"]
+evidence_ref = "g10_g13:game.const.server_chat_packet_size"
+
+[[binding]]
+name = "game.const.server_chat_sender_max"
+kind = "const"
+value = 0x3c
+groups = ["network"]
+evidence_ref = "g10_g13:game.const.server_chat_sender_max"
+
+[[binding]]
+name = "game.const.server_chat_text_max"
+kind = "const"
+value = 0xff
+groups = ["network"]
+evidence_ref = "g10_g13:game.const.server_chat_text_max"
+
+[[binding]]
+name = "game.const.server_error_packet_size"
+kind = "const"
+value = 0x5
+groups = ["network"]
+evidence_ref = "g10_g13:game.const.server_error_packet_size"
+
+[[binding]]
+name = "game.const.server_game_exit_size"
+kind = "const"
+value = 0x1
+groups = ["network"]
+evidence_ref = "g10_g13:game.const.server_game_exit_size"
+
+[[binding]]
+name = "game.const.session_kind_tcpip"
+kind = "const"
+value = 0x2
+groups = ["network"]
+evidence_ref = "g10_g13:game.const.session_kind_tcpip"
+
+[[binding]]
+name = "game.const.signed_delta_limit"
+kind = "const"
+value = 0x80
+groups = ["network"]
+evidence_ref = "g10_g13:game.const.signed_delta_limit"
+
+[[binding]]
+name = "game.const.stat_big_capacity_bits"
+kind = "const"
+value = 0xc8
+groups = ["network"]
+evidence_ref = "g10_g13:game.const.stat_big_capacity_bits"
+
+[[binding]]
+name = "game.const.stat_extra_bias"
+kind = "const"
+value = 0x28
+groups = ["network"]
+evidence_ref = "g10_g13:game.const.stat_extra_bias"
+
+[[binding]]
+name = "game.const.stat_fixed_point_scale"
+kind = "const"
+value = 0x100
+groups = ["network"]
+evidence_ref = "g10_g13:game.const.stat_fixed_point_scale"
+
+[[binding]]
+name = "game.const.stat_life"
+kind = "const"
+value = 0x6
+groups = ["combat", "network"]
+evidence_ref = "g10_g13:game.const.stat_life"
+
+[[binding]]
+name = "game.const.stat_life_regen"
+kind = "const"
+value = 0x4a
+groups = ["network"]
+evidence_ref = "g10_g13:game.const.stat_life_regen"
+
+[[binding]]
+name = "game.const.stat_mana"
+kind = "const"
+value = 0x8
+groups = ["network"]
+evidence_ref = "g10_g13:game.const.stat_mana"
+
+[[binding]]
+name = "game.const.stat_mana_regen"
+kind = "const"
+value = 0x1a
+groups = ["network"]
+evidence_ref = "g10_g13:game.const.stat_mana_regen"
+
+[[binding]]
+name = "game.const.stat_medium_capacity_bits"
+kind = "const"
+value = 0xb8
+groups = ["network"]
+evidence_ref = "g10_g13:game.const.stat_medium_capacity_bits"
+
+[[binding]]
+name = "game.const.stat_small_capacity_bits"
+kind = "const"
+value = 0x58
+groups = ["network"]
+evidence_ref = "g10_g13:game.const.stat_small_capacity_bits"
+
+[[binding]]
+name = "game.const.stat_stamina"
+kind = "const"
+value = 0xa
+groups = ["network"]
+evidence_ref = "g10_g13:game.const.stat_stamina"
+
+[[binding]]
+name = "game.const.string_player_joined"
+kind = "const"
+value = 0xe39
+groups = ["network"]
+evidence_ref = "g10_g13:game.const.string_player_joined"
+
+[[binding]]
+name = "game.const.string_player_left"
+kind = "const"
+value = 0xe3a
+groups = ["network"]
+evidence_ref = "g10_g13:game.const.string_player_left"
+
+[[binding]]
+name = "game.const.sync_packet_size"
+kind = "const"
+value = 0x5
+groups = ["network"]
+evidence_ref = "g10_g13:game.const.sync_packet_size"
+
+[[binding]]
+name = "game.const.system_kind_join"
+kind = "const"
+value = 0x2
+groups = ["network"]
+evidence_ref = "g10_g13:game.const.system_kind_join"
+
+[[binding]]
+name = "game.const.system_kind_leave"
+kind = "const"
+value = 0x3
+groups = ["network"]
+evidence_ref = "g10_g13:game.const.system_kind_leave"
+
+[[binding]]
+name = "game.const.system_kind_reload_a"
+kind = "const"
+value = 0x16
+groups = ["network"]
+evidence_ref = "g10_g13:game.const.system_kind_reload_a"
+
+[[binding]]
+name = "game.const.system_kind_reload_b"
+kind = "const"
+value = 0x17
+groups = ["network"]
+evidence_ref = "g10_g13:game.const.system_kind_reload_b"
+
+[[binding]]
+name = "game.const.system_kind_social"
+kind = "const"
+value = 0x7
+groups = ["network"]
+evidence_ref = "g10_g13:game.const.system_kind_social"
+
+[[binding]]
+name = "game.const.system_packet_size"
+kind = "const"
+value = 0x22
+groups = ["network"]
+evidence_ref = "g10_g13:game.const.system_packet_size"
+
+[[binding]]
+name = "game.const.unit_name_max"
+kind = "const"
+value = 0x10
+groups = ["network"]
+evidence = "d2r-91923-clean.exe: 16-byte unit name max (0x10)"
+
+[[binding]]
+name = "game.const.wide_stat_bits_coord"
+kind = "const"
+value = 0x10
+groups = ["network"]
+evidence_ref = "g10_g13:game.const.wide_stat_bits_coord"
+
+[[binding]]
+name = "game.const.wide_stat_bits_delta"
+kind = "const"
+value = 0x8
+groups = ["network"]
+evidence_ref = "g10_g13:game.const.wide_stat_bits_delta"
+
+[[binding]]
+name = "game.const.wide_stat_bits_regen"
+kind = "const"
+value = 0x7
+groups = ["network"]
+evidence_ref = "g10_g13:game.const.wide_stat_bits_regen"
+
+[[binding]]
+name = "game.const.wide_stat_bits_vital"
+kind = "const"
+value = 0x20
+groups = ["network"]
+evidence_ref = "g10_g13:game.const.wide_stat_bits_vital"
+
+[[binding]]
+name = "game.field.byte_span.begin"
+kind = "field"
+value = 0x0
+groups = ["network"]
+evidence_ref = "g10_g13:game.field.byte_span.begin"
+
+[[binding]]
+name = "game.field.byte_span.end"
+kind = "field"
+value = 0x8
+groups = ["network"]
+evidence_ref = "g10_g13:game.field.byte_span.end"
+
+[[binding]]
+name = "game.field.chat_arg.present"
+kind = "field"
+value = 0x8
+groups = ["network"]
+evidence_ref = "g10_g13:game.field.chat_arg.present"
+
+[[binding]]
+name = "game.field.chat_arg.value"
+kind = "field"
+value = 0x0
+groups = ["network"]
+evidence_ref = "g10_g13:game.field.chat_arg.value"
+
+[[binding]]
+name = "game.field.chat_data.dirty"
+kind = "field"
+value = 0xc3af0
+groups = ["network"]
+evidence_ref = "g10_g13:game.field.chat_data.dirty"
+
+[[binding]]
+name = "game.field.chat_text.length"
+kind = "field"
+value = 0x8
+groups = ["network"]
+evidence_ref = "g10_g13:game.field.chat_text.length"
+
+[[binding]]
+name = "game.field.client.game"
+kind = "field"
+value = 0x2b0
+groups = ["network"]
+evidence_ref = "g10_g13:game.field.client.game"
+
+[[binding]]
+name = "game.field.client.name"
+kind = "field"
+value = 0x2c
+groups = ["network"]
+evidence_ref = "g10_g13:game.field.client.name"
+
+[[binding]]
+name = "game.field.client.next"
+kind = "field"
+value = 0x628
+groups = ["network"]
+evidence_ref = "g10_g13:game.field.client.next"
+
+[[binding]]
+name = "game.field.client.player_unit"
+kind = "field"
+value = 0x278
+groups = ["network"]
+evidence_ref = "g10_g13:game.field.client.player_unit"
+
+[[binding]]
+name = "game.field.client.unit_id"
+kind = "field"
+value = 0x270
+groups = ["network"]
+evidence_ref = "g10_g13:game.field.client.unit_id"
+
+[[binding]]
+name = "game.field.client.unit_kind"
+kind = "field"
+value = 0x26c
+groups = ["network"]
+evidence_ref = "g10_g13:game.field.client.unit_kind"
+
+[[binding]]
+name = "game.field.client_chat_packet.kind"
+kind = "field"
+value = 0x1
+groups = ["network"]
+evidence_ref = "g10_g13:game.field.client_chat_packet.kind"
+
+[[binding]]
+name = "game.field.client_chat_packet.subkind"
+kind = "field"
+value = 0x2
+groups = ["network"]
+evidence_ref = "g10_g13:game.field.client_chat_packet.subkind"
+
+[[binding]]
+name = "game.field.client_chat_tail.first"
+kind = "field"
+value = 0x0
+groups = ["network"]
+evidence_ref = "g10_g13:game.field.client_chat_tail.first"
+
+[[binding]]
+name = "game.field.client_chat_tail.second"
+kind = "field"
+value = 0x4
+groups = ["network"]
+evidence_ref = "g10_g13:game.field.client_chat_tail.second"
+
+[[binding]]
+name = "game.field.game.content_tier"
+kind = "field"
+value = 0x106
+groups = ["network"]
+evidence_ref = "g10_g13:game.field.game.content_tier"
+
+[[binding]]
+name = "game.field.game.first_client"
+kind = "field"
+value = 0x138
+groups = ["network"]
+evidence_ref = "g10_g13:game.field.game.first_client"
+
+[[binding]]
+name = "game.field.game.level_base"
+kind = "field"
+value = 0x102
+groups = ["network"]
+evidence_ref = "g10_g13:game.field.game.level_base"
+
+[[binding]]
+name = "game.field.game.level_spread"
+kind = "field"
+value = 0x103
+groups = ["network"]
+evidence_ref = "g10_g13:game.field.game.level_spread"
+
+[[binding]]
+name = "game.field.owned_string.owns"
+kind = "field"
+value = 0x28
+groups = ["network"]
+evidence_ref = "g10_g13:game.field.owned_string.owns"
+
+[[binding]]
+name = "game.field.packet_reader.pending"
+kind = "field"
+value = 0x288
+groups = ["network"]
+evidence_ref = "g10_g13:game.field.packet_reader.pending"
+
+[[binding]]
+name = "game.field.packet_reader.state"
+kind = "field"
+value = 0x28c
+groups = ["network"]
+evidence_ref = "g10_g13:game.field.packet_reader.state"
+
+[[binding]]
+name = "game.field.roster_record.alt_name"
+kind = "field"
+value = 0xff
+groups = ["network"]
+evidence_ref = "g10_g13:game.field.roster_record.alt_name"
+
+[[binding]]
+name = "game.field.roster_record.name"
+kind = "field"
+value = 0x0
+groups = ["network"]
+evidence_ref = "g10_g13:game.field.roster_record.name"
+
+[[binding]]
+name = "game.field.roster_record.social_name"
+kind = "field"
+value = 0xaa
+groups = ["network"]
+evidence_ref = "g10_g13:game.field.roster_record.social_name"
+
+[[binding]]
+name = "game.field.server_chat_packet.color"
+kind = "field"
+value = 0x8
+groups = ["network"]
+evidence_ref = "g10_g13:game.field.server_chat_packet.color"
+
+[[binding]]
+name = "game.field.server_chat_packet.kind"
+kind = "field"
+value = 0x1
+groups = ["network"]
+evidence_ref = "g10_g13:game.field.server_chat_packet.kind"
+
+[[binding]]
+name = "game.field.server_chat_packet.language"
+kind = "field"
+value = 0x2
+groups = ["network"]
+evidence_ref = "g10_g13:game.field.server_chat_packet.language"
+
+[[binding]]
+name = "game.field.server_chat_packet.sender"
+kind = "field"
+value = 0xa
+groups = ["network"]
+evidence_ref = "g10_g13:game.field.server_chat_packet.sender"
+
+[[binding]]
+name = "game.field.server_chat_packet.style"
+kind = "field"
+value = 0x9
+groups = ["network"]
+evidence_ref = "g10_g13:game.field.server_chat_packet.style"
+
+[[binding]]
+name = "game.field.server_chat_packet.text"
+kind = "field"
+value = 0x47
+groups = ["network"]
+evidence_ref = "g10_g13:game.field.server_chat_packet.text"
+
+[[binding]]
+name = "game.field.server_chat_packet.unit_id"
+kind = "field"
+value = 0x4
+groups = ["network"]
+evidence_ref = "g10_g13:game.field.server_chat_packet.unit_id"
+
+[[binding]]
+name = "game.field.server_chat_packet.unit_kind"
+kind = "field"
+value = 0x3
+groups = ["network"]
+evidence_ref = "g10_g13:game.field.server_chat_packet.unit_kind"
+
+[[binding]]
+name = "game.field.server_error_packet.error"
+kind = "field"
+value = 0x1
+groups = ["network"]
+evidence_ref = "g10_g13:game.field.server_error_packet.error"
+
+[[binding]]
+name = "game.field.session.connection"
+kind = "field"
+value = 0x20
+groups = ["network"]
+evidence_ref = "g10_g13:game.field.session.connection"
+
+[[binding]]
+name = "game.field.session.kind"
+kind = "field"
+value = 0x14
+groups = ["network"]
+evidence_ref = "g10_g13:game.field.session.kind"
+
+[[binding]]
+name = "game.field.socket_callback.target"
+kind = "field"
+value = 0x8
+groups = ["network"]
+evidence_ref = "g10_g13:game.field.socket_callback.target"
+
+[[binding]]
+name = "game.field.sync_packet.value"
+kind = "field"
+value = 0x1
+groups = ["network"]
+evidence_ref = "g10_g13:game.field.sync_packet.value"
+
+[[binding]]
+name = "game.field.system_packet.color"
+kind = "field"
+value = 0x2
+groups = ["network"]
+evidence_ref = "g10_g13:game.field.system_packet.color"
+
+[[binding]]
+name = "game.field.system_packet.first"
+kind = "field"
+value = 0x8
+groups = ["network"]
+evidence_ref = "g10_g13:game.field.system_packet.first"
+
+[[binding]]
+name = "game.field.system_packet.kind"
+kind = "field"
+value = 0x1
+groups = ["network"]
+evidence_ref = "g10_g13:game.field.system_packet.kind"
+
+[[binding]]
+name = "game.field.system_packet.unit_id"
+kind = "field"
+value = 0x3
+groups = ["network"]
+evidence_ref = "g10_g13:game.field.system_packet.unit_id"
+
+[[binding]]
+name = "game.field.tcp_socket.lock"
+kind = "field"
+value = 0x380
+groups = ["network"]
+evidence_ref = "g10_g13:game.field.tcp_socket.lock"
+
+# ── G13 world ─────────────────────────────────────────────────────────────
+
+[[binding]]
+name = "game.fn.build_monster_regions"
+kind = "fn"
+rva = 0x5098b0
+groups = ["world"]
+evidence_ref = "g10_g13:game.fn.build_monster_regions"
+
+[[binding]]
+name = "game.fn.client_link_portal_owner"
+kind = "fn"
+rva = 0x136940
+groups = ["world"]
+evidence_ref = "g10_g13:game.fn.client_link_portal_owner"
+
+[[binding]]
+name = "game.fn.collision_at"
+kind = "fn"
+rva = 0x364b10
+groups = ["world"]
+evidence_ref = "g10_g13:game.fn.collision_at"
+
+[[binding]]
+name = "game.fn.find_free_spot_near"
+kind = "fn"
+rva = 0x364e90
+groups = ["world"]
+evidence_ref = "g10_g13:game.fn.find_free_spot_near"
+
+[[binding]]
+name = "game.fn.free_monster_regions"
+kind = "fn"
+rva = 0x5086a0
+groups = ["world"]
+evidence_ref = "g10_g13:game.fn.free_monster_regions"
+
+[[binding]]
+name = "game.fn.get_level_links"
+kind = "fn"
+rva = 0x360800
+groups = ["world"]
+evidence_ref = "g10_g13:game.fn.get_level_links"
+
+[[binding]]
+name = "game.fn.get_level_preset_record"
+kind = "fn"
+rva = 0x32c360
+groups = ["world"]
+evidence_ref = "g10_g13:game.fn.get_level_preset_record"
+
+[[binding]]
+name = "game.fn.get_level_record"
+kind = "fn"
+rva = 0x32c4a0
+groups = ["world"]
+evidence_ref = "g10_g13:game.fn.get_level_record"
+
+[[binding]]
+name = "game.fn.get_player_data"
+kind = "fn"
+rva = 0x34b240
+groups = ["world"]
+evidence_ref = "g10_g13:game.fn.get_player_data"
+
+[[binding]]
+name = "game.fn.get_state_stat_list"
+kind = "fn"
+rva = 0x2f5940
+groups = ["world"]
+evidence_ref = "g10_g13:game.fn.get_state_stat_list"
+
+[[binding]]
+name = "game.fn.orig_AllocateActiveRoom"
+kind = "fn"
+rva = 0x2ef340
+groups = ["world"]
+evidence_ref = "g10_g13:game.fn.orig_AllocateActiveRoom"
+
+[[binding]]
+name = "game.fn.orig_CreateUnitClone"
+kind = "fn"
+rva = 0x76a090
+groups = ["world"]
+evidence_ref = "g10_g13:game.fn.orig_CreateUnitClone"
+
+[[binding]]
+name = "game.fn.orig_FindGroundDropPosition"
+kind = "fn"
+rva = 0x3632f0
+groups = ["world"]
+evidence_ref = "g10_g13:game.fn.orig_FindGroundDropPosition"
+
+[[binding]]
+name = "game.fn.orig_GenerateOutdoorLevel"
+kind = "fn"
+rva = 0x3ee320
+groups = ["world"]
+evidence_ref = "g10_g13:game.fn.orig_GenerateOutdoorLevel"
+
+[[binding]]
+name = "game.fn.orig_PopulateRoomSpecialMonsters"
+kind = "fn"
+rva = 0x50aa80
+groups = ["world"]
+evidence_ref = "g10_g13:game.fn.orig_PopulateRoomSpecialMonsters"
+
+[[binding]]
+name = "game.fn.orig_ReinstanceUnit"
+kind = "fn"
+rva = 0x77bf80
+groups = ["world"]
+evidence_ref = "g10_g13:game.fn.orig_ReinstanceUnit"
+
+[[binding]]
+name = "game.fn.outdoor_grid_alter"
+kind = "fn"
+rva = 0x3faa50
+groups = ["world"]
+evidence_ref = "g10_g13:game.fn.outdoor_grid_alter"
+
+[[binding]]
+name = "game.fn.outdoor_grid_get"
+kind = "fn"
+rva = 0x3fa790
+groups = ["world"]
+evidence_ref = "g10_g13:game.fn.outdoor_grid_get"
+
+[[binding]]
+name = "game.fn.outdoor_place_preset"
+kind = "fn"
+rva = 0x3ecfc0
+groups = ["world"]
+evidence_ref = "g10_g13:game.fn.outdoor_place_preset"
+
+[[binding]]
+name = "game.fn.outdoor_test_preset"
+kind = "fn"
+rva = 0x3ee0d0
+groups = ["world"]
+evidence_ref = "g10_g13:game.fn.outdoor_test_preset"
+
+[[binding]]
+name = "game.fn.portal_owner_id"
+kind = "fn"
+rva = 0x510b80
+groups = ["world"]
+evidence_ref = "g10_g13:game.fn.portal_owner_id"
+
+[[binding]]
+name = "game.fn.send_to_client"
+kind = "fn"
+rva = 0x4817f0
+groups = ["world"]
+evidence_ref = "g10_g13:game.fn.send_to_client"
+
+[[binding]]
+name = "game.fn.set_portal_owner_name"
+kind = "fn"
+rva = 0x1cb070
+groups = ["world"]
+evidence_ref = "g10_g13:game.fn.set_portal_owner_name"
+
+[[binding]]
+name = "game.var.debug_disabled"
+kind = "var"
+rva = 0x2a96102
+groups = ["combat", "console", "noname", "pluginsdk", "ui", "world"]
+evidence_ref = "g10_g13:game.var.debug_disabled"
+
+[[binding]]
+name = "game.var.translated_unit_paths"
+kind = "var"
+rva = 0x2a23434
+groups = ["world"]
+evidence_ref = "g10_g13:game.var.translated_unit_paths"
+
+[[binding]]
+name = "game.const.act_count"
+kind = "const"
+value = 0x5
+groups = ["world"]
+evidence_ref = "g10_g13:game.const.act_count"
+
+[[binding]]
+name = "game.const.drop_extra_collision_mask"
+kind = "const"
+value = 0x28
+groups = ["world"]
+evidence_ref = "g10_g13:game.const.drop_extra_collision_mask"
+
+[[binding]]
+name = "game.const.exit_link_count"
+kind = "const"
+value = 0x8
+groups = ["world"]
+evidence_ref = "g10_g13:game.const.exit_link_count"
+
+[[binding]]
+name = "game.const.grid_blocked_mask"
+kind = "const"
+value = 0x1b81
+groups = ["world"]
+evidence_ref = "g10_g13:game.const.grid_blocked_mask"
+
+[[binding]]
+name = "game.const.grid_op_or"
+kind = "const"
+value = 0x0
+groups = ["world"]
+evidence_ref = "g10_g13:game.const.grid_op_or"
+
+[[binding]]
+name = "game.const.grid_preset_anchor"
+kind = "const"
+value = 0x80
+groups = ["world"]
+evidence_ref = "g10_g13:game.const.grid_preset_anchor"
+
+[[binding]]
+name = "game.const.grid_shrine_taken"
+kind = "const"
+value = 0x1000
+groups = ["world"]
+evidence_ref = "g10_g13:game.const.grid_shrine_taken"
+
+[[binding]]
+name = "game.const.grid_waypoint_ground"
+kind = "const"
+value = 0x400
+groups = ["world"]
+evidence_ref = "g10_g13:game.const.grid_waypoint_ground"
+
+[[binding]]
+name = "game.const.grid_waypoint_taken"
+kind = "const"
+value = 0x800
+groups = ["world"]
+evidence_ref = "g10_g13:game.const.grid_waypoint_taken"
+
+[[binding]]
+name = "game.const.level_special_waypoint"
+kind = "const"
+value = 0x3
+groups = ["world"]
+evidence_ref = "g10_g13:game.const.level_special_waypoint"
+
+[[binding]]
+name = "game.const.level_special_waypoint_link"
+kind = "const"
+value = 0x2
+groups = ["world"]
+evidence_ref = "g10_g13:game.const.level_special_waypoint_link"
+
+[[binding]]
+name = "game.const.mark_exit_link_base"
+kind = "const"
+value = 0x4
+groups = ["world"]
+evidence_ref = "g10_g13:game.const.mark_exit_link_base"
+
+[[binding]]
+name = "game.const.mark_exit_link_default"
+kind = "const"
+value = 0x1000
+groups = ["world"]
+evidence_ref = "g10_g13:game.const.mark_exit_link_default"
+
+[[binding]]
+name = "game.const.mark_waypoint"
+kind = "const"
+value = 0x10000
+groups = ["world"]
+evidence_ref = "g10_g13:game.const.mark_waypoint"
+
+[[binding]]
+name = "game.const.mark_waypoint_linked"
+kind = "const"
+value = 0x20000
+groups = ["world"]
+evidence_ref = "g10_g13:game.const.mark_waypoint_linked"
+
+[[binding]]
+name = "game.const.outdoor_cell_shift"
+kind = "const"
+value = 0x3
+groups = ["world"]
+evidence_ref = "g10_g13:game.const.outdoor_cell_shift"
+
+[[binding]]
+name = "game.const.outdoor_min_level_size"
+kind = "const"
+value = 0xf
+groups = ["world"]
+evidence_ref = "g10_g13:game.const.outdoor_min_level_size"
+
+[[binding]]
+name = "game.const.portal_state_mask"
+kind = "const"
+value = 0x3
+groups = ["world"]
+evidence_ref = "g10_g13:game.const.portal_state_mask"
+
+[[binding]]
+name = "game.const.preset_anywhere_flags"
+kind = "const"
+value = 0xf
+groups = ["world"]
+evidence_ref = "g10_g13:game.const.preset_anywhere_flags"
+
+[[binding]]
+name = "game.const.seed_multiplier"
+kind = "const"
+value = 0x6ac690c5
+groups = ["combat", "other", "world"]
+evidence_ref = "g10_g13:game.const.seed_multiplier"
+
+[[binding]]
+name = "game.const.stat_portal_flag"
+kind = "const"
+value = 0x16c
+groups = ["world"]
+evidence_ref = "g10_g13:game.const.stat_portal_flag"
+
+[[binding]]
+name = "game.const.state_portal_flag"
+kind = "const"
+value = 0xdc
+groups = ["world"]
+evidence_ref = "g10_g13:game.const.state_portal_flag"
+
+[[binding]]
+name = "game.const.unit_kind_object"
+kind = "const"
+value = 0x2
+groups = ["world"]
+evidence_ref = "g10_g13:game.const.unit_kind_object"
+
+[[binding]]
+name = "game.field.data_tables.superunique_count"
+kind = "field"
+value = 0x1080
+groups = ["world"]
+evidence_ref = "g10_g13:game.field.data_tables.superunique_count"
+
+[[binding]]
+name = "game.field.drlg_room.level"
+kind = "field"
+value = 0x90
+groups = ["world"]
+evidence_ref = "g10_g13:game.field.drlg_room.level"
+
+[[binding]]
+name = "game.field.game.game_version"
+kind = "field"
+value = 0x106
+groups = ["combat", "world"]
+evidence_ref = "g10_g13:game.field.game.game_version"
+
+[[binding]]
+name = "game.field.game.monster_regions"
+kind = "field"
+value = 0x1d0
+groups = ["world"]
+evidence_ref = "g10_g13:game.field.game.monster_regions"
+
+[[binding]]
+name = "game.field.level.generator"
+kind = "field"
+value = 0x1c8
+groups = ["world"]
+evidence_ref = "g10_g13:game.field.level.generator"
+
+[[binding]]
+name = "game.field.level.id"
+kind = "field"
+value = 0x1f8
+groups = ["world"]
+evidence_ref = "g10_g13:game.field.level.id"
+
+[[binding]]
+name = "game.field.level.outdoor"
+kind = "field"
+value = 0x18
+groups = ["world"]
+evidence_ref = "g10_g13:game.field.level.outdoor"
+
+[[binding]]
+name = "game.field.level.seed"
+kind = "field"
+value = 0x1e4
+groups = ["other", "world"]
+evidence_ref = "g10_g13:game.field.level.seed"
+
+[[binding]]
+name = "game.field.level.size_x"
+kind = "field"
+value = 0x2c
+groups = ["world"]
+evidence_ref = "g10_g13:game.field.level.size_x"
+
+[[binding]]
+name = "game.field.level.size_y"
+kind = "field"
+value = 0x30
+groups = ["world"]
+evidence_ref = "g10_g13:game.field.level.size_y"
+
+[[binding]]
+name = "game.field.level_record.act"
+kind = "field"
+value = 0xd
+groups = ["world"]
+evidence_ref = "g10_g13:game.field.level_record.act"
+
+[[binding]]
+name = "game.field.object_data.interact_type"
+kind = "field"
+value = 0x8
+groups = ["world"]
+evidence_ref = "g10_g13:game.field.object_data.interact_type"
+
+[[binding]]
+name = "game.field.object_data.interact_type_high"
+kind = "field"
+value = 0x78
+groups = ["world"]
+evidence_ref = "g10_g13:game.field.object_data.interact_type_high"
+
+[[binding]]
+name = "game.field.object_data.portal_state"
+kind = "field"
+value = 0x9
+groups = ["world"]
+evidence_ref = "g10_g13:game.field.object_data.portal_state"
+
+[[binding]]
+name = "game.field.outdoor.height_cells"
+kind = "field"
+value = 0xb4
+groups = ["world"]
+evidence_ref = "g10_g13:game.field.outdoor.height_cells"
+
+[[binding]]
+name = "game.field.outdoor.width_cells"
+kind = "field"
+value = 0xb0
+groups = ["world"]
+evidence_ref = "g10_g13:game.field.outdoor.width_cells"
+
+[[binding]]
+name = "game.field.outdoor.main_grid"
+kind = "field"
+value = 0x58
+groups = ["world"]
+evidence_ref = "g10_g13:game.field.outdoor.main_grid"
+
+[[binding]]
+name = "game.field.outdoor.mark_grid"
+kind = "field"
+value = 0x30
+groups = ["world"]
+evidence_ref = "g10_g13:game.field.outdoor.mark_grid"
+
+[[binding]]
+name = "game.field.unit.instance_key"
+kind = "field"
+value = 0xd8
+groups = ["combat", "world"]
+evidence_ref = "g10_g13:game.field.unit.instance_key"
+
+[[binding]]
+name = "game.field.unit.portal_flag"
+kind = "field"
+value = 0x1bb
+groups = ["world"]
+evidence_ref = "g10_g13:game.field.unit.portal_flag"
+
+[[binding]]
+name = "game.field.unit.warp_dest_level"
+kind = "field"
+value = 0x1be
+groups = ["world"]
+evidence_ref = "g10_g13:game.field.unit.warp_dest_level"
+
+[[binding]]
+name = "game.field.unit.warp_target_x"
+kind = "field"
+value = 0x1b6
+groups = ["world"]
+evidence_ref = "g10_g13:game.field.unit.warp_target_x"
+
+[[binding]]
+name = "game.field.unit.warp_target_y"
+kind = "field"
+value = 0x1b8
+groups = ["world"]
+evidence_ref = "g10_g13:game.field.unit.warp_target_y"
+
+[[binding]]
+name = "game.fn.client_player_unit"
+kind = "fn"
+rva = 0x484c90
+groups = ["network"]
+evidence = "game image static: FUN 0x484c90(client, int raw) returns the unit link at client+0x278 (game.field.client.player_unit); with raw 0 and bit 0 of client+0x4e0 clear it re-finds the unit by kind (+0x26c) and id (+0x270) through 0x48fe80 and clears a stale link. 109 callers, 105 pass raw 0 and 4 pass 1. Compat passes only the client, so raw is undefined; either value yields the linked unit or null for a live link"
+
+[[binding]]
+name = "game.field.level_links.target"
+kind = "field"
+value = 0x0
+groups = ["world"]
+evidence_ref = "g10_g13:game.field.level_links.target"
+
+[[binding]]
+name = "game.const.mark_shrine_0"
+kind = "const"
+value = 0x1000
+groups = ["world"]
+evidence_ref = "g10_g13:game.const.mark_shrine_0"
+
+[[binding]]
+name = "game.const.mark_shrine_1"
+kind = "const"
+value = 0x2000
+groups = ["world"]
+evidence_ref = "g10_g13:game.const.mark_shrine_1"
+
+[[binding]]
+name = "game.const.mark_shrine_2"
+kind = "const"
+value = 0x4000
+groups = ["world"]
+evidence_ref = "g10_g13:game.const.mark_shrine_2"
+
+[[binding]]
+name = "game.const.mark_shrine_3"
+kind = "const"
+value = 0x8000
+groups = ["world"]
+evidence_ref = "g10_g13:game.const.mark_shrine_3"
+
+[[binding]]
+name = "game.field.player_data.name"
+kind = "field"
+value = 0x0
+groups = ["network", "saves", "world"]
+evidence_ref = "g10_g13:game.field.player_data.name"

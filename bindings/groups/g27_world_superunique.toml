@@ -1,0 +1,8 @@
+# G27 world superunique flags (lane L29): compat 1156 clears the inline superunique-spawned bitset at game + this field.
+
+[[binding]]
+name = "game.field.game.superunique_spawned"
+kind = "field"
+value = 0x1d8
+groups = ["world"]
+evidence = "game image: the superunique spawn routine looks up the superunique record, then tests bit (id & 7) of byte game[0x1d8 + (id >> 3)] and later sets it with or; game+0x106 (game_version) is read from the same base register"

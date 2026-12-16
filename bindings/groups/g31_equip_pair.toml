@@ -1,0 +1,80 @@
+# PRIVATE PV-BIND lane: names the pluginsdk equip-pair rules (CanEquipItemPair) query.
+
+schema = "olp-bindings/1"
+
+[[binding]]
+name = "game.fn.item_get_type_id"
+kind = "fn"
+rva = 0x372c90
+groups = ["pluginsdk"]
+evidence_ref = "g31_equip_pair:game.fn.item_get_type_id"
+
+[[binding]]
+name = "game.fn.get_monstats_record"
+kind = "fn"
+rva = 0x976e0
+groups = ["pluginsdk"]
+evidence_ref = "g31_equip_pair:game.fn.get_monstats_record"
+
+[[binding]]
+name = "game.field.tables.item_types.rows"
+kind = "field"
+value = 0x1348
+groups = ["pluginsdk"]
+evidence_ref = "g31_equip_pair:game.field.tables.item_types.rows"
+
+[[binding]]
+name = "game.field.tables.item_types.count"
+kind = "field"
+value = 0x1350
+groups = ["pluginsdk"]
+evidence_ref = "g31_equip_pair:game.field.tables.item_types.count"
+
+[[binding]]
+name = "game.const.item_type_row_stride"
+kind = "const"
+value = 0xe8
+groups = ["pluginsdk"]
+evidence_ref = "g31_equip_pair:game.const.item_type_row_stride"
+
+[[binding]]
+name = "game.const.body_loc_right_hand"
+kind = "const"
+value = 0x4
+groups = ["pluginsdk"]
+evidence_ref = "g31_equip_pair:game.const.body_loc_right_hand"
+
+[[binding]]
+name = "game.const.body_loc_right_hand_alt"
+kind = "const"
+value = 0xb
+groups = ["pluginsdk"]
+evidence_ref = "g31_equip_pair:game.const.body_loc_right_hand_alt"
+
+[[binding]]
+name = "game.field.itemtype_record_code"
+kind = "field"
+value = 0x0
+groups = ["pluginsdk"]
+evidence_ref = "g31_equip_pair:game.field.itemtype_record_code"
+
+[[binding]]
+name = "game.field.excel_field.name"
+kind = "field"
+value = 0x0
+groups = ["tables"]
+evidence_ref = "g31_equip_pair:game.field.excel_field.name"
+
+[[binding]]
+name = "game.const.excel_field_code"
+kind = "const"
+value = 0x9
+groups = ["tables"]
+evidence_ref = "g31_equip_pair:game.const.excel_field_code"
+
+[[binding]]
+name = "game.const.excel_field_byte"
+kind = "const"
+value = 0x4
+groups = ["tables"]
+evidence_ref = "g31_equip_pair:game.const.excel_field_byte"

@@ -1,0 +1,109 @@
+# PV-BIND group G21 (layouts): names previously held as layout mismatches because the compat core assumed a different
+# data layout. The public compat core now reads the game's real layouts (D2R-OpenLoader branch
+# w3/compat-layout-tables-ui): row-pointer range bounds, the source handle for source_row_count, the cube rows vector
+# behind the holder's pointer, and inline built-in font slots. Values come from read-only static reading of the d2r-91923-clean
+# game image only. No D2RCore or loader code was read for these entries.
+
+schema = "olp-bindings/1"
+
+[image]
+key = "d2r-91923-clean"
+time_date_stamp = 0x69a774a9
+size_of_image = 0x03e79000
+image_base = 0x140000000
+
+# ── G06 tables: Items range bounds (1170-1172), row pointers into rows +0x15a0, stride 0x1c0 ─────────────────────
+
+[[binding]]
+name = "game.field.tables.items.weapons_begin"
+kind = "field"
+value = 0x15b8
+groups = ["tables"]
+evidence = "game image static: qword row pointer into the items rows (+0x15a0, stride 0x1c0, both bound); the weapon range test FUN 0x320250 checks [+0x15b8, +0x15c0), and the writer FUN 0x315fd0 stores it. Compat (w3/compat-layout-tables-ui) reads it as a row pointer and converts with item_record_stride"
+
+[[binding]]
+name = "game.field.tables.items.armor_begin"
+kind = "field"
+value = 0x15c0
+groups = ["tables"]
+evidence = "game image static: qword row pointer; the armor range test FUN 0x3201b0 checks [+0x15c0, +0x15c8) and FUN 0x320250 uses it as the weapon end; written by FUN 0x315fd0. Compat reads a row pointer"
+
+[[binding]]
+name = "game.field.tables.items.misc_begin"
+kind = "field"
+value = 0x15c8
+groups = ["tables"]
+evidence = "game image static: qword row pointer; the misc range test FUN 0x320200 checks >= +0x15c8 and FUN 0x3201b0 uses it as the armor end; written by FUN 0x315fd0. Compat reads a row pointer"
+
+# ── G06 tables: MagicAffix range bounds (1232, 1233), row pointers into rows +0x15e8, stride 0x8c ────────────────
+
+[[binding]]
+name = "game.field.tables.magic_affixes.prefix_begin"
+kind = "field"
+value = 0x1600
+groups = ["tables"]
+evidence = "game image static: the affix loader FUN 0x319590 (0x319e77-0x319ec7) writes qword row pointers at +0x1600/+0x1608/+0x1610 built with imul 0x8c on the rows at +0x15e8 (count +0x15f0, capacity +0x15f8). Compat reads a row pointer and converts with affix_row_stride"
+
+[[binding]]
+name = "game.field.tables.magic_affixes.suffix_begin"
+kind = "field"
+value = 0x1608
+groups = ["tables"]
+evidence = "game image static: second of the three row pointers FUN 0x319590 writes (0x319e77-0x319ec7). See prefix_begin"
+
+[[binding]]
+name = "game.field.tables.magic_affixes.automagic_begin"
+kind = "field"
+value = 0x1610
+groups = ["tables"]
+evidence = "game image static: third of the three row pointers FUN 0x319590 writes (0x319e77-0x319ec7). See prefix_begin"
+
+# ── G06 tables: RareName range bounds (1234), row pointers into rows +0x1618, stride 0x48 ────────────────────────
+
+[[binding]]
+name = "game.field.tables.rare_names.range0_begin"
+kind = "field"
+value = 0x1630
+groups = ["tables"]
+evidence = "game image static: the rare-name loader FUN 0x31b230 writes a qword row pointer here at 0x31b601 into the rows at +0x1618 (count +0x1620, capacity +0x1628, stride 0x48 bound). Compat reads a row pointer and converts with rare_name_row_stride"
+
+[[binding]]
+name = "game.field.tables.rare_names.range1_begin"
+kind = "field"
+value = 0x1638
+groups = ["tables"]
+evidence = "game image static: FUN 0x31b230 writes the second qword row pointer here at 0x31b627. See range0_begin"
+
+# ── G06 tables: CompileExcelFile row count (1039) ────────────────────────────────────────────────────────────────
+
+[[binding]]
+name = "game.fn.source_row_count"
+kind = "fn"
+rva = 0xa13860
+groups = ["tables"]
+evidence = "game image static: FUN 0xa13860(handle) returns the u32 at handle+0x20; the game's own TXT path FUN 0x2ff970 calls it with the handle *src. game.field.source.data is offset 0, and compat now calls source_row_count(source.data), i.e. with the handle"
+
+# ── G06 tables: ResizeCubeRows (1174) ────────────────────────────────────────────────────────────────────────────
+
+[[binding]]
+name = "game.field.cube_rows_holder.rows"
+kind = "field"
+value = 0x8
+groups = ["tables"]
+evidence = "game image static: 1174 is the call slot of a functor vtable at 0x1d0eb58 (entry 1 = the 1174 import thunk); the functor is {vtable, vector*}. FUN 0x3e3ff0 captures a local vector by pointer, then moves it into the table set +0x1570 through 1175. Compat now reads the vector pointer at h+8 and resizes *(h+8)"
+
+# ── G11 ui: built-in font slots (1007-1010) ──────────────────────────────────────────────────────────────────────
+
+[[binding]]
+name = "game.var.builtin_font_table"
+kind = "var"
+rva = 0x34b2920
+groups = ["ui"]
+evidence = "game image static: the 11 built-in fonts are an inline array of 0x18-byte slots {u32 size @+0, buffer @+8, FT face @+0x10} at this RVA; the built-in font loader FUN 0x909000 fills it with a stride of 3 qwords, next to ft_library at 0x34b2918 (bound); the paths are at 0x253fa20 (builtin_font_paths, bound). Compat now addresses slot i as var + i*font_slot_stride without a dereference"
+
+[[binding]]
+name = "game.const.font_slot_stride"
+kind = "const"
+value = 0x18
+groups = ["ui"]
+evidence = "game image static: FUN 0x909000 advances through the built-in font slots by 3 qwords (0x18); matches font_slot.size +0 (u32, compat now reads 32 bits) and font_slot.face +0x10 (both bound)"

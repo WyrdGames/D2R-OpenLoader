@@ -1,0 +1,87 @@
+# PRIVATE PV-BIND extra shared stash tabs for image key d2r-91923-clean; provenance in evidence/g62_stash_tabs.evidence.toml.
+
+schema = "olp-bindings/1"
+
+[[binding]]
+name = "game.fn.stash_panel_tab_count"
+kind = "fn"
+rva = 0x23b060
+groups = ["stash"]
+evidence_ref = "g62_stash_tabs:game.fn.stash_panel_tab_count"
+
+[[binding]]
+name = "game.fn.stash_panel_prev_ladder"
+kind = "fn"
+rva = 0x23b910
+groups = ["stash"]
+evidence_ref = "g62_stash_tabs:game.fn.stash_panel_prev_ladder"
+
+[[binding]]
+name = "game.fn.stash_panel_category"
+kind = "fn"
+rva = 0x23af50
+groups = ["stash"]
+evidence_ref = "g62_stash_tabs:game.fn.stash_panel_category"
+
+[[binding]]
+name = "game.fn.stash_panel_selected_tab"
+kind = "fn"
+rva = 0x23ad80
+groups = ["stash"]
+evidence_ref = "g62_stash_tabs:game.fn.stash_panel_selected_tab"
+
+[[binding]]
+name = "game.fn.client_local_player_index"
+kind = "fn"
+rva = 0x08b2d0
+groups = ["stash"]
+evidence_ref = "g62_stash_tabs:game.fn.client_local_player_index"
+
+[[binding]]
+name = "game.fn.client_player_by_index"
+kind = "fn"
+rva = 0x09a480
+groups = ["stash"]
+evidence_ref = "g62_stash_tabs:game.fn.client_player_by_index"
+
+[[binding]]
+name = "game.field.stash_panel.active_tab_index"
+kind = "field"
+value = 0x168
+groups = ["stash"]
+evidence_ref = "g62_stash_tabs:game.field.stash_panel.active_tab_index"
+
+[[binding]]
+name = "game.field.stash_panel.prev_ladder_tab_index"
+kind = "field"
+value = 0x170
+groups = ["stash"]
+evidence_ref = "g62_stash_tabs:game.field.stash_panel.prev_ladder_tab_index"
+
+[[binding]]
+name = "game.field.shared_tab_list.entries"
+kind = "field"
+value = 0x0
+groups = ["stash"]
+evidence_ref = "g62_stash_tabs:game.field.shared_tab_list.entries"
+
+[[binding]]
+name = "game.field.shared_tab_list.count"
+kind = "field"
+value = 0x8
+groups = ["stash"]
+evidence_ref = "g62_stash_tabs:game.field.shared_tab_list.count"
+
+[[binding]]
+name = "game.field.shared_tab_entry.unit_id"
+kind = "field"
+value = 0x0
+groups = ["stash"]
+evidence_ref = "g62_stash_tabs:game.field.shared_tab_entry.unit_id"
+
+[[binding]]
+name = "game.const.shared_tab_entry_size"
+kind = "const"
+value = 0x8
+groups = ["stash"]
+evidence_ref = "g62_stash_tabs:game.const.shared_tab_entry_size"

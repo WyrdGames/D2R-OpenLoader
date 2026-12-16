@@ -1,0 +1,66 @@
+# PRIVATE PV-BIND lane: GameRuleService (standard ABI4 0x28) bindings for image key d2r-91923-clean; provenance in evidence/g76_game_rules.evidence.toml.
+
+schema = "olp-bindings/1"
+
+[[binding]]
+name = "game.field.game.data_set"
+kind = "field"
+value = 0x106
+groups = ["host"]
+evidence_ref = "g06_tables:game.field.game.data_set"
+
+[[binding]]
+name = "game.fn.FindUnitSkill"
+kind = "fn"
+rva = 0x33dcd0
+groups = ["host"]
+evidence_ref = "g04_widestats:game.fn.FindUnitSkill"
+
+[[binding]]
+name = "game.fn.EvalSkillCalc"
+kind = "fn"
+rva = 0x3b5160
+groups = ["host"]
+evidence_ref = "g04_widestats:game.fn.EvalSkillCalc"
+
+[[binding]]
+name = "game.field.skills_row.max_level"
+kind = "field"
+value = 0x184
+groups = ["host"]
+evidence_ref = "g76_game_rules:game.field.skills_row.max_level"
+
+[[binding]]
+name = "game.field.skills_row.point_cost_calc"
+kind = "field"
+value = 0x210
+groups = ["host"]
+evidence_ref = "g76_game_rules:game.field.skills_row.point_cost_calc"
+
+[[binding]]
+name = "game.fn.skill_gate_0"
+kind = "fn"
+rva = 0x436bd0
+groups = ["host"]
+evidence_ref = "g76_game_rules:game.fn.skill_gate_0"
+
+[[binding]]
+name = "game.fn.skill_gate_1"
+kind = "fn"
+rva = 0x339330
+groups = ["host"]
+evidence_ref = "g76_game_rules:game.fn.skill_gate_1"
+
+[[binding]]
+name = "game.fn.skill_gate_2"
+kind = "fn"
+rva = 0x339c00
+groups = ["host"]
+evidence_ref = "g76_game_rules:game.fn.skill_gate_2"
+
+[[binding]]
+name = "host.fn.is_town_level"
+kind = "fn"
+rva = 0x327850
+groups = []
+evidence_ref = "g76_game_rules:host.fn.is_town_level"

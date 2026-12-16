@@ -1,0 +1,95 @@
+# PRIVATE PV-BIND loot filter and hovered item (g34) for image key d2r-91923-clean; merge into d2r-91923-clean.toml, schema in README.md.
+# Provenance lives in bindings/evidence/g34_loot_hover.evidence.toml.
+
+schema = "olp-bindings/1"
+
+[image]
+key = "d2r-91923-clean"
+time_date_stamp = 0x6ab3782c
+size_of_image = 0x05643000
+image_base = 0x140000000
+
+[[binding]]
+name = "game.field.loot_filter_entry.root"
+kind = "field"
+value = 0x0
+groups = ["items"]
+evidence_ref = "g34_loot_hover:game.field.loot_filter_entry.root"
+
+[[binding]]
+name = "game.field.loot_filter_entry.widget"
+kind = "field"
+value = 0x48
+groups = ["items"]
+evidence_ref = "g34_loot_hover:game.field.loot_filter_entry.widget"
+
+# Needs the two-argument call (widget, null): a one-argument caller makes the game write through an undefined pointer.
+[[binding]]
+name = "game.fn.ui_hovered_item"
+kind = "fn"
+rva = 0x2a89c0
+groups = ["items"]
+evidence_ref = "g34_loot_hover:game.fn.ui_hovered_item"
+
+[[binding]]
+name = "game.field.unit.class_id"
+kind = "field"
+value = 4
+groups = ["saves"]
+evidence = "Restated to add the group that queries it; the value is unchanged."
+
+[[binding]]
+name = "game.field.string.data"
+kind = "field"
+value = 0x0
+groups = ["items"]
+evidence = "Restated to add the group that queries it; the value is unchanged."
+
+[[binding]]
+name = "game.field.string.size"
+kind = "field"
+value = 0x8
+groups = ["items"]
+evidence = "Restated to add the group that queries it; the value is unchanged."
+
+[[binding]]
+name = "game.fn.default_allocator"
+kind = "fn"
+rva = 0x12063c0
+groups = ["items", "widestats"]
+evidence = "Restated to add the group that queries it; the value is unchanged."
+
+[[binding]]
+name = "game.fn.get_data_tables"
+kind = "fn"
+rva = 0x300a90
+groups = ["noname"]
+evidence = "Restated to add the group that queries it; the value is unchanged."
+
+[[binding]]
+name = "game.field.item_data.quality"
+kind = "field"
+value = 0x0
+groups = ["noname"]
+evidence = "Restated to add the group that queries it; the value is unchanged."
+
+[[binding]]
+name = "game.field.data_tables.setitems_count"
+kind = "field"
+value = 0x13b0
+groups = ["noname"]
+evidence = "Restated to add the group that queries it; the value is unchanged."
+
+[[binding]]
+name = "game.field.data_tables.uniqueitems_count"
+kind = "field"
+value = 0x13d0
+groups = ["noname"]
+evidence = "Restated to add the group that queries it; the value is unchanged."
+
+[[binding]]
+name = "game.fn.set_unit_state"
+kind = "fn"
+rva = 0x3354c0
+groups = ["noname"]
+evidence = "Restated to add the group that queries it; the value is unchanged."

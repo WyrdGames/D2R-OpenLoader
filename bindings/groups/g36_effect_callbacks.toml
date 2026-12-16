@@ -1,0 +1,17 @@
+# PRIVATE PV-BIND effect-callback table (g36) for image key d2r-91923-clean; merge into d2r-91923-clean.toml, schema in README.md.
+# Provenance lives in bindings/evidence/g36_effect_callbacks.evidence.toml.
+
+schema = "olp-bindings/1"
+
+[image]
+key = "d2r-91923-clean"
+time_date_stamp = 0x6ab3782c
+size_of_image = 0x05643000
+image_base = 0x140000000
+
+[[binding]]
+name = "game.var.EffectCallbackTable"
+kind = "var"
+rva = 0x238e5c0
+groups = ["widestats"]
+evidence_ref = "g36_effect_callbacks:game.var.EffectCallbackTable"

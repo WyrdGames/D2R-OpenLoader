@@ -1,0 +1,230 @@
+# PRIVATE PV-BIND controller routes (Area 3/4) for image key d2r-91923-clean; provenance in evidence/g70_controller_routes.evidence.toml.
+
+schema = "olp-bindings/1"
+
+# ControllerOverlay tabs and dual background
+
+[[binding]]
+name = "game.field.controller_overlay.dual_bg_frame"
+kind = "field"
+value = 0x438
+groups = ["noname"]
+evidence_ref = "g70_controller_routes:game.field.controller_overlay.dual_bg_frame"
+
+[[binding]]
+name = "game.field.controller_overlay.switcher_tabs"
+kind = "field"
+value = 0x450
+groups = ["noname"]
+evidence_ref = "g70_controller_routes:game.field.controller_overlay.switcher_tabs"
+
+[[binding]]
+name = "game.fn.controller_overlay_clear_tabs"
+kind = "fn"
+rva = 0x1f5d60
+groups = ["noname"]
+evidence_ref = "g70_controller_routes:game.fn.controller_overlay_clear_tabs"
+
+[[binding]]
+name = "game.fn.controller_overlay_add_tab"
+kind = "fn"
+rva = 0x1f5a80
+groups = ["noname"]
+evidence_ref = "g70_controller_routes:game.fn.controller_overlay_add_tab"
+
+[[binding]]
+name = "game.fn.controller_overlay_add_custom_tab"
+kind = "fn"
+rva = 0x1f5990
+groups = ["noname"]
+evidence_ref = "g70_controller_routes:game.fn.controller_overlay_add_custom_tab"
+
+[[binding]]
+name = "game.fn.controller_overlay_set_tab_enabled"
+kind = "fn"
+rva = 0x1f6ed0
+groups = ["noname"]
+evidence_ref = "g70_controller_routes:game.fn.controller_overlay_set_tab_enabled"
+
+[[binding]]
+name = "game.fn.controller_overlay_show_active_tab_bar"
+kind = "fn"
+rva = 0x1f79f0
+groups = ["noname"]
+evidence_ref = "g70_controller_routes:game.fn.controller_overlay_show_active_tab_bar"
+
+# UISwitcher state and panel switching
+
+[[binding]]
+name = "game.fn.uiswitcher_set_active_index"
+kind = "fn"
+rva = 0x27f2f0
+groups = ["noname"]
+evidence_ref = "g70_controller_routes:game.fn.uiswitcher_set_active_index"
+
+[[binding]]
+name = "game.field.uiswitcher.panels"
+kind = "field"
+value = 0x168
+groups = ["noname"]
+evidence_ref = "g70_controller_routes:game.field.uiswitcher.panels"
+
+[[binding]]
+name = "game.field.uiswitcher.panel_count"
+kind = "field"
+value = 0x188
+groups = ["noname"]
+evidence_ref = "g70_controller_routes:game.field.uiswitcher.panel_count"
+
+[[binding]]
+name = "game.field.uiswitcher.active_index"
+kind = "field"
+value = 0x1b8
+groups = ["noname"]
+evidence_ref = "g70_controller_routes:game.field.uiswitcher.active_index"
+
+# Widget focus, hover, and TabBar controls
+
+[[binding]]
+name = "game.fn.widget_unfocus"
+kind = "fn"
+rva = 0x857c00
+groups = ["noname"]
+evidence_ref = "g70_controller_routes:game.fn.widget_unfocus"
+
+[[binding]]
+name = "game.fn.widget_is_hovered"
+kind = "fn"
+rva = 0x876160
+groups = ["noname"]
+evidence_ref = "g70_controller_routes:game.fn.widget_is_hovered"
+
+[[binding]]
+name = "game.fn.tab_bar_set_highlight"
+kind = "fn"
+rva = 0x879470
+groups = ["noname"]
+evidence_ref = "g70_controller_routes:game.fn.tab_bar_set_highlight"
+
+[[binding]]
+name = "game.field.tab_bar.hovered_tab_index"
+kind = "field"
+value = 0x544
+groups = ["noname"]
+evidence_ref = "g70_controller_routes:game.field.tab_bar.hovered_tab_index"
+
+[[binding]]
+name = "game.field.tab_bar.tab_count"
+kind = "field"
+value = 0x558
+groups = ["noname"]
+evidence_ref = "g70_controller_routes:game.field.tab_bar.tab_count"
+
+[[binding]]
+name = "game.field.tab_bar.tab_enabled"
+kind = "field"
+value = 0x1788
+groups = ["noname"]
+evidence_ref = "g70_controller_routes:game.field.tab_bar.tab_enabled"
+
+# PanelManager, FocusManager, and UI input routing
+
+[[binding]]
+name = "game.fn.panel_manager_open_panel"
+kind = "fn"
+rva = 0xcd7c0
+groups = ["noname"]
+evidence_ref = "g70_controller_routes:game.fn.panel_manager_open_panel"
+
+[[binding]]
+name = "game.fn.panel_manager_close_panel"
+kind = "fn"
+rva = 0xc7d30
+groups = ["noname"]
+evidence_ref = "g70_controller_routes:game.fn.panel_manager_close_panel"
+
+[[binding]]
+name = "game.fn.ui_consume_message"
+kind = "fn"
+rva = 0x843fc0
+groups = ["noname"]
+evidence_ref = "g70_controller_routes:game.fn.ui_consume_message"
+
+[[binding]]
+name = "game.fn.ui_modal_blocked"
+kind = "fn"
+rva = 0x8460d0
+groups = ["noname"]
+evidence_ref = "g70_controller_routes:game.fn.ui_modal_blocked"
+
+[[binding]]
+name = "game.fn.focus_manager_get"
+kind = "fn"
+rva = 0x846020
+groups = ["noname", "ui"]
+evidence_ref = "g70_controller_routes:game.fn.focus_manager_get"
+
+[[binding]]
+name = "game.field.focus_manager.text_input_active"
+kind = "field"
+value = 0x1a8
+groups = ["noname"]
+evidence_ref = "g70_controller_routes:game.field.focus_manager.text_input_active"
+
+[[binding]]
+name = "game.field.input_event.action"
+kind = "field"
+value = 0x10
+groups = ["noname"]
+evidence_ref = "g70_controller_routes:game.field.input_event.action"
+
+[[binding]]
+name = "game.field.input_event.is_repeat"
+kind = "field"
+value = 0x18
+groups = ["noname"]
+evidence_ref = "g70_controller_routes:game.field.input_event.is_repeat"
+
+# UI panel and controller action constants
+
+[[binding]]
+name = "game.const.ui_panel_inventory"
+kind = "const"
+value = 1
+groups = ["noname"]
+evidence_ref = "g70_controller_routes:game.const.ui_panel_inventory"
+
+[[binding]]
+name = "game.const.ctrl_action_accept"
+kind = "const"
+value = 0x0
+groups = ["noname"]
+evidence_ref = "g70_controller_routes:game.const.ctrl_action_accept"
+
+[[binding]]
+name = "game.const.ctrl_action_cancel"
+kind = "const"
+value = 0x9
+groups = ["noname"]
+evidence_ref = "g70_controller_routes:game.const.ctrl_action_cancel"
+
+[[binding]]
+name = "game.const.ctrl_action_prev_tab"
+kind = "const"
+value = 0x13
+groups = ["noname"]
+evidence_ref = "g70_controller_routes:game.const.ctrl_action_prev_tab"
+
+[[binding]]
+name = "game.const.ctrl_action_next_tab"
+kind = "const"
+value = 0x14
+groups = ["noname"]
+evidence_ref = "g70_controller_routes:game.const.ctrl_action_next_tab"
+
+[[binding]]
+name = "game.const.ctrl_action_toggle_menu"
+kind = "const"
+value = 0x17
+groups = ["noname"]
+evidence_ref = "g70_controller_routes:game.const.ctrl_action_toggle_menu"

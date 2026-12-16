@@ -1,0 +1,59 @@
+# Shared skill bonus (ordinals 1285 and 1286).
+
+schema = "olp-bindings/1"
+
+[[binding]]
+name = "game.fn.SkillDescRow"
+kind = "fn"
+rva = 0x88850
+groups = ["widestats"]
+evidence_ref = "g29_skill_bonus:game.fn.SkillDescRow"
+
+[[binding]]
+name = "game.fn.UnitPlayerClass"
+kind = "fn"
+rva = 0x3473d0
+groups = ["widestats"]
+evidence_ref = "g29_skill_bonus:game.fn.UnitPlayerClass"
+
+[[binding]]
+name = "game.field.Skill.bonusLevel"
+kind = "field"
+value = 0x44
+groups = ["widestats"]
+evidence_ref = "g29_skill_bonus:game.field.Skill.bonusLevel"
+
+[[binding]]
+name = "game.field.SkillRow.charClass"
+kind = "field"
+value = 0x2c
+groups = ["widestats"]
+evidence_ref = "g29_skill_bonus:game.field.SkillRow.charClass"
+
+[[binding]]
+name = "game.field.SkillRow.elemental"
+kind = "field"
+value = 0x284
+groups = ["widestats"]
+evidence_ref = "g29_skill_bonus:game.field.SkillRow.elemental"
+
+[[binding]]
+name = "game.field.SkillDescRow.tab"
+kind = "field"
+value = 0x2
+groups = ["widestats"]
+evidence_ref = "g29_skill_bonus:game.field.SkillDescRow.tab"
+
+[[binding]]
+name = "game.field.unit.flags"
+kind = "field"
+value = 0x124
+groups = []
+evidence_ref = "g29_skill_bonus:game.field.unit.flags"
+
+[[binding]]
+name = "game.const.UnitFlagPlayerClassMonster"
+kind = "const"
+value = 0x200
+groups = ["widestats"]
+evidence_ref = "g29_skill_bonus:game.const.UnitFlagPlayerClassMonster"

@@ -1,0 +1,16 @@
+# PRIVATE PV-BIND (wide-stat op engine) for image key d2r-91923-clean: the MonStats row count inside the table set. Its offset is checked against the image by tools/field_witnesses.tsv in verify_image.py.
+
+schema = "olp-bindings/1"
+
+[image]
+key = "d2r-91923-clean"
+time_date_stamp = 0x6ab3782c
+size_of_image = 0x05643000
+image_base = 0x140000000
+
+[[binding]]
+name = "game.field.data_tables.monstats_count"
+kind = "field"
+value = 0xf60
+groups = ["widestats"]
+evidence = "Game image: the MonStats row vector sits at table-set +0xf58 (begin pointer, row size 0x1fc) and its element count is the qword at +0xf60. The game's own MonStats row-count leaf 0xf84f0 returns that qword (mov rbx, [rax+0xf60] at 0xf84fb, asserting it fits int32), and the MonStats row getter 0x976e0 rejects ids at or above it (cmp rbx, [rax+0xf60] at 0x97701) before indexing +0xf58. The compat read is a uint64 at the same place. Both instructions are pinned in tools/field_witnesses.tsv"

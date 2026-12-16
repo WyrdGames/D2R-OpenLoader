@@ -1,0 +1,115 @@
+# PRIVATE PV-BIND lane L2 (overlay family: Overlay 20) for image key d2r-91923-clean; provenance in evidence/g51_l2_overlay.evidence.toml.
+
+schema = "olp-bindings/1"
+
+[[binding]]
+name = "game.var.imgui_context"
+kind = "var"
+rva = 0x34f0e50
+groups = ["host"]
+evidence_ref = "g51_l2_overlay:game.var.imgui_context"
+
+[[binding]]
+name = "game.field.imgui_context.display_size"
+kind = "field"
+value = 0x10
+groups = ["host"]
+evidence_ref = "g51_l2_overlay:game.field.imgui_context.display_size"
+
+[[binding]]
+name = "game.field.imgui_context.delta_time"
+kind = "field"
+value = 0x18
+groups = ["host"]
+evidence_ref = "g51_l2_overlay:game.field.imgui_context.delta_time"
+
+[[binding]]
+name = "game.fn.imgui_get_font_size"
+kind = "fn"
+rva = 0xce9c60
+groups = ["host"]
+evidence_ref = "g51_l2_overlay:game.fn.imgui_get_font_size"
+
+[[binding]]
+name = "game.fn.imgui_set_next_window_pos"
+kind = "fn"
+rva = 0xcf8630
+groups = ["host"]
+evidence_ref = "g51_l2_overlay:game.fn.imgui_set_next_window_pos"
+
+[[binding]]
+name = "game.fn.imgui_set_next_window_size"
+kind = "fn"
+rva = 0xcf8670
+groups = ["host"]
+evidence_ref = "g51_l2_overlay:game.fn.imgui_set_next_window_size"
+
+[[binding]]
+name = "game.fn.imgui_get_window_draw_list"
+kind = "fn"
+rva = 0xceaed0
+groups = ["host"]
+evidence_ref = "g51_l2_overlay:game.fn.imgui_get_window_draw_list"
+
+[[binding]]
+name = "game.fn.imgui_calc_text_size"
+kind = "fn"
+rva = 0xce67a0
+groups = ["host"]
+evidence_ref = "g51_l2_overlay:game.fn.imgui_calc_text_size"
+
+[[binding]]
+name = "game.fn.imgui_draw_list_add_line"
+kind = "fn"
+rva = 0xcfe590
+groups = ["host"]
+evidence_ref = "g51_l2_overlay:game.fn.imgui_draw_list_add_line"
+
+[[binding]]
+name = "game.fn.imgui_draw_list_add_rect"
+kind = "fn"
+rva = 0xcff660
+groups = ["host"]
+evidence_ref = "g51_l2_overlay:game.fn.imgui_draw_list_add_rect"
+
+[[binding]]
+name = "game.fn.imgui_draw_list_add_rect_filled"
+kind = "fn"
+rva = 0xcff760
+groups = ["host"]
+evidence_ref = "g51_l2_overlay:game.fn.imgui_draw_list_add_rect_filled"
+
+[[binding]]
+name = "game.fn.imgui_draw_list_add_text"
+kind = "fn"
+rva = 0xcffb70
+groups = ["host"]
+evidence_ref = "g51_l2_overlay:game.fn.imgui_draw_list_add_text"
+
+[[binding]]
+name = "game.fn.imgui_draw_list_push_clip_rect"
+kind = "fn"
+rva = 0xd03a30
+groups = ["host"]
+evidence_ref = "g51_l2_overlay:game.fn.imgui_draw_list_push_clip_rect"
+
+[[binding]]
+name = "game.fn.imgui_draw_list_pop_clip_rect"
+kind = "fn"
+rva = 0xd03760
+groups = ["host"]
+evidence_ref = "g51_l2_overlay:game.fn.imgui_draw_list_pop_clip_rect"
+
+[[binding]]
+name = "game.fn.imgui_begin"
+kind = "fn"
+rva = 0xce2ba0
+groups = ["host"]
+evidence = "repeated with the same value: the host overlay family (core/host/src/families) also queries it"
+
+[[binding]]
+name = "game.fn.imgui_end"
+kind = "fn"
+rva = 0xce7f00
+groups = ["host"]
+evidence = "repeated with the same value: the host overlay family (core/host/src/families) also queries it"

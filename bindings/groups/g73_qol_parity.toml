@@ -1,0 +1,142 @@
+# Game-image-verified QoL parity bindings for d2r-91923-clean (noname, tables).
+
+schema = "olp-bindings/1"
+
+[image]
+key = "d2r-91923-clean"
+time_date_stamp = 0x6ab3782c
+size_of_image = 0x05643000
+image_base = 0x140000000
+
+[[binding]]
+name = "game.fn.get_launch_parameters"
+kind = "fn"
+rva = 0x76010
+groups = ["noname"]
+evidence_ref = "g06_tables:game.fn.get_launch_parameters"
+
+[[binding]]
+name = "game.fn.get_render_context"
+kind = "fn"
+rva = 0xe21140
+groups = ["noname"]
+evidence = "d2r-91923-clean.exe 0xe21140: thread-safe singleton accessor returning the render context pointer; called at 0x8ec3c right before checking byte [rax+0x1383b2]"
+
+[[binding]]
+name = "game.fn.set_audio_locale"
+kind = "fn"
+rva = 0x5f68e0
+groups = ["noname"]
+evidence = "d2r-91923-clean.exe 0x5f68e0: mov [0x23ae4c4], ecx; ret, paired with set_text_locale at 0x5f68d0 writing 0x23ae4c0"
+
+[[binding]]
+name = "game.fn.default_text_locale"
+kind = "fn"
+rva = 0x5f60a0
+groups = ["noname"]
+evidence = "d2r-91923-clean.exe 0x5f60a0: fallback default text locale resolver called at 0x77866 inside parse_launch_params when CLI and launcher locales return -1"
+
+[[binding]]
+name = "game.field.launch_params.reset_offline_maps"
+kind = "field"
+value = 0xb24
+groups = ["noname"]
+evidence = "d2r-91923-clean.exe: launch parameter table registers offset 0xb24 at 0x2ceb4; caller at 0x4210ba calls get_launch_parameters (0x76010) and reads byte [rax+0xb24] at 0x4210bf (pinned in tools/field_witnesses.tsv)"
+
+[[binding]]
+name = "game.field.launch_params.enable_respec"
+kind = "field"
+value = 0xb25
+groups = ["noname"]
+evidence = "d2r-91923-clean.exe: launch parameter table registers offset 0xb25 at 0x2cec6; caller at 0x404a9e calls get_launch_parameters (0x76010) and reads byte [rax+0xb25] at 0x404aa3 (pinned in tools/field_witnesses.tsv)"
+
+[[binding]]
+name = "game.field.launch_params.rotw_legacy_graphics"
+kind = "field"
+value = 0x1e63
+groups = ["noname"]
+evidence = "d2r-91923-clean.exe: caller at 0x8ec2e calls get_launch_parameters (0x76010) and reads byte [rax+0x1e63] at 0x8ec33 before checking render_context+0x1383b2 (pinned in tools/field_witnesses.tsv)"
+
+[[binding]]
+name = "game.field.launch_params.game_mode"
+kind = "field"
+value = 0x39
+groups = ["noname"]
+evidence = "d2r-91923-clean.exe: caller at 0x134f8f calls get_launch_parameters (0x76010) and checks dword [rax+0x39] at 0x134f94"
+
+[[binding]]
+name = "game.field.launch_params.locale_code"
+kind = "field"
+value = 0x620
+groups = ["noname"]
+evidence = "d2r-91923-clean.exe: parse_launch_params passes lea rcx, [rsi+0x620] at 0x7783b to locale_code_to_index (0x5f5f50) (pinned in tools/field_witnesses.tsv)"
+
+[[binding]]
+name = "game.field.render_context.rotw_legacy_graphics"
+kind = "field"
+value = 0x1383b2
+groups = ["noname"]
+evidence = "d2r-91923-clean.exe: caller at 0x8ec3c calls get_render_context (0xe21140) and reads byte [rax+0x1383b2] at 0x8ec41; registered at 0xf26680 with label 'Enable Toggle to SD hotkey for post-expansion games' (pinned in tools/field_witnesses.tsv)"
+
+[[binding]]
+name = "game.field.mp_panel.show_area_name"
+kind = "field"
+value = 0x169
+groups = ["noname"]
+evidence = "d2r-91923-clean.exe: mp_panel_build_text (0x14751e0) checks byte [r15+0x169] at 0x147534c (pinned in tools/field_witnesses.tsv)"
+
+[[binding]]
+name = "game.field.mp_panel.show_game_version"
+kind = "field"
+value = 0x16b
+groups = ["noname"]
+evidence = "d2r-91923-clean.exe: mp_panel constructor initializes bool flags +0x168..+0x16b to 1 via mov dword [rdi+0x168], 0x1010101 at 0x1475bae"
+
+[[binding]]
+name = "game.field.mp_panel.show_game_difficulty"
+kind = "field"
+value = 0x16c
+groups = ["noname"]
+evidence = "d2r-91923-clean.exe: mp_panel_build_text (0x14751e0) checks byte [r15+0x16c] at 0x1475710 (pinned in tools/field_witnesses.tsv)"
+
+[[binding]]
+name = "game.field.mp_panel.show_game_ip_address"
+kind = "field"
+value = 0x16d
+groups = ["noname"]
+evidence = "d2r-91923-clean.exe: mp_panel_build_text (0x14751e0) checks byte [r15+0x16d] at 0x147577a (pinned in tools/field_witnesses.tsv)"
+
+[[binding]]
+name = "game.field.mp_panel.show_game_type_expansion"
+kind = "field"
+value = 0x16e
+groups = ["noname"]
+evidence = "d2r-91923-clean.exe: mp_panel_build_text (0x14751e0) checks byte [r15+0x16e] at 0x1475823 (pinned in tools/field_witnesses.tsv)"
+
+[[binding]]
+name = "game.field.mp_panel.info_text"
+kind = "field"
+value = 0x198
+groups = ["noname"]
+evidence = "d2r-91923-clean.exe: caller at 0x1476339 reads qword [rsi+0x198] immediately after mp_panel_build_text populates the info text string (pinned in tools/field_witnesses.tsv)"
+
+[[binding]]
+name = "game.field.item_record.show_level"
+kind = "field"
+value = 0x10e
+groups = ["tables"]
+evidence = "d2r-91923-clean.exe: item record ShowLevel byte at +0x10e read at 0x1e2113 (cmp byte [r15+0x10e], 0), 0x37a7fe (cmp byte [rax+0x10e], 0), and 0x37d71f (cmp byte [rax+0x10e], r12b) (pinned in tools/field_witnesses.tsv)"
+
+[[binding]]
+name = "game.field.string.data"
+kind = "field"
+value = 0x0
+groups = ["noname"]
+evidence = "Restated to add the group that queries it; the value is unchanged."
+
+[[binding]]
+name = "game.field.string.size"
+kind = "field"
+value = 0x8
+groups = ["noname"]
+evidence = "Restated to add the group that queries it; the value is unchanged."
