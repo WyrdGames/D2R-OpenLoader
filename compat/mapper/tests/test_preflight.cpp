@@ -11,6 +11,7 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <vector>
 
 using namespace ol::mapper;
 namespace fs = std::filesystem;
@@ -197,6 +198,14 @@ static void pf07_resolve_cli_paths() {
     resolveCliPaths(empty, base.root);
     MT_CHECK(empty.configPath.empty());
     MT_CHECK(empty.logPath.empty());
+
+    const char* withGameArgs[] = {"launch", "--image", "D2R.exe", "-txt", "--", "-w", "relative/arg"};
+    auto forwarded = parseCli(7, withGameArgs);
+    MT_CHECK(forwarded.valid);
+    resolveCliPaths(forwarded, base.root);
+    MT_CHECK_EQ(forwarded.imagePath, under("D2R.exe"));
+    const std::vector<std::string> expectedGameArgs{"-w", "relative/arg", "-txt"};
+    MT_CHECK_EQ(forwarded.gameArgs, expectedGameArgs);
 }
 
 // PF-08: every failure kind gives a headline, the exact path checked, the reason, a fix and the exit code.
