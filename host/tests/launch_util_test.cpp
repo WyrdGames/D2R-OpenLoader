@@ -107,6 +107,30 @@ void testPreCliFlags() {
               "scanPreCliFlags ignores flag-shaped values");
 }
 
+void testNormalizedDebugModeFlag() {
+    using olp::launch::normalizedDebugModeFlag;
+    auto checkFlag = [](const char* in, const char* want, const char* what) {
+        const char* got = normalizedDebugModeFlag(in);
+        if (!want) {
+            checkTrue(got == nullptr, what);
+        } else {
+            checkTrue(got != nullptr && std::strcmp(got, want) == 0, what);
+        }
+    };
+    checkFlag("-debug_mode", "-debug_mode", "normalizedDebugModeFlag -debug_mode");
+    checkFlag("--debug-mode", "-debug_mode", "normalizedDebugModeFlag --debug-mode");
+    checkFlag("-DEBUG_MODE", "-debug_mode", "normalizedDebugModeFlag -DEBUG_MODE");
+    checkFlag("--Debug-Mode", "-debug_mode", "normalizedDebugModeFlag --Debug-Mode");
+    checkFlag("-no_debug_mode", "-no_debug_mode", "normalizedDebugModeFlag -no_debug_mode");
+    checkFlag("--no-debug-mode", "-no_debug_mode", "normalizedDebugModeFlag --no-debug-mode");
+    checkFlag("-NO_DEBUG_MODE", "-no_debug_mode", "normalizedDebugModeFlag -NO_DEBUG_MODE");
+    checkFlag("--No-Debug-Mode", "-no_debug_mode", "normalizedDebugModeFlag --No-Debug-Mode");
+    checkFlag("", nullptr, "normalizedDebugModeFlag empty");
+    checkFlag("--debug_mode", nullptr, "normalizedDebugModeFlag --debug_mode rejected");
+    checkFlag("-no-debug-mode", nullptr, "normalizedDebugModeFlag -no-debug-mode rejected");
+    checkFlag("debug_mode", nullptr, "normalizedDebugModeFlag bare rejected");
+}
+
 #ifdef _WIN32
 
 void check(bool ok, const char* what) {
@@ -471,6 +495,86 @@ void testSplitArgsPatchTable() {
     }
 }
 
+void testSplitArgsDebugMode() {
+    using namespace olp::launch;
+
+    {
+        PrivateArgs p;
+        std::string err;
+        const std::vector<std::string> argv = {
+            "ol_private_launch.exe", "--profile", "d2r-91923-clean", "-debug_mode", "--no-debug-mode",
+            "--debug-mode", "-no_debug_mode", "--dry-run",
+        };
+        check(splitArgs(argv, p, err), "splitArgs debug_mode flags before -- valid");
+        checkEq(err, "", "splitArgs debug_mode flags before -- no error");
+        check(p.rest.size() == 4, "splitArgs debug_mode flags before -- stripped from rest");
+        checkEq(p.gameArgs, "-debug_mode -no_debug_mode -debug_mode -no_debug_mode",
+                "splitArgs debug_mode flags before -- normalized in gameArgs");
+        check(p.gameTokens == std::vector<std::string>{"-debug_mode", "-no_debug_mode", "-debug_mode", "-no_debug_mode"},
+              "splitArgs debug_mode flags before -- normalized in gameTokens");
+    }
+
+    {
+        PrivateArgs p;
+        std::string err;
+        const std::vector<std::string> argv = {
+            "ol_private_launch.exe", "--profile", "d2r-91923-clean", "--", "-txt", "--Debug-Mode", "--No-Debug-Mode",
+            "-DEBUG_MODE", "-NO_DEBUG_MODE",
+        };
+        check(splitArgs(argv, p, err), "splitArgs debug_mode flags after -- valid");
+        checkEq(err, "", "splitArgs debug_mode flags after -- no error");
+        check(p.rest.size() == 3, "splitArgs debug_mode flags after -- rest unchanged");
+        checkEq(p.gameArgs, "-txt -debug_mode -no_debug_mode -debug_mode -no_debug_mode",
+                "splitArgs debug_mode flags after -- normalized in gameArgs");
+        check(p.gameTokens ==
+                  std::vector<std::string>{"-txt", "-debug_mode", "-no_debug_mode", "-debug_mode", "-no_debug_mode"},
+              "splitArgs debug_mode flags after -- normalized in gameTokens");
+    }
+
+    {
+        PrivateArgs p;
+        std::string err;
+        const std::vector<std::string> argv = {
+            "ol_private_launch.exe", "--", "-mod", "--debug-mode", "--no-debug-mode", "--MOD", "--no-debug-mode",
+            "--debug-mode",
+        };
+        check(splitArgs(argv, p, err), "splitArgs debug_mode after -mod/--mod after -- valid");
+        checkEq(p.gameArgs, "-mod --debug-mode -no_debug_mode --MOD --no-debug-mode -debug_mode",
+                "splitArgs preserves debug_mode-shaped mod names after --");
+        check(p.gameTokens == std::vector<std::string>{"-mod", "--debug-mode", "-no_debug_mode", "--MOD",
+                                                       "--no-debug-mode", "-debug_mode"},
+              "splitArgs preserves debug_mode-shaped mod tokens after --");
+    }
+
+    {
+        PrivateArgs p;
+        std::string err;
+        const std::vector<std::string> argv = {
+            "ol_private_launch.exe", "--", "-mod", "-mod", "--debug-mode",
+        };
+        check(splitArgs(argv, p, err), "splitArgs -mod followed by literal -mod then --debug-mode valid");
+        check(p.gameTokens == std::vector<std::string>{"-mod", "-mod", "-debug_mode"},
+              "splitArgs normalizes debug_mode after literal -mod mod name");
+    }
+
+    {
+        PrivateArgs p;
+        std::string err;
+        const std::vector<std::string> argv = {
+            "ol_private_launch.exe", "--mod", "--debug-mode", "--no-debug-mode", "-mod", "--no-debug-mode",
+            "--debug-mode",
+        };
+        check(splitArgs(argv, p, err), "splitArgs debug_mode after -mod/--mod before -- valid");
+        check(p.rest.size() == 5 && std::strcmp(p.rest[1], "--mod") == 0 &&
+                  std::strcmp(p.rest[2], "--debug-mode") == 0 && std::strcmp(p.rest[3], "-mod") == 0 &&
+                  std::strcmp(p.rest[4], "--no-debug-mode") == 0,
+              "splitArgs preserves debug_mode-shaped mod names before --");
+        checkEq(p.gameArgs, "-no_debug_mode -debug_mode", "splitArgs forwards following debug_mode flags before --");
+        check(p.gameTokens == std::vector<std::string>{"-no_debug_mode", "-debug_mode"},
+              "splitArgs forwards following debug_mode tokens before --");
+    }
+}
+
 void testPatchTableDiscovery() {
     namespace fs = std::filesystem;
     using namespace olp::launch;
@@ -691,12 +795,14 @@ int main() {
     testFindModArg();
     testActionableAndFlags();
     testPreCliFlags();
+    testNormalizedDebugModeFlag();
 #ifdef _WIN32
     testTempFiles();
     testUtf8Paths();
     testSplitAndEnv();
     testOverlayDefaults();
     testSplitArgsPatchTable();
+    testSplitArgsDebugMode();
     testPatchTableDiscovery();
 #endif
 

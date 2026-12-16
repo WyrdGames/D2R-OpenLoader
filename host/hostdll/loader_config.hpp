@@ -18,6 +18,7 @@ inline constexpr uint32_t kEntityPoolStockBytes = 70u << 20u;
 struct LoaderConfig {
     bool allowLan = false;                        // [multiplayer] allow_lan
     bool crashDumps = true;                       // [core] crash_dumps
+    bool debugMode = true;                        // [core] debug_mode
     uint32_t entityPoolMb = kEntityPoolDefaultMb; // [core] entity_pool_mb
     bool entityPoolMbExplicit = false;
     std::vector<std::string> warnings;

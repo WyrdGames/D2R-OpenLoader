@@ -68,8 +68,8 @@ bool is_group(const std::string &g) {
     return false;
 }
 
-bool is_ascii_hex(char ch) {
-    return (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F');
+bool is_lower_hex(char ch) {
+    return (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f');
 }
 
 void (*host_symbol(const std::string &name))(void) {
@@ -201,14 +201,14 @@ bool build(const olp::toml::Document &doc, olp_bindings &b, std::string &err) {
     uint64_t stamp = 0, size = 0, base = 0;
     if (!ic.only({"key", "time_date_stamp", "size_of_image", "image_base", "olpatch_sha256"}, err) ||
         !ic.str("key", b.key, err) || !ic.uinteger("time_date_stamp", stamp, err) ||
-        !ic.uinteger("size_of_image", size, err) || !ic.uinteger("image_base", base, err) ||
-        !ic.str("olpatch_sha256", b.olpatch_sha256, err, /*required=*/false))
+        !ic.uinteger("size_of_image", size, err) || !ic.uinteger("image_base", base, err))
         return false;
-    if (!b.olpatch_sha256.empty()) {
+    if (ic.has("olpatch_sha256")) {
+        if (!ic.str("olpatch_sha256", b.olpatch_sha256, err)) return false;
         bool valid_hex = b.olpatch_sha256.size() == 64;
-        for (char ch : b.olpatch_sha256) valid_hex = valid_hex && is_ascii_hex(ch);
+        for (char ch : b.olpatch_sha256) valid_hex = valid_hex && is_lower_hex(ch);
         if (!valid_hex) {
-            err = ic.where() + "'olpatch_sha256' must be 64 hex characters";
+            err = ic.where() + "'olpatch_sha256' must be 64 lowercase hex characters";
             return false;
         }
     }

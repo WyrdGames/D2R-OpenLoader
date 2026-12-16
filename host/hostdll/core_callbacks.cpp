@@ -26,6 +26,7 @@ namespace olp::host {
 namespace {
 
 std::atomic<uint32_t> g_uiThread{0};
+std::atomic<bool> g_debugModePolicyDisabled{false};
 std::atomic<olp_stage_shutdown_fn> g_shutdownStageCb{nullptr};
 std::atomic<void*> g_shutdownStageCtx{nullptr};
 
@@ -77,6 +78,7 @@ bool suppressRoomPopulation(void*, void*) noexcept { return false; }
 void suppressUnit(uint32_t) noexcept {}
 void suppressInstance(void*) noexcept {}
 bool modDisabledDebug() noexcept { return combatModDisabledDebug(); }
+bool policyDisabledDebug() noexcept { return g_debugModePolicyDisabled.load(std::memory_order_acquire); }
 
 void dispatchMonsterDeath(const void* event) noexcept {
     if (!event) return;
@@ -576,6 +578,10 @@ const char* activeSaveDirectory() noexcept {
     return dir.empty() ? nullptr : dir.c_str();
 }
 
+void setCoreDebugModePolicyDisabled(bool disabled) noexcept {
+    g_debugModePolicyDisabled.store(disabled, std::memory_order_release);
+}
+
 void setShutdownStageCallback(olp_stage_shutdown_fn callback, void* context) noexcept {
     g_shutdownStageCtx.store(context, std::memory_order_release);
     g_shutdownStageCb.store(callback, std::memory_order_release);
@@ -601,6 +607,7 @@ const olp_binding* coreCallbacks(size_t* count) {
         fn("core.mirror.suppress_unit", &suppressUnit),
         fn("core.mirror.suppress_instance", &suppressInstance),
         fn("core.debug.mod_disabled_debug", &modDisabledDebug),
+        fn("core.debug.policy_disabled_debug", &policyDisabledDebug),
         fn("core.fn.devlog", &devlogEnabled),
         fn("core.fn.dispatch_monster_death", &dispatchMonsterDeath),
         fn("core.fn.get_config_dir_utf8", &configDirUtf8),

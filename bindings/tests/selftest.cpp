@@ -151,6 +151,63 @@ struct Fixture {
     ~Fixture() { olp_bindings_free(table); }
 };
 
+bool is_lower_hex64(const char *s) {
+    if (!s || std::strlen(s) != 64) return false;
+    for (size_t i = 0; i < 64; ++i) {
+        char ch = s[i];
+        if (!((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f'))) return false;
+    }
+    return true;
+}
+
+void test_olpatch_sha256() {
+    const std::string base =
+        "schema = \"olp-bindings/1\"\n[image]\nkey = \"k\"\ntime_date_stamp = 0x1\n"
+        "size_of_image = 0x1000\nimage_base = 0x140000000\n";
+    const char *const kValidSha = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    {
+        char            err[256] = {};
+        olp_bindings_t *b = olp_bindings_parse(base.data(), base.size(), err, sizeof err);
+        const olp_image_info_t *img = olp_bindings_image(b);
+        check(b != nullptr && img != nullptr && img->olpatch_sha256 == nullptr,
+              std::string("omitted olpatch_sha256 yields nullptr: ") + err);
+        olp_bindings_free(b);
+    }
+    {
+        const std::string text = base + "olpatch_sha256 = \"" + kValidSha + "\"\n";
+        char              err[256] = {};
+        olp_bindings_t   *b = olp_bindings_parse(text.data(), text.size(), err, sizeof err);
+        const olp_image_info_t *img = olp_bindings_image(b);
+        check(b != nullptr && img != nullptr && img->olpatch_sha256 != nullptr &&
+                  std::strcmp(img->olpatch_sha256, kValidSha) == 0,
+              std::string("valid 64 lowercase hex olpatch_sha256 parses: ") + err);
+        olp_bindings_free(b);
+    }
+
+    struct BadCase {
+        const char *why;
+        std::string value;
+    };
+    const BadCase bad_cases[] = {
+        {"uppercase hex olpatch_sha256", "\"0123456789ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef\""},
+        {"single uppercase hex olpatch_sha256", "\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdeF\""},
+        {"63-char olpatch_sha256", "\"" + std::string(63, 'a') + "\""},
+        {"65-char olpatch_sha256", "\"" + std::string(65, 'a') + "\""},
+        {"non-hex olpatch_sha256", "\"" + std::string(63, 'a') + "g\""},
+        {"empty string olpatch_sha256", "\"\""},
+        {"integer olpatch_sha256", "12345"},
+        {"array olpatch_sha256", "[\"" + std::string(kValidSha) + "\"]"},
+    };
+    for (const BadCase &bc : bad_cases) {
+        const std::string text = base + "olpatch_sha256 = " + bc.value + "\n";
+        char              err[256] = {};
+        olp_bindings_t   *b = olp_bindings_parse(text.data(), text.size(), err, sizeof err);
+        check(b == nullptr && err[0] != '\0', std::string("rejects ") + bc.why);
+        olp_bindings_free(b);
+    }
+}
+
 void test_negative_parses() {
     const std::string head =
         "schema = \"olp-bindings/1\"\n[image]\nkey = \"k\"\ntime_date_stamp = 0x1\n"
@@ -260,6 +317,9 @@ void test_table(const olp_bindings_t *b, const std::vector<InvRow> &inv, const s
     check(img && img->time_date_stamp == 0x69a774a9u && img->size_of_image == 0x03e27000u &&
               img->image_base == 0x140000000ull,
           "image identity matches image metadata");
+    if (img && img->olpatch_sha256 != nullptr) {
+        check(is_lower_hex64(img->olpatch_sha256), "image olpatch_sha256 is 64 lowercase hex");
+    }
 
     std::map<std::string, std::string>           inv_kind;
     std::map<std::string, std::set<std::string>> inv_groups;
@@ -539,6 +599,7 @@ int main(int argc, char **argv) {
                                  : std::filesystem::path(evidence_dir_arg);
 
     test_negative_parses();
+    test_olpatch_sha256();
 
     Fixture f;
     char    err[512] = {};

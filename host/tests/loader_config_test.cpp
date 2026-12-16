@@ -40,29 +40,36 @@ void testParsing() {
     struct Case {
         const char* what;
         const char* text;
-        bool allowLan, crashDumps;
+        bool allowLan, crashDumps, debugMode;
         size_t warnings;
     };
     static constexpr Case kCases[] = {
-        {"empty file keeps the defaults", "", false, true, 0},
-        {"other tables keep the defaults", "[ui]\nshow = true\n", false, true, 0},
-        {"allow_lan = true", "[multiplayer]\nallow_lan = true\n", true, true, 0},
-        {"allow_lan = false", "[multiplayer]\nallow_lan = false\n", false, true, 0},
-        {"non-bool allow_lan warns", "[multiplayer]\nallow_lan = \"yes\"\n", false, true, 1},
-        {"crash_dumps = false", "[core]\ncrash_dumps = false\n", false, false, 0},
-        {"crash_dumps = true", "[core]\ncrash_dumps = true\n", false, true, 0},
-        {"spacing, CRLF and comments", "  [core]  \r\n\tcrash_dumps=false # off\r\n", false, false, 0},
-        {"UTF-8 BOM", "\xEF\xBB\xBF[core]\ncrash_dumps = false\n", false, false, 0},
-        {"dotted key", "core.crash_dumps = false\n", false, false, 0},
-        {"crash_dumps = 0 warns and keeps dumps", "[core]\ncrash_dumps = 0\n", false, true, 1},
-        {"crash_dumps = \"false\" warns and keeps dumps", "[core]\ncrash_dumps = \"false\"\n", false, true, 1},
-        {"FALSE is not TOML", "[core]\ncrash_dumps = FALSE\n", false, true, 1},
-        {"keys are case sensitive", "[Core]\nCrash_Dumps = false\n", false, true, 0},
-        {"invalid TOML warns and keeps the defaults", "[multiplayer\nbroken", false, true, 1},
+        {"empty file keeps the defaults", "", false, true, true, 0},
+        {"other tables keep the defaults", "[ui]\nshow = true\n", false, true, true, 0},
+        {"allow_lan = true", "[multiplayer]\nallow_lan = true\n", true, true, true, 0},
+        {"allow_lan = false", "[multiplayer]\nallow_lan = false\n", false, true, true, 0},
+        {"non-bool allow_lan warns", "[multiplayer]\nallow_lan = \"yes\"\n", false, true, true, 1},
+        {"crash_dumps = false", "[core]\ncrash_dumps = false\n", false, false, true, 0},
+        {"crash_dumps = true", "[core]\ncrash_dumps = true\n", false, true, true, 0},
+        {"debug_mode = false", "[core]\ndebug_mode = false\n", false, true, false, 0},
+        {"debug_mode = true", "[core]\ndebug_mode = true\n", false, true, true, 0},
+        {"dotted debug_mode = false", "core.debug_mode = false\n", false, true, false, 0},
+        {"debug_mode = 0 warns and keeps default", "[core]\ndebug_mode = 0\n", false, true, true, 1},
+        {"debug_mode = \"false\" warns and keeps default", "[core]\ndebug_mode = \"false\"\n", false, true, true, 1},
+        {"spacing, CRLF and comments", "  [core]  \r\n\tcrash_dumps=false # off\r\n", false, false, true, 0},
+        {"UTF-8 BOM", "\xEF\xBB\xBF[core]\ncrash_dumps = false\n", false, false, true, 0},
+        {"dotted key", "core.crash_dumps = false\n", false, false, true, 0},
+        {"crash_dumps = 0 warns and keeps dumps", "[core]\ncrash_dumps = 0\n", false, true, true, 1},
+        {"crash_dumps = \"false\" warns and keeps dumps", "[core]\ncrash_dumps = \"false\"\n", false, true, true, 1},
+        {"FALSE is not TOML", "[core]\ncrash_dumps = FALSE\n", false, true, true, 1},
+        {"keys are case sensitive", "[Core]\nCrash_Dumps = false\n", false, true, true, 0},
+        {"invalid TOML warns and keeps the defaults", "[multiplayer\nbroken", false, true, true, 1},
     };
     for (const Case& c : kCases) {
         const olp::host::LoaderConfig got = olp::host::parseLoaderConfig(c.text);
-        check(got.allowLan == c.allowLan && got.crashDumps == c.crashDumps && got.warnings.size() == c.warnings, c.what);
+        check(got.allowLan == c.allowLan && got.crashDumps == c.crashDumps && got.debugMode == c.debugMode &&
+                  got.warnings.size() == c.warnings,
+              c.what);
     }
 }
 

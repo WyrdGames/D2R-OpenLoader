@@ -55,6 +55,8 @@ python3 -I "$HOST_DIR/tools/verify_exports.py" --def "$HOST_BUILD/generated/olp_
 (cd "$HOST_BUILD/bin" && WINEPREFIX="$HOST_BUILD/wineprefix" WINEDEBUG=-all wine olp_ui_ext_test.exe)
 (cd "$HOST_BUILD/bin" && WINEPREFIX="$HOST_BUILD/wineprefix" WINEDEBUG=-all wine olp_exit_teardown_test.exe)
 (cd "$HOST_BUILD/bin" && WINEPREFIX="$HOST_BUILD/wineprefix" WINEDEBUG=-all wine olp_clean91923_patches_test.exe)
+(cd "$HOST_BUILD/bin" && WINEPREFIX="$HOST_BUILD/wineprefix" WINEDEBUG=-all wine olp_console_debug_mode_test.exe)
+(cd "$HOST_BUILD/bin" && WINEPREFIX="$HOST_BUILD/wineprefix" WINEDEBUG=-all wine olp_cheats_setitems_guard_test.exe)
 (cd "$HOST_BUILD/bin" && WINEPREFIX="$HOST_BUILD/wineprefix" WINEDEBUG=-all wine olp_task_container_test.exe \
   ${OLP_IMAGE:+"$(realpath "$OLP_IMAGE")" "$REPO_ROOT/bindings/d2r-91923-clean.toml"})
 
