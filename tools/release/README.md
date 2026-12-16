@@ -50,6 +50,10 @@ launch_openloader.bat -- -mod SampleMod -txt
   not a path.
 - `-txt` and `-- <game args...>` forward those game switches directly to the mapped game process while
   stripping OpenLoader launcher flags.
+- `-debug_mode` (`--debug-mode`) enables the debug-mode feature (overriding `[core] debug_mode = false`)
+  and starts debug mode active immediately at boot; `-no_debug_mode` (`--no-debug-mode`) starts with debug
+  mode off and disables the feature completely so runtime `debug_mode` toggling is refused (case-insensitive;
+  if both are given, the last flag wins; also accepted after `--`).
 - `--log <path>` writes launcher messages to a file. When `--log` is passed before `--`, CLI usage errors
   are written to that log file as well as `stderr`.
 - `--help` lists every launcher option. Options before `--` must be listed there; arguments after `--`
@@ -75,6 +79,28 @@ OpenLoader identifies `D2R.exe` with a schema-v2 manifest (`image.toml`) before 
 - **Fail-closed overrides:** Explicit `--manifest <path>` overrides and pinned or hand-authored manifests
   (including any manifest containing `[[entry]]` sites) remain strictly fail-closed and are never
   overwritten.
+
+## Debug mode
+
+By default (`[core] debug_mode = true` with no debug CLI flags), the debug-mode **feature is enabled
+(allowed)**, but debug mode **starts OFF at boot** (normal clean screen, cheats off, debug toggles zeroed).
+
+- **In-game toggle:** open the developer console (`` Ctrl+` ``) and run `debug_mode` (or
+  `debug_mode on` / `debug_mode off` / `debug_mode status`) to turn debug mode ON (reveals the debug
+  menu bar and enables cheats) or back OFF (hides debug UI, clears debug toggles, disables cheats).
+- **Boot active immediately (CLI):** pass `-debug_mode` (or `--debug-mode`) to `launch_openloader.bat`
+  to enable the feature (overriding `[core] debug_mode = false`) and start debug mode active immediately
+  at boot.
+- **Disable the feature completely:** set `debug_mode = false` under `[core]` in
+  `<D2R>\OpenLoader\OpenLoader.toml`, or pass `-no_debug_mode` (`--no-debug-mode`) on the command line.
+  Debug mode starts OFF at boot and the runtime `debug_mode` command is refused.
+- **Precedence (highest to lowest):**
+  1. Mod opt-out (`data/global/.DISABLE_DEBUG`) and host policy always win — the feature is disabled,
+     debug mode starts OFF, and runtime enabling is refused.
+  2. CLI launch flags (`-no_debug_mode` / `--no-debug-mode` vs `-debug_mode` / `--debug-mode`,
+     case-insensitive whole tokens; when multiple are passed, the last token wins).
+  3. `OpenLoader.toml` `[core] debug_mode = true|false` (default `true`: feature enabled, starts OFF
+     at boot).
 
 ## Switching from D2RLoader
 

@@ -2,6 +2,7 @@
 #ifndef OL_MAPPER_CLI_H
 #define OL_MAPPER_CLI_H
 
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -18,6 +19,7 @@ struct CliArgs {
     std::string gameDir;         // install root holding .build.info and Data/; enables the game-data preflight
     std::string dataPolicyPath;  // owner data-build policy (TOML); needs --game-dir
     bool        strictDataBuild{false};  // refuse a data build the policy does not list; needs --game-dir
+    std::optional<bool> debugMode;
     bool        noDialogs{false};
     bool        dryRun{false};
     bool        helpRequested{false};  // --help / -h: print cliUsage() and exit 0; no other field is meaningful

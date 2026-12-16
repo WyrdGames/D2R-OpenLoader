@@ -67,6 +67,7 @@ struct Served {
 		return fn<ol::cr::noname::AutomapSettings()>("core.settings.automap")();
 	}
 	const char* modName() const { return fn<const char*()>("core.mod.name")(); }
+	bool debugMode() const { return fn<bool()>("core.settings.debug_mode")(); }
 	ol::cr::noname::LocaleCode textLocaleValue() const {
 		return fn<ol::cr::noname::LocaleCode()>("core.settings.text_locale")();
 	}
@@ -138,6 +139,7 @@ void test_defaults_without_a_host() {
 	CR_CHECK(am.show_game_id);
 	CR_CHECK(am.show_current_mod);
 	CR_CHECK(std::strcmp(served.modName(), "") == 0);
+	CR_CHECK(served.debugMode());
 	CR_CHECK(std::strcmp(served.textLocale(), "") == 0);
 	CR_CHECK(std::strcmp(served.audioLocale(), "") == 0);
 	const auto textLoc  = served.textLocaleValue();
@@ -203,6 +205,7 @@ void test_mod_values_are_served() {
 	CR_CHECK(served.automap().show_area_name);
 	CR_CHECK(!served.automap().show_game_version);
 	CR_CHECK(std::strcmp(served.modName(), "") == 0);
+	CR_CHECK(served.debugMode());
 	CR_CHECK(std::strcmp(served.textLocale(), "") == 0);
 	CR_CHECK(std::strcmp(served.audioLocale(), "") == 0);
 	CR_CHECK(std::strcmp(served.textLocaleValue().value, "") == 0);
@@ -373,6 +376,31 @@ void test_mod_name_and_locale_value_bindings() {
 	CR_CHECK(std::strcmp(served.audioLocaleValue().value, "") == 0);
 }
 
+void test_debug_mode_binding() {
+	const Served served;
+	CR_CHECK(served.debugMode());
+	{
+		SettingsHost host(SettingsHostSources {});
+		CR_CHECK(host.Install());
+		CR_CHECK(served.debugMode());
+	}
+	{
+		SettingsHostSources sources {};
+		sources.debugMode = false;
+		SettingsHost host(sources);
+		CR_CHECK(host.Install());
+		CR_CHECK(!served.debugMode());
+	}
+	CR_CHECK(served.debugMode());
+	{
+		SettingsHostSources sources {};
+		sources.debugMode = true;
+		SettingsHost host(sources);
+		CR_CHECK(host.Install());
+		CR_CHECK(served.debugMode());
+	}
+}
+
 } // namespace
 
 int main() {
@@ -383,6 +411,7 @@ int main() {
 	test_save_format_is_fixed_by_the_first_refresh();
 	test_mod_settings_file();
 	test_mod_name_and_locale_value_bindings();
+	test_debug_mode_binding();
 	std::fprintf(stderr, "Tests: %d assertions, %d failed\n", cr_test::g_tests_run, cr_test::g_tests_failed);
 	return cr_test::g_tests_failed ? 1 : 0;
 }

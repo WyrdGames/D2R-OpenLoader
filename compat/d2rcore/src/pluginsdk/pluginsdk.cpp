@@ -5,6 +5,7 @@
  */
 
 #include "pluginsdk.hpp"
+#include "../common/debug_mode_ctl.hpp"
 #include "session_config.hpp"
 #include "combat_core.hpp"
 #include "openloader/compat/d2rcore_charstats.hpp"
@@ -37,9 +38,14 @@ static const ol_cr_export_table_t* g_exports = nullptr;
 
 State& get_state() { return g_state; }
 
+static bool debug_marker_present_probe(void) {
+    return g_state.config.debug_marker_present;
+}
+
 void reset_state() {
     auto bindings = g_state.bindings;
     g_state.config = SessionConfig{};
+    ol_cr_debug_mode_set_mod_disabled(g_state.config.debug_marker_present);
     g_state.commands.clear();
     g_state.cmd_index.clear();
     g_state.cvars.clear();
@@ -129,6 +135,54 @@ bool has_binding(const ol_cr_bindings_t* b, const char* name) {
     ol_cr_binding_kind_t k;
     ol_cr_binding_value_t v;
     return ol_cr_bindings_get(b, name, &k, &v);
+}
+
+static constexpr int kDebugToggleCount = 20;
+
+template <typename T>
+static T* try_get_var(const ol_cr_bindings_t* b, const char* name) {
+    ol_cr_binding_kind_t k{};
+    ol_cr_binding_value_t v{};
+    if (!ol_cr_bindings_get(b, name, &k, &v) || k != OL_CR_BIND_VAR) return nullptr;
+    return static_cast<T*>(v.var);
+}
+
+template <typename Fn>
+static Fn try_get_fn(const ol_cr_bindings_t* b, const char* name) {
+    ol_cr_binding_kind_t k{};
+    ol_cr_binding_value_t v{};
+    if (!ol_cr_bindings_get(b, name, &k, &v) || k != OL_CR_BIND_FN) return nullptr;
+    return reinterpret_cast<Fn>(v.fn);
+}
+
+static ol::cr::debug_mode::Bindings make_debug_mode_bindings(
+    const State& state, uint8_t* (&toggles)[kDebugToggleCount]) {
+    ol::cr::debug_mode::Bindings db{};
+    for (int i = 0; i < kDebugToggleCount; ++i) toggles[i] = nullptr;
+    const auto* b = state.bindings;
+    if (b) {
+        db.debug_disabled = try_get_var<uint8_t>(b, "game.var.debug_disabled");
+        for (int i = 0; i < kDebugToggleCount; ++i) {
+            char name[48];
+            std::snprintf(name, sizeof(name), "game.var.debug_toggle.%d", i);
+            toggles[i] = try_get_var<uint8_t>(b, name);
+        }
+        db.set_cheats_enabled = try_get_fn<void(*)(int32_t)>(b, "game.fn.set_cheats_enabled");
+        auto mod_disabled_fn = try_get_fn<bool(*)(void)>(b, "core.debug.mod_disabled_debug");
+        db.mod_disabled = state.config.debug_marker_present
+            || ol_cr_debug_mode_is_mod_disabled()
+            || (mod_disabled_fn && mod_disabled_fn());
+        auto policy_disabled_fn = try_get_fn<bool(*)(void)>(b, "core.debug.policy_disabled_debug");
+        db.policy_disabled = !ol_cr_debug_mode_is_feature_allowed()
+            || (policy_disabled_fn && policy_disabled_fn());
+        db.log = try_get_fn<void(*)(const char*, const char*)>(b, "core.fn.log");
+    } else {
+        db.mod_disabled = state.config.debug_marker_present || ol_cr_debug_mode_is_mod_disabled();
+        db.policy_disabled = !ol_cr_debug_mode_is_feature_allowed();
+    }
+    db.debug_toggles = toggles;
+    db.debug_toggle_count = kDebugToggleCount;
+    return db;
 }
 
 /* ── Rule M: mod name validation ──────────────────────────────────── */
@@ -329,6 +383,19 @@ void State::dispatch(const std::string& raw_line, void* client,
 
     auto* cmd = find_command(lower_token);
     if (!cmd) {
+        if (lower_token == "debug_mode") {
+            console_write(trimmed, static_cast<int32_t>(CE::MessageKind::Input));
+            uint8_t* toggles[kDebugToggleCount];
+            char msg[256] = {};
+            int32_t rc = ol::cr::debug_mode::handle_command(
+                make_debug_mode_bindings(*this, toggles), args_str.c_str(), msg, sizeof(msg));
+            console_write(
+                msg,
+                static_cast<int32_t>(rc == OL_CR_DEBUG_MODE_OK
+                                         ? CE::MessageKind::Output
+                                         : CE::MessageKind::Error));
+            return;
+        }
         std::string msg = "Invalid command: " + token;
         console_write(msg, static_cast<int32_t>(CE::MessageKind::Error));
         return;
@@ -388,14 +455,8 @@ bool __cdecl sdk_HasActiveMod() noexcept {
 
 bool __cdecl sdk_IsDebugModeEnabled() noexcept {
     try {
-        auto* b = g_state.bindings;
-        if (!has_binding(b, "game.var.debug_disabled")) return false;
-        auto* ptr = reinterpret_cast<uint8_t*>(
-            ol_cr_bindings_get_var(b, "game.var.debug_disabled"));
-        if (!ptr) return false;
-        if (*ptr == 1) return false;
-        if (g_state.config.debug_marker_present) return false;
-        return true;
+        uint8_t* toggles[kDebugToggleCount];
+        return ol::cr::debug_mode::is_enabled(make_debug_mode_bindings(g_state, toggles));
     } catch (...) { return false; }
 }
 
@@ -1248,11 +1309,21 @@ bool __fastcall sdk_ExecuteConsoleCommand(
         size_t len = std::strlen(command);
         if (len > CE::MaxConsoleCommandLength) return false;
 
-        bool all_ws = true;
-        for (size_t i = 0; i < len; ++i) {
-            if (!is_ws(command[i])) { all_ws = false; break; }
+        std::string trimmed = trim(std::string_view(command, len));
+        if (trimmed.empty()) return false;
+
+        // Avoid restoring saved cheats over debug_mode's own cheats toggle.
+        size_t tok_end = 0;
+        while (tok_end < trimmed.size() && !is_ws(trimmed[tok_end])) ++tok_end;
+        std::string lower_token = ascii_lower(std::string_view(trimmed).substr(0, tok_end));
+        if (lower_token == "debug_mode"
+            && !g_state.find_command(lower_token)
+            && !g_state.find_cvar(lower_token)) {
+            try {
+                g_state.dispatch(command, nullptr, nullptr);
+            } catch (...) {}
+            return true;
         }
-        if (all_ws) return false;
 
         auto* b = g_state.bindings;
         auto get_cheats = reinterpret_cast<int32_t(*)()>(
@@ -1769,6 +1840,7 @@ void ol_cr_register_pluginsdk(ol_cr_export_table_t* exports,
     if (!exports || !bindings) return;
 
     ps::reset_state();
+    ol_cr_debug_mode_set_mod_disabled_probe(&ps::debug_marker_present_probe);
     ps::g_state.bindings = bindings;
     ps::g_exports = exports;
 

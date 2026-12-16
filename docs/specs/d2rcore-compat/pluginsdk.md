@@ -127,14 +127,29 @@ startup.
 
 ### 2.3 `IsDebugModeEnabled` (ordinal 3)
 
-Returns true only when **both** of these hold:
+Evaluates `ol::cr::debug_mode::is_enabled(...)` over `game.var.debug_disabled`, the mod opt-out
+state (`g_state.config.debug_marker_present`, the shared `ol_cr_seam` state
+`ol_cr_debug_mode_is_mod_disabled()`, and optional `core.debug.mod_disabled_debug`), the shared
+`ol_cr_seam` feature-allowed flag (`ol_cr_debug_mode_is_feature_allowed()`, set by
+`ol_cr_session_boot_debug_policy()`), and the optional host-provided policy callback
+`core.debug.policy_disabled_debug`. Returns true only when **all** of these hold:
 
 1. **The mod has not disabled debug.** The active mod disables debug features when its resource
-   view contains the marker file `data/global/.DISABLE_DEBUG`. The compat layer checks for the
-   marker when the mod's data loads and again on every data reload, and caches the result; this
-   export reads the cache. It logs `Active mod disabled D2RLoader debug functionality.` once when the
-   marker appears, and `Active mod debug-disable marker cleared.` when it goes away.
-2. **The game has not disabled debug**: `game.var.debug_disabled` is not 1.
+   view contains the marker file `data/global/.DISABLE_DEBUG`. The compat layer checks
+   `g_state.config.debug_marker_present` (updated when the mod's data loads and on every data
+   reload), the shared seam `ol_cr_debug_mode_is_mod_disabled()`, and optional
+   `core.debug.mod_disabled_debug` (when bound). It logs
+   `Active mod disabled D2RLoader debug functionality.` once when the marker appears, and
+   `Active mod debug-disable marker cleared.` when it goes away.
+2. **Host policy and launch/config policy allow debug.** The optional host-provided policy callback
+   `core.debug.policy_disabled_debug` (`bool (*)(void)`) is not true, and the shared seam flag
+   `ol_cr_debug_mode_is_feature_allowed()` (set by `ol_cr_session_boot_debug_policy()`,
+   `noname.md` §2.3 / §11.2) is true (not disabled by `-no_debug_mode` / `--no-debug-mode` or
+   `[core] debug_mode = false`).
+3. **Debug mode is currently active**: `game.var.debug_disabled` is `0` (not `1`). By default
+   (`[core] debug_mode = true`, no debug CLI flags), the feature is allowed but starts OFF at boot
+   (`game.var.debug_disabled = 1`) until turned ON at runtime via `debug_mode`; passing
+   `-debug_mode` / `--debug-mode` starts debug mode active immediately at boot.
 
 If `game.var.debug_disabled` is unbound, the export returns false.
 
@@ -492,7 +507,7 @@ Returns false, with no side effects, when any of these is true:
 - `command` is only whitespace (space, TAB, LF, VT, FF, CR);
 - the game console is unavailable (`game.fn.get_console`).
 
-Otherwise the compat layer:
+Otherwise, for normal commands the compat layer:
 
 1. saves the current value of `game.fn.get_cheats_enabled`;
 2. calls `game.fn.set_cheats_enabled(1)`;
@@ -501,8 +516,35 @@ Otherwise the compat layer:
 4. calls `game.fn.set_cheats_enabled(saved)`, even if step 3 throws;
 5. returns true.
 
+**Exception for unoverridden built-in `debug_mode`.** When the leading token (ASCII
+case-insensitive) is `debug_mode` and no registered command or cvar overrides that name,
+`ExecuteConsoleCommand` skips the temporary `get_cheats_enabled` / `set_cheats_enabled`
+save/enable/restore wrapper and dispatches directly so that `debug_mode on` / `off` / toggle
+persists its `set_cheats_enabled` update and `status` / invalid arguments leave cheats untouched.
+
 A true result means the line was dispatched. The command's own result does not affect the return
 value. Host, operator and active-mod rules still apply inside dispatch.
+
+**Built-in `debug_mode` command.** When no registered command or cvar overrides `debug_mode`, the
+console dispatcher handles `debug_mode [on|off|true|false|1|0|status]` through the shared
+`ol::cr::debug_mode::handle_command(...)` helper (sharing the same `ol_cr_seam` feature-allowed
+and mod-disabled state as `ol_cr_session_handle_debug_mode_command()`, `noname.md` §11.2). An
+embedding host may expose `ol_cr_session_handle_debug_mode_command()` or `ExecuteConsoleCommand`
+to a developer console or chat UI. With no arguments it toggles runtime debug mode;
+`on`/`true`/`1` enables it (revealing the debug menu bar and enabling cheats), `off`/`false`/`0`
+disables it (hiding debug UI, clearing debug toggles, and disabling cheats), and `status` prints
+the current state. By default (`[core] debug_mode = true`, no CLI flags), the feature is allowed
+and starts OFF at boot so the player can toggle it on demand in-game. Enabling debug mode is
+refused with `OL_CR_DEBUG_MODE_REFUSED_BY_MOD` when the active mod ships
+`data/global/.DISABLE_DEBUG` (`g_state.config.debug_marker_present`,
+`ol_cr_debug_mode_is_mod_disabled()`, or `core.debug.mod_disabled_debug()`), and with
+`OL_CR_DEBUG_MODE_REFUSED_BY_POLICY` when the optional host-provided policy callback
+`core.debug.policy_disabled_debug()` returns true or `-no_debug_mode` / `--no-debug-mode` or
+`[core] debug_mode = false` disables the feature (`!ol_cr_debug_mode_is_feature_allowed()`).
+Because `ExecuteConsoleCommand` skips the temporary cheat-flag save/restore wrapper for an
+unoverridden built-in `debug_mode` command, `debug_mode on` / `off` / toggle persists both
+`game.var.debug_disabled` and `set_cheats_enabled`, while `status` and invalid arguments leave
+cheats untouched.
 
 ### 2.14 `PrepareHostEnvironment` (ordinal 15)
 
@@ -722,7 +764,7 @@ Steps:
 |---|---|---|
 | 2, 7 | OpenLoaderCore session description | nothing game-side |
 | 4, 5 | OpenLoaderCore console registry (registered with a null owner) | SDK record fields after compat validation |
-| 6, 14 | OpenLoaderCore console registry and sink | the console handle from `game.fn.get_console`; for 14, the cheat flag is saved, set and restored by the compat layer |
+| 6, 14 | OpenLoaderCore console registry and sink | the console handle from `game.fn.get_console`; for 14, the cheat flag is saved, set and restored by the compat layer (except for an unoverridden built-in `debug_mode` command) |
 | 8, 9, 11, 12 | OpenLoaderCore mod tooling (the BIN engine is group 06's; the MPQ writer is OpenLoaderCore's own or a vendored library under a compatible licence) | paths and option flags |
 | 15 | OpenLoaderCore TCP/IP handshake manifest builder | nothing game-side; the result is frozen |
 | 1, 3, 13, 2000–2007 | compat layer only | `game.*` bindings; for 2007 also the `bind_rules_32` entry of `core.combat` |
@@ -732,6 +774,8 @@ Steps:
 | Name | Kind | Meaning |
 |---|---|---|
 | `game.var.debug_disabled` | variable | the game's "debug features disabled" flag |
+| `core.debug.mod_disabled_debug` | function (optional) | returns true when the active mod ships `data/global/.DISABLE_DEBUG` |
+| `core.debug.policy_disabled_debug` | function (optional) | optional host-provided policy callback; returns true when host policy disables debug mode |
 | `game.var.client_session` | variable | the client session object, or null |
 | `game.field.client_session_active_game` | field | the session's active game, or null |
 | `game.fn.get_console` | function | returns the game console, or null |

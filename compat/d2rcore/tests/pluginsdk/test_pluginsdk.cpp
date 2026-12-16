@@ -73,8 +73,14 @@ static FakeObj g_console_obj;
 static void* mock_get_console() { return &g_console_obj; }
 
 static int32_t g_cheat_flag = 0;
+static int g_cheat_set_calls = 0;
 static int32_t mock_get_cheats_enabled() { return g_cheat_flag; }
-static void mock_set_cheats_enabled(int32_t v) { g_cheat_flag = v; }
+static void mock_set_cheats_enabled(int32_t v) { g_cheat_flag = v; ++g_cheat_set_calls; }
+
+static bool g_mod_disabled_debug = false;
+static bool mock_mod_disabled_debug() { return g_mod_disabled_debug; }
+static bool g_policy_disabled_debug = false;
+static bool mock_policy_disabled_debug() { return g_policy_disabled_debug; }
 
 struct FakeItemTypeRecord {
     uint32_t code = 0;
@@ -1034,6 +1040,275 @@ static void test_execute_console(ol::cr::ExportTable& t) {
     CR_CHECK(g_cheat_flag == 0);
 }
 
+static void test_debug_mode_command(ol::cr::ExportTable& t,
+                                    ol::cr::Bindings& b) {
+    auto exec_fn = get_export<CE::ExecuteConsoleCommandFn>(t, 14);
+    auto is_debug_fn = get_export<CE::IsDebugModeEnabledFn>(t, 3);
+    auto& st = ps::get_state();
+
+    void* saved_debug_disabled = ol_cr_bindings_get_var(b.get(), "game.var.debug_disabled");
+    uint8_t debug_disabled = 0;
+    uint8_t toggles[20]{};
+    b.set_var("game.var.debug_disabled", &debug_disabled);
+    for (int i = 0; i < 20; ++i) {
+        char name[48];
+        std::snprintf(name, sizeof(name), "game.var.debug_toggle.%d", i);
+        b.set_var(name, &toggles[i]);
+    }
+    g_mod_disabled_debug = false;
+    b.set_fn("core.debug.mod_disabled_debug",
+             reinterpret_cast<void(*)(void)>(mock_mod_disabled_debug));
+    g_policy_disabled_debug = false;
+    b.set_fn("core.debug.policy_disabled_debug",
+             reinterpret_cast<void(*)(void)>(mock_policy_disabled_debug));
+
+    st.config.debug_marker_present = false;
+    st.ui_thread = std::this_thread::get_id();
+    st.ui_thread_set = true;
+
+    g_cheat_flag = 1;
+    g_cheat_set_calls = 0;
+    st.entries.clear();
+    CR_CHECK(exec_fn("debug_mode status"));
+    CR_CHECK_EQ(g_cheat_set_calls, 0);
+    CR_CHECK_EQ(g_cheat_flag, 1);
+    CR_CHECK(is_debug_fn() == true);
+    CR_CHECK_EQ(st.entries.size(), size_t(2));
+    if (st.entries.size() == 2) {
+        CR_CHECK_EQ(st.entries[0].kind, static_cast<int32_t>(CE::MessageKind::Input));
+        CR_CHECK(st.entries[0].text == "debug_mode status");
+        CR_CHECK_EQ(st.entries[1].kind, static_cast<int32_t>(CE::MessageKind::Output));
+        CR_CHECK(st.entries[1].text == "Debug mode is enabled.");
+    }
+
+    for (int i = 0; i < 20; ++i) toggles[i] = static_cast<uint8_t>(i + 1);
+    g_cheat_flag = 1;
+    g_cheat_set_calls = 0;
+    st.entries.clear();
+    CR_CHECK(exec_fn("debug_mode off"));
+    CR_CHECK_EQ(debug_disabled, uint8_t(1));
+    for (int i = 0; i < 20; ++i) CR_CHECK_EQ(toggles[i], uint8_t(0));
+    CR_CHECK_EQ(g_cheat_flag, 0);
+    CR_CHECK_EQ(g_cheat_set_calls, 1);
+    CR_CHECK(is_debug_fn() == false);
+    CR_CHECK_EQ(st.entries.size(), size_t(2));
+    if (st.entries.size() == 2) {
+        CR_CHECK_EQ(st.entries[1].kind, static_cast<int32_t>(CE::MessageKind::Output));
+        CR_CHECK(st.entries[1].text == "Debug mode disabled.");
+    }
+
+    g_cheat_set_calls = 0;
+    st.entries.clear();
+    CR_CHECK(exec_fn("  DEBUG_MODE  status  "));
+    CR_CHECK_EQ(g_cheat_set_calls, 0);
+    CR_CHECK_EQ(g_cheat_flag, 0);
+    CR_CHECK_EQ(st.entries.size(), size_t(2));
+    if (st.entries.size() == 2) {
+        CR_CHECK_EQ(st.entries[1].kind, static_cast<int32_t>(CE::MessageKind::Output));
+        CR_CHECK(st.entries[1].text == "Debug mode is disabled (run 'debug_mode on' to enable).");
+    }
+
+    for (int i = 0; i < 20; ++i) toggles[i] = static_cast<uint8_t>(0x40 + i);
+    g_cheat_flag = 0;
+    g_cheat_set_calls = 0;
+    st.entries.clear();
+    CR_CHECK(exec_fn("debug_mode on"));
+    CR_CHECK_EQ(debug_disabled, uint8_t(0));
+    CR_CHECK_EQ(g_cheat_flag, 1);
+    CR_CHECK_EQ(g_cheat_set_calls, 1);
+    for (int i = 0; i < 20; ++i) CR_CHECK_EQ(toggles[i], static_cast<uint8_t>(0x40 + i));
+    CR_CHECK(is_debug_fn() == true);
+    CR_CHECK_EQ(st.entries.size(), size_t(2));
+    if (st.entries.size() == 2) {
+        CR_CHECK_EQ(st.entries[1].kind, static_cast<int32_t>(CE::MessageKind::Output));
+        CR_CHECK(st.entries[1].text == "Debug mode enabled.");
+    }
+
+    CR_CHECK(exec_fn("debug_mode"));
+    CR_CHECK_EQ(debug_disabled, uint8_t(1));
+    CR_CHECK_EQ(g_cheat_flag, 0);
+    for (int i = 0; i < 20; ++i) CR_CHECK_EQ(toggles[i], uint8_t(0));
+    CR_CHECK(is_debug_fn() == false);
+
+    CR_CHECK(exec_fn("debug_mode"));
+    CR_CHECK_EQ(debug_disabled, uint8_t(0));
+    CR_CHECK_EQ(g_cheat_flag, 1);
+    CR_CHECK(is_debug_fn() == true);
+
+    CR_CHECK(exec_fn("debug_mode 0"));
+    CR_CHECK_EQ(debug_disabled, uint8_t(1));
+    CR_CHECK_EQ(g_cheat_flag, 0);
+    CR_CHECK(is_debug_fn() == false);
+
+    CR_CHECK(exec_fn("debug_mode 1"));
+    CR_CHECK_EQ(debug_disabled, uint8_t(0));
+    CR_CHECK_EQ(g_cheat_flag, 1);
+    CR_CHECK(is_debug_fn() == true);
+
+    CR_CHECK(exec_fn("debug_mode false"));
+    CR_CHECK_EQ(debug_disabled, uint8_t(1));
+    CR_CHECK_EQ(g_cheat_flag, 0);
+    CR_CHECK(is_debug_fn() == false);
+
+    CR_CHECK(exec_fn("debug_mode true"));
+    CR_CHECK_EQ(debug_disabled, uint8_t(0));
+    CR_CHECK_EQ(g_cheat_flag, 1);
+    CR_CHECK(is_debug_fn() == true);
+
+    toggles[3] = 7;
+    for (const char* bad : {"debug_mode bogus", "debug_mode on extra"}) {
+        g_cheat_set_calls = 0;
+        st.entries.clear();
+        CR_CHECK(exec_fn(bad));
+        CR_CHECK_EQ(debug_disabled, uint8_t(0));
+        CR_CHECK_EQ(g_cheat_flag, 1);
+        CR_CHECK_EQ(g_cheat_set_calls, 0);
+        CR_CHECK_EQ(toggles[3], uint8_t(7));
+        CR_CHECK(is_debug_fn() == true);
+        CR_CHECK(!st.entries.empty());
+        if (!st.entries.empty()) {
+            CR_CHECK_EQ(st.entries.back().kind, static_cast<int32_t>(CE::MessageKind::Error));
+            CR_CHECK(st.entries.back().text.find("Usage: debug_mode") != std::string::npos);
+        }
+    }
+
+    debug_disabled = 0;
+    toggles[0] = 5;
+    g_cheat_flag = 1;
+    g_mod_disabled_debug = true;
+    CR_CHECK(is_debug_fn() == false);
+    st.entries.clear();
+    CR_CHECK(exec_fn("debug_mode on"));
+    CR_CHECK_EQ(debug_disabled, uint8_t(1));
+    CR_CHECK_EQ(toggles[0], uint8_t(0));
+    CR_CHECK_EQ(g_cheat_flag, 0);
+    CR_CHECK(is_debug_fn() == false);
+    CR_CHECK(!st.entries.empty());
+    if (!st.entries.empty()) {
+        CR_CHECK_EQ(st.entries.back().kind, static_cast<int32_t>(CE::MessageKind::Error));
+        CR_CHECK(st.entries.back().text.find("disabled by the active mod") != std::string::npos);
+    }
+    g_mod_disabled_debug = false;
+
+    debug_disabled = 0;
+    toggles[1] = 9;
+    g_cheat_flag = 1;
+    st.config.debug_marker_present = true;
+    CR_CHECK(is_debug_fn() == false);
+    st.entries.clear();
+    CR_CHECK(exec_fn("debug_mode on"));
+    CR_CHECK_EQ(debug_disabled, uint8_t(1));
+    CR_CHECK_EQ(toggles[1], uint8_t(0));
+    CR_CHECK_EQ(g_cheat_flag, 0);
+    CR_CHECK(is_debug_fn() == false);
+    CR_CHECK(!st.entries.empty());
+    if (!st.entries.empty()) {
+        CR_CHECK_EQ(st.entries.back().kind, static_cast<int32_t>(CE::MessageKind::Error));
+        CR_CHECK(st.entries.back().text.find("disabled by the active mod") != std::string::npos);
+    }
+    st.config.debug_marker_present = false;
+
+    debug_disabled = 0;
+    toggles[2] = 11;
+    g_cheat_flag = 1;
+    g_policy_disabled_debug = true;
+    CR_CHECK(is_debug_fn() == false);
+    st.entries.clear();
+    CR_CHECK(exec_fn("debug_mode status"));
+    CR_CHECK(!st.entries.empty());
+    if (!st.entries.empty()) {
+        CR_CHECK_EQ(st.entries.back().kind, static_cast<int32_t>(CE::MessageKind::Output));
+        CR_CHECK(st.entries.back().text ==
+                 "Debug mode is disabled (feature disabled by launch configuration or policy).");
+    }
+    st.entries.clear();
+    CR_CHECK(exec_fn("debug_mode on"));
+    CR_CHECK_EQ(debug_disabled, uint8_t(1));
+    CR_CHECK_EQ(toggles[2], uint8_t(0));
+    CR_CHECK_EQ(g_cheat_flag, 0);
+    CR_CHECK(is_debug_fn() == false);
+    CR_CHECK(!st.entries.empty());
+    if (!st.entries.empty()) {
+        CR_CHECK_EQ(st.entries.back().kind, static_cast<int32_t>(CE::MessageKind::Error));
+        CR_CHECK(st.entries.back().text ==
+                 "Debug mode cannot be enabled: disabled by launch configuration or policy.");
+    }
+    st.entries.clear();
+    CR_CHECK(exec_fn("debug_mode"));
+    CR_CHECK_EQ(debug_disabled, uint8_t(1));
+    CR_CHECK(!st.entries.empty());
+    if (!st.entries.empty()) {
+        CR_CHECK_EQ(st.entries.back().kind, static_cast<int32_t>(CE::MessageKind::Error));
+        CR_CHECK(st.entries.back().text ==
+                 "Debug mode cannot be enabled: disabled by launch configuration or policy.");
+    }
+    st.entries.clear();
+    CR_CHECK(exec_fn("debug_mode off"));
+    CR_CHECK(!st.entries.empty());
+    if (!st.entries.empty()) {
+        CR_CHECK_EQ(st.entries.back().kind, static_cast<int32_t>(CE::MessageKind::Output));
+        CR_CHECK(st.entries.back().text == "Debug mode disabled.");
+    }
+
+    g_mod_disabled_debug = true;
+    st.entries.clear();
+    CR_CHECK(exec_fn("debug_mode on"));
+    CR_CHECK(!st.entries.empty());
+    if (!st.entries.empty()) {
+        CR_CHECK_EQ(st.entries.back().kind, static_cast<int32_t>(CE::MessageKind::Error));
+        CR_CHECK(st.entries.back().text.find("disabled by the active mod") != std::string::npos);
+    }
+    g_mod_disabled_debug = false;
+    g_policy_disabled_debug = false;
+
+    b.set_fn("core.debug.mod_disabled_debug", nullptr);
+    b.set_fn("core.debug.policy_disabled_debug", nullptr);
+
+    debug_disabled = 0;
+    g_cheat_flag = 1;
+    ol_cr_debug_mode_set_feature_allowed(false);
+    CR_CHECK(is_debug_fn() == false);
+    st.entries.clear();
+    CR_CHECK(exec_fn("debug_mode on"));
+    CR_CHECK_EQ(debug_disabled, uint8_t(1));
+    CR_CHECK_EQ(g_cheat_flag, 0);
+    CR_CHECK(!st.entries.empty());
+    if (!st.entries.empty()) {
+        CR_CHECK_EQ(st.entries.back().kind, static_cast<int32_t>(CE::MessageKind::Error));
+        CR_CHECK(st.entries.back().text ==
+                 "Debug mode cannot be enabled: disabled by launch configuration or policy.");
+    }
+    ol_cr_debug_mode_set_feature_allowed(true);
+
+    debug_disabled = 0;
+    g_cheat_flag = 1;
+    st.config.debug_marker_present = true;
+    CR_CHECK(ol_cr_debug_mode_is_mod_disabled());
+    CR_CHECK(is_debug_fn() == false);
+    st.config.debug_marker_present = false;
+    CR_CHECK(!ol_cr_debug_mode_is_mod_disabled());
+
+    ol_cr_debug_mode_set_mod_disabled(true);
+    CR_CHECK(is_debug_fn() == false);
+    st.entries.clear();
+    CR_CHECK(exec_fn("debug_mode on"));
+    CR_CHECK_EQ(debug_disabled, uint8_t(1));
+    CR_CHECK_EQ(g_cheat_flag, 0);
+    CR_CHECK(!st.entries.empty());
+    if (!st.entries.empty()) {
+        CR_CHECK_EQ(st.entries.back().kind, static_cast<int32_t>(CE::MessageKind::Error));
+        CR_CHECK(st.entries.back().text.find("disabled by the active mod") != std::string::npos);
+    }
+    ol_cr_debug_mode_set_mod_disabled(false);
+
+    b.set_var("game.var.debug_disabled", saved_debug_disabled);
+    for (int i = 0; i < 20; ++i) {
+        char name[48];
+        std::snprintf(name, sizeof(name), "game.var.debug_toggle.%d", i);
+        b.set_var(name, nullptr);
+    }
+}
+
 static void test_prepare_host(ol::cr::ExportTable& t) {
     auto fn = get_export<CE::PrepareHostEnvironmentFn>(t, 15);
     auto& st = ps::get_state();
@@ -1754,6 +2029,7 @@ int main() {
     test_pack_mod_mpq(exports);
     test_is_in_game(exports, bindings);
     test_execute_console(exports);
+    test_debug_mode_command(exports, bindings);
     test_prepare_host(exports);
     test_get_level_from_unit(exports);
     test_get_level_from_room(exports);

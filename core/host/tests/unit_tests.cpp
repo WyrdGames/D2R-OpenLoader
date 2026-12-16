@@ -610,9 +610,20 @@ void TestHostSettingsExplicitKeys() {
 	const auto parse = [](const std::string& text) { return ParseHostSettings(ConfigDocument::Parse(text), L"C:\\Base"); };
 
 	const auto omitted = parse("");
+	CHECK(omitted.debugMode);
 	CHECK(omitted.allowModExtensions && !omitted.allowModExtensionsExplicit);
 	CHECK_EQ(omitted.entityPoolMb, 70u);
 	CHECK(!omitted.entityPoolMbExplicit);
+
+	const auto debugOff = parse("[core]\ndebug_mode = false\n");
+	CHECK(!debugOff.debugMode);
+	CHECK(debugOff.warnings.empty());
+	const auto debugOn = parse("[core]\ndebug_mode = true\n");
+	CHECK(debugOn.debugMode);
+	CHECK(debugOn.warnings.empty());
+	const auto debugBad = parse("[core]\ndebug_mode = \"yes\"\n");
+	CHECK(debugBad.debugMode);
+	CHECK_EQ(debugBad.warnings.size(), size_t {1});
 
 	const auto off = parse("[plugins]\nallow_mod_extensions = false\n");
 	CHECK(!off.allowModExtensions && off.allowModExtensionsExplicit);
@@ -643,6 +654,7 @@ void TestHostSettings() {
 	CHECK(defaults.enableHooks);
 	CHECK(!defaults.noDialogs);
 	CHECK(defaults.crashDumps);
+	CHECK(defaults.debugMode);
 	CHECK(defaults.allowGlobalExtensions);
 	CHECK(defaults.allowModExtensions);
 	CHECK(!defaults.diagnosticsProbes);
@@ -664,6 +676,7 @@ void TestHostSettings() {
 			"enable_hooks = false\n"
 			"no_dialogs = true\n"
 			"crash_dumps = false\n"
+			"debug_mode = false\n"
 			"[plugins]\n"
 			"allow_global_extensions = false\n"
 			"allow_mod_extensions = false\n"
@@ -686,6 +699,7 @@ void TestHostSettings() {
 	CHECK(!parsed.enableHooks);
 	CHECK(parsed.noDialogs);
 	CHECK(!parsed.crashDumps);
+	CHECK(!parsed.debugMode);
 	CHECK(!parsed.allowGlobalExtensions);
 	CHECK(!parsed.allowModExtensions);
 	CHECK(parsed.diagnosticsProbes);
@@ -732,6 +746,7 @@ void TestHostSettings() {
 			"[core]\n"
 			"no_dialogs = \"yes\"\n"
 			"crash_dumps = 0\n"
+			"debug_mode = \"yes\"\n"
 			"[plugins]\n"
 			"allow_global_extensions = 1\n"
 			"allow_mod_extensions = \"no\"\n"
@@ -752,6 +767,7 @@ void TestHostSettings() {
 		L"C:\\Base");
 	CHECK(!badTypes.noDialogs);
 	CHECK(badTypes.crashDumps);
+	CHECK(badTypes.debugMode);
 	CHECK(badTypes.allowGlobalExtensions);
 	CHECK(badTypes.allowModExtensions);
 	CHECK(!badTypes.diagnosticsProbes);
@@ -764,7 +780,7 @@ void TestHostSettings() {
 	CHECK(!badTypes.backupEnabled);
 	CHECK_EQ(badTypes.backupMaxBackups, 10u);
 	CHECK(badTypes.backupIncludeSharedStashes);
-	CHECK_EQ(badTypes.warnings.size(), size_t {14});
+	CHECK_EQ(badTypes.warnings.size(), size_t {15});
 }
 
 void TestHostSettingsRender() {

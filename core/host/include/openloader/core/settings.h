@@ -52,6 +52,7 @@ struct RenderSettings {
 //             enable_hooks = true
 //             no_dialogs = false
 //             crash_dumps = true
+//             debug_mode = true
 //             entity_pool_mb = 70            70..2040, clamped
 //   [plugins] load_order = ["a", "*", "z"]
 //             default_fault_policy = "disable"   disable | report
@@ -77,6 +78,7 @@ struct HostSettings {
 	bool                     enableHooks                = true;
 	bool                     noDialogs                  = false;
 	bool                     crashDumps                 = true;
+	bool                     debugMode                  = true;
 	bool                     allowGlobalExtensions      = true;
 	bool                     allowModExtensions         = true;
 	bool                     allowModExtensionsExplicit = false;

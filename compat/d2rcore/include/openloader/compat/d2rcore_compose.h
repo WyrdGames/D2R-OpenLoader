@@ -71,6 +71,23 @@ void ol_cr_noname_set_overlay_tick(void (*tick)(void));
 bool ol_cr_frontend_save_system_idle(void);
 bool ol_cr_saves_has_inflight_writes(void);
 
+#ifndef OL_CR_DEBUG_MODE_RESULT_DEFINED
+#define OL_CR_DEBUG_MODE_RESULT_DEFINED
+enum ol_cr_debug_mode_result {
+    OL_CR_DEBUG_MODE_OK = 0,
+    OL_CR_DEBUG_MODE_REFUSED_BY_MOD = 1,
+    OL_CR_DEBUG_MODE_INVALID_ARGS = 2,
+    OL_CR_DEBUG_MODE_UNBOUND = 3,
+    OL_CR_DEBUG_MODE_REFUSED_BY_POLICY = 4
+};
+#endif
+
+bool ol_cr_session_is_debug_mode_allowed(void);
+bool ol_cr_session_is_debug_mode_enabled(void);
+int32_t ol_cr_session_set_debug_mode(bool enabled, char* out_message, size_t out_size);
+int32_t ol_cr_session_toggle_debug_mode(char* out_message, size_t out_size);
+int32_t ol_cr_session_handle_debug_mode_command(const char* args, char* out_message, size_t out_size);
+
 #ifdef __cplusplus
 }
 #endif

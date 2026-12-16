@@ -56,6 +56,7 @@ struct SettingsHostSources {
 	std::string        modSettingsFile;  // UTF-8 path of the active mod's d2rloader.toml, "" without a mod
 	std::string        modDataDir;       // UTF-8 path of the active mod's data root, "" without a mod
 	std::string        modName{};        // active mod name, "" without a mod
+	bool               debugMode = true;
 };
 
 struct HostBinding {

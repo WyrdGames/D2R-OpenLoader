@@ -25,6 +25,14 @@ enable_hooks = true
 # --no-dialogs to launch_openloader.bat or set OPENLOADER_NO_DIALOGS=1, which
 # also cover errors raised before this file is read.
 no_dialogs = false
+# Allow the runtime debug_mode command (true by default). Debug mode starts OFF
+# at boot; toggle it in-game via the developer console (Ctrl+`) with
+# `debug_mode [on|off|status]`. Pass `-debug_mode` / `--debug-mode` to boot
+# with debug mode active immediately. Setting `debug_mode = false` or passing
+# `-no_debug_mode` / `--no-debug-mode` disables the feature completely and
+# refuses runtime enabling. Precedence: mod .DISABLE_DEBUG and host policy >
+# CLI (last wins) > [core] debug_mode (default true).
+debug_mode = true
 # Uncomment to override the value inherited from d2rloader.toml (70..2040).
 # entity_pool_mb = 70
 
