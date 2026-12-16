@@ -1,4 +1,5 @@
 @echo off
+rem SPDX-License-Identifier: LGPL-3.0-or-later
 setlocal EnableExtensions DisableDelayedExpansion
 chcp 65001 >nul 2>&1
 
@@ -129,6 +130,15 @@ exit /b 0
 
 :copy_tree
 if not exist "%SRC%%~1\" exit /b 0
-xcopy /e /i /y /q "%SRC%%~1" "%DEST%\%~1" >nul
-if errorlevel 1 set "FAILED=%~1"
+if not exist "%DEST%\%~1\" mkdir "%DEST%\%~1"
+if not exist "%DEST%\%~1\" goto copy_tree_failed
+pushd "%SRC%%~1"
+if errorlevel 1 goto copy_tree_failed
+for %%I in (*) do call :copy_file "%~1\%%~nxI"
+for /d %%I in (*) do call :copy_tree "%~1\%%~nxI"
+popd
+exit /b 0
+
+:copy_tree_failed
+set "FAILED=%~1"
 exit /b 0

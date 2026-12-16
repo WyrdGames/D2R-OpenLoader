@@ -607,7 +607,10 @@ class ScriptLintTests(unittest.TestCase):
 
     def test_path_expansions_are_quoted(self) -> None:
         # %VAR:~n,m% substrings and the argument list %* are not paths.
-        expansion = re.compile(r"%(?:SRC|DEST|GAME_DIR|TARGET|SELF|SELF_DIR|COPY|MISSING)%|%~f\d|%%~fI|%~dp0|%%[FD](?![~\w])")
+        expansion = re.compile(
+            r"%(?:SRC|DEST|GAME_DIR|TARGET|SELF|SELF_DIR|SELF_FILE|CHECK_DIR|PARENT_DIR|TMP_ROOT|COPY|MISSING)%"
+            r"|%~f\d|%%~fI|%~dp0|%%[FD](?![~\w])"
+        )
         for name, text in self.scripts().items():
             for line in self.commands(text):
                 line = re.sub(r"%%\w in \([^\"]*\)", "", line)  # a loop variable's declaration is not a path
@@ -620,6 +623,14 @@ class ScriptLintTests(unittest.TestCase):
             with self.subTest(name=name):
                 for used in re.findall(r"!(\w+)!", text):
                     self.assertEqual((name, used), ("uninstall_openloader.bat", "ANSWER"))
+
+    def test_scripts_avoid_wine10_incompatible_constructs(self) -> None:
+        for name, text in self.scripts().items():
+            for line in self.commands(text):
+                with self.subTest(name=name, line=line):
+                    self.assertNotRegex(line.lower(), r"\bxcopy\b")
+                    self.assertNotRegex(line.lower(), r"\bfor\s+/d\s+/r\b")
+                    self.assertNotRegex(line.lower(), r"\bfor\s+/r\s+/d\b")
 
     def test_scripts_and_guide_pass_the_scrub_rules(self) -> None:
         scrubber = pr.scrub.Scrubber()
@@ -657,8 +668,10 @@ class InstallScriptTests(ReleaseFixture):
             raise AssertionError("OPENLOADER_REQUIRE_BAT_TESTS=1 but neither cmd.exe nor wine is available")
         cls.env = dict(os.environ)
         cls.env.pop("OPENLOADER_NO_DIALOGS", None)
+        cls.wine_prefix = None
         if os.name != "nt":
             prefix = tempfile.mkdtemp(prefix="rel-pkg-wine-")
+            cls.wine_prefix = Path(prefix)
             cls.env.update(WINEPREFIX=prefix, WINEDEBUG="-all", DISPLAY="", LC_ALL="C.UTF-8",
                            WINEDLLOVERRIDES="mscoree,mshtml=")
             cls.addClassCleanup(shutil.rmtree, prefix, ignore_errors=True)
@@ -746,12 +759,22 @@ class InstallScriptTests(ReleaseFixture):
         self.assertEqual(upgraded["OpenLoaderCore.dll"], pr.sha256_hex(fake_pe("core-v2")))
         self.assertEqual(self.retail(), retail)
 
-        # From the installed copy, so the script deletes its own folder.
-        code, out = self.run_script(self.loader / "uninstall_openloader.bat", "--yes", "--no-pause")
+        # From the installed copy, so the script relocates to TEMP, deletes its own folder, and cleans up the temp copy.
+        temp_dir = self.tmp / "temp dir"
+        temp_dir.mkdir()
+        code, out = self.run_script(
+            self.loader / "uninstall_openloader.bat",
+            "--yes",
+            "--no-pause",
+            env={"TEMP": self.win(temp_dir), "TMP": self.win(temp_dir)},
+        )
         self.assertEqual(code, 0, out)
         self.assertIn("were not modified or deleted", out)
         self.assertIn("Kept: d2rloader", out)
         self.assert_removed(out)
+        self.assertEqual(list(temp_dir.glob("ol_uninstall_*.bat")), [], out)
+        if self.wine_prefix is not None:
+            self.assertEqual(list(self.wine_prefix.rglob("ol_uninstall_*.bat")), [], out)
         self.assertEqual(self.retail(), retail)
 
     def test_installer_run_from_the_installed_folder_succeeds(self) -> None:
@@ -860,6 +883,16 @@ class InstallScriptTests(ReleaseFixture):
                 self.assertEqual(code, 3, out)
                 self.assertEqual(self.hashes(game), before, out)
 
+        for idx, rel_dir in enumerate(("Data/extra_dir", "Data/stash/extra_dir")):
+            with self.subTest(protected_dir=rel_dir):
+                game = self.tmp / f"protected-dir-{idx}"
+                loader = game / "OpenLoader"
+                self.write(loader / "OpenLoaderCore.dll", fake_pe("core"))
+                (loader / rel_dir).mkdir(parents=True, exist_ok=True)
+                code, out = self.run_script(uninstaller, game, "--yes", "--no-pause")
+                self.assertEqual(code, 3, out)
+                self.assertTrue((loader / rel_dir).is_dir(), out)
+
     def test_inherited_delayed_expansion_preserves_bang_paths(self) -> None:
         # Run under cmd /v:on to ensure inherited delayed expansion does not strip !literal! segments.
         bang_cmd = ["cmd.exe", "/d", "/v:on", "/c"] if os.name == "nt" else [CMD[0], "cmd", "/d", "/v:on", "/c"]
@@ -873,16 +906,23 @@ class InstallScriptTests(ReleaseFixture):
             self.write(bang_game / rel, data)
         retail_before = self.hashes(bang_game)
 
+        bang_temp = self.tmp / "bang temp"
+        bang_temp.mkdir()
+
         def run_v_on(script: Path, *args) -> tuple:
             command = bang_cmd + [script.name] + [self.win(a) if isinstance(a, Path) else a for a in args]
-            done = subprocess.run(command, capture_output=True, timeout=180, env=self.env, cwd=script.parent)
+            env = {**self.env, "TEMP": self.win(bang_temp), "TMP": self.win(bang_temp)}
+            done = subprocess.run(command, capture_output=True, timeout=180, env=env, cwd=script.parent)
             return done.returncode, (done.stdout + done.stderr).decode("utf-8", errors="replace")
 
         code, out = run_v_on(self.release / "install_openloader.bat", bang_game, "--no-pause")
         self.assertEqual(code, 0, out)
         self.assertTrue((bang_loader / "OpenLoader.toml").is_file(), out)
-        code, out = run_v_on(self.release / "uninstall_openloader.bat", bang_game, "--yes", "--no-pause")
+        code, out = run_v_on(bang_loader / "uninstall_openloader.bat", "--yes", "--no-pause")
         self.assertEqual(code, 0, out)
+        self.assertEqual(list(bang_temp.glob("ol_uninstall_*.bat")), [], out)
+        if self.wine_prefix is not None:
+            self.assertEqual(list(self.wine_prefix.rglob("ol_uninstall_*.bat")), [], out)
         self.assertEqual(self.hashes(bang_game), retail_before, out)
 
 

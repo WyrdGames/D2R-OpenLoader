@@ -1,4 +1,5 @@
 @echo off
+rem SPDX-License-Identifier: LGPL-3.0-or-later
 setlocal EnableExtensions DisableDelayedExpansion
 chcp 65001 >nul 2>&1
 

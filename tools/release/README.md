@@ -9,6 +9,8 @@ In this guide `<D2R>` is the folder that holds `D2R.exe`.
 ## Before you start
 
 - A complete game install: `<D2R>\D2R.exe`, `<D2R>\.build.info` and `<D2R>\Data\`.
+- **Back up your saves first.** Before your first launch or switching from D2RLoader, copy your
+  `Saved Games\Diablo II Resurrected` folder (including any mod saves or stash sidecar files) to a safe place.
 - **No pre-built manifest required.** The release ships zero offsets, zero entry tables and no game binary
   data. On first run without `--manifest` (and with no `<D2R>\manifest`), OpenLoader automatically
   generates a local identity-only manifest from your own `D2R.exe`. See [Build manifests](#build-manifests)
