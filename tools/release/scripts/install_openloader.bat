@@ -58,7 +58,7 @@ if not exist "%DEST%\plugins\" goto copy_failed
 set "FAILED="
 for %%F in (%REQUIRED%) do call :copy_file "%%F"
 for %%F in (OpenLoaderCompatCore.dll install_openloader.bat LICENSE THIRD_PARTY_NOTICES.md COPYING) do call :copy_file "%%F"
-for %%D in (data docs) do call :copy_tree "%%D"
+for %%D in (data docs) do call :copy_tree_root "%%D"
 if defined FAILED goto copy_failed
 
 :seed_config
@@ -128,15 +128,57 @@ copy /y /b "%SRC%%~1" "%DEST%\%~1" >nul
 if errorlevel 1 set "FAILED=%~1"
 exit /b 0
 
-:copy_tree
+:copy_tree_root
 if not exist "%SRC%%~1\" exit /b 0
-if not exist "%DEST%\%~1\" mkdir "%DEST%\%~1"
-if not exist "%DEST%\%~1\" goto copy_tree_failed
-pushd "%SRC%%~1"
+set "ATTR="
+for %%I in ("%SRC%%~1") do set "ATTR=%%~aI"
+call :check_copy_attr
 if errorlevel 1 goto copy_tree_failed
-for %%I in (*) do call :copy_file "%~1\%%~nxI"
-for /d %%I in (*) do call :copy_tree "%~1\%%~nxI"
+set "TREE_DST=%DEST%\%~1"
+pushd "%SRC%%~1" 2>nul
+if errorlevel 1 goto copy_tree_failed
+call :copy_tree_here
+if errorlevel 1 set "FAILED=%~1"
 popd
+exit /b 0
+
+:copy_tree_here
+if not exist "%TREE_DST%\" mkdir "%TREE_DST%"
+if not exist "%TREE_DST%\" exit /b 1
+set "TREE_ERR="
+for %%I in (*) do (
+    copy /y /b "%%I" "%TREE_DST%\%%I" >nul
+    if errorlevel 1 set "TREE_ERR=1"
+)
+if defined TREE_ERR exit /b 1
+for /d %%I in (*) do (
+    set "ATTR=%%~aI"
+    call :check_copy_attr
+    if errorlevel 1 set "TREE_ERR=1"
+    if not defined TREE_ERR (
+        pushd "%%I" 2>nul
+        if errorlevel 1 (
+            set "TREE_ERR=1"
+        ) else (
+            setlocal
+            set "TREE_DST=%TREE_DST%\%%I"
+            call :copy_tree_here
+            if errorlevel 1 (
+                endlocal
+                set "TREE_ERR=1"
+            ) else (
+                endlocal
+            )
+            popd
+        )
+    )
+)
+if defined TREE_ERR exit /b 1
+exit /b 0
+
+:check_copy_attr
+if not defined ATTR exit /b 1
+if /i "%ATTR:~8,1%"=="l" exit /b 1
 exit /b 0
 
 :copy_tree_failed

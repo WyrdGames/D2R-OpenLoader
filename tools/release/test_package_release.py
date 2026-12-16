@@ -608,7 +608,7 @@ class ScriptLintTests(unittest.TestCase):
     def test_path_expansions_are_quoted(self) -> None:
         # %VAR:~n,m% substrings and the argument list %* are not paths.
         expansion = re.compile(
-            r"%(?:SRC|DEST|GAME_DIR|TARGET|SELF|SELF_DIR|SELF_FILE|CHECK_DIR|PARENT_DIR|TMP_ROOT|COPY|MISSING)%"
+            r"%(?:SRC|DEST|GAME_DIR|TARGET|SELF|SELF_DIR|SELF_FILE|SELF_ESC|CHECK_DIR|PARENT_DIR|CAND_TMP|CAND_ABS|TMP_ROOT|TREE_DST|COPY|MISSING)%"
             r"|%~f\d|%%~fI|%~dp0|%%[FD](?![~\w])"
         )
         for name, text in self.scripts().items():
@@ -769,6 +769,7 @@ class InstallScriptTests(ReleaseFixture):
             env={"TEMP": self.win(temp_dir), "TMP": self.win(temp_dir)},
         )
         self.assertEqual(code, 0, out)
+        self.assertNotIn("The system cannot find the path specified", out)
         self.assertIn("were not modified or deleted", out)
         self.assertIn("Kept: d2rloader", out)
         self.assert_removed(out)
@@ -871,6 +872,7 @@ class InstallScriptTests(ReleaseFixture):
             ("nested/D2R.exe", fake_pe("retail")),
             ("nested/.build.info", b"Branch!STRING:0\n"),
             ("nested/d2rloader/plugins/a.dll", fake_pe("plug")),
+            ("%TEMP%/D2R.exe", fake_pe("retail")),
         )
         for idx, (rel, content) in enumerate(nested_cases):
             with self.subTest(protected=rel):
@@ -893,6 +895,59 @@ class InstallScriptTests(ReleaseFixture):
                 self.assertEqual(code, 3, out)
                 self.assertTrue((loader / rel_dir).is_dir(), out)
 
+        if os.name != "nt":
+            # Verify symlinked subtrees and unreadable subtrees fail closed without deleting anything.
+            outside = self.tmp / "symlink-outside"
+            self.write(outside / "keep.txt", b"untouched")
+            sym_game = self.tmp / "protected-symlink"
+            sym_loader = sym_game / "OpenLoader"
+            self.write(sym_loader / "OpenLoaderCore.dll", fake_pe("core"))
+            os.symlink(outside, sym_loader / "linked")
+            code, out = self.run_script(uninstaller, sym_game, "--yes", "--no-pause")
+            self.assertEqual(code, 3, out)
+            self.assertTrue((sym_loader / "OpenLoaderCore.dll").is_file(), out)
+            self.assertTrue((outside / "keep.txt").is_file(), out)
+
+            locked_game = self.tmp / "protected-unreadable"
+            locked_loader = locked_game / "OpenLoader"
+            self.write(locked_loader / "OpenLoaderCore.dll", fake_pe("core"))
+            locked_sub = locked_loader / "unreadable"
+            self.write(locked_sub / "D2R.exe", fake_pe("retail"))
+            locked_sub.chmod(0o000)
+            self.addCleanup(lambda: locked_sub.exists() and locked_sub.chmod(0o755))
+            code, out = self.run_script(uninstaller, locked_game, "--yes", "--no-pause")
+            self.assertEqual(code, 3, out)
+            self.assertTrue((locked_loader / "OpenLoaderCore.dll").is_file(), out)
+
+    def test_relocated_uninstall_cleans_up_temp_script_on_nonzero_exit(self) -> None:
+        self.install(self.release)
+        temp_dir = self.tmp / "nonzero temp"
+        temp_dir.mkdir()
+        held = None
+        locked_sub = None
+        if os.name == "nt":
+            held = open(self.loader / "OpenLoaderCore.dll", "rb")
+            self.addCleanup(held.close)
+        else:
+            locked_sub = self.loader / "locked_sub"
+            self.write(locked_sub / "held.bin", b"lock")
+            locked_sub.chmod(0o555)
+            self.addCleanup(lambda: locked_sub.exists() and locked_sub.chmod(0o755))
+        code, out = self.run_script(
+            self.loader / "uninstall_openloader.bat",
+            "--yes",
+            "--no-pause",
+            env={"TEMP": self.win(temp_dir), "TMP": self.win(temp_dir)},
+        )
+        if held is not None:
+            held.close()
+        self.assertEqual(code, 5, out)
+        self.assertIn("could not remove all of", out)
+        self.assertNotIn("The system cannot find the path specified", out)
+        self.assertEqual(list(temp_dir.glob("ol_uninstall_*.bat")), [], out)
+        if self.wine_prefix is not None:
+            self.assertEqual(list(self.wine_prefix.rglob("ol_uninstall_*.bat")), [], out)
+
     def test_inherited_delayed_expansion_preserves_bang_paths(self) -> None:
         # Run under cmd /v:on to ensure inherited delayed expansion does not strip !literal! segments.
         bang_cmd = ["cmd.exe", "/d", "/v:on", "/c"] if os.name == "nt" else [CMD[0], "cmd", "/d", "/v:on", "/c"]
@@ -906,7 +961,7 @@ class InstallScriptTests(ReleaseFixture):
             self.write(bang_game / rel, data)
         retail_before = self.hashes(bang_game)
 
-        bang_temp = self.tmp / "bang temp"
+        bang_temp = self.tmp / "bang !tmp! dir"
         bang_temp.mkdir()
 
         def run_v_on(script: Path, *args) -> tuple:
@@ -917,9 +972,11 @@ class InstallScriptTests(ReleaseFixture):
 
         code, out = run_v_on(self.release / "install_openloader.bat", bang_game, "--no-pause")
         self.assertEqual(code, 0, out)
+        self.assertNotIn("The system cannot find the path specified", out)
         self.assertTrue((bang_loader / "OpenLoader.toml").is_file(), out)
         code, out = run_v_on(bang_loader / "uninstall_openloader.bat", "--yes", "--no-pause")
         self.assertEqual(code, 0, out)
+        self.assertNotIn("The system cannot find the path specified", out)
         self.assertEqual(list(bang_temp.glob("ol_uninstall_*.bat")), [], out)
         if self.wine_prefix is not None:
             self.assertEqual(list(self.wine_prefix.rglob("ol_uninstall_*.bat")), [], out)

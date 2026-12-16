@@ -64,8 +64,10 @@ rem Only a folder holding OpenLoader's own binaries, and no game or D2RLoader fi
 if not exist "%TARGET%\" goto not_install
 if not exist "%TARGET%\ol_mapper_launch.exe" if not exist "%TARGET%\OpenLoaderCore.dll" goto not_install
 set "PROTECTED="
-if exist "%TARGET%\Data\" call :scan_data "%TARGET%\Data"
-if not defined PROTECTED call :scan_protected "%TARGET%"
+set "SCAN_ERROR="
+if exist "%TARGET%\Data\" call :enter_scan_data
+if not defined PROTECTED if not defined SCAN_ERROR call :enter_scan_protected
+if defined SCAN_ERROR goto scan_failed
 if defined PROTECTED goto not_install
 
 if defined ASSUME_YES goto remove
@@ -82,24 +84,21 @@ if not defined CONFIRMED goto cancelled
 
 :remove
 if defined SELF_TEMP goto do_remove
-set "NEED_RELOCATE="
 set "CHECK_DIR=%SELF_DIR%"
-:check_inside
-if "%CHECK_DIR:~-1%"=="\" set "CHECK_DIR=%CHECK_DIR:~0,-1%"
-if /i "%CHECK_DIR%"=="%TARGET%" set "NEED_RELOCATE=1"
-if defined NEED_RELOCATE goto relocate
-for %%I in ("%CHECK_DIR%\..") do set "PARENT_DIR=%%~fI"
-if "%PARENT_DIR:~-1%"=="\" set "PARENT_DIR=%PARENT_DIR:~0,-1%"
-if /i "%PARENT_DIR%"=="%CHECK_DIR%" goto do_remove
-set "CHECK_DIR=%PARENT_DIR%"
-goto check_inside
+call :is_inside_target
+if not defined IS_INSIDE goto do_remove
 
 :relocate
-rem Run from a temp copy so cmd.exe never re-reads a deleted batch file inside TARGET.
-set "TMP_ROOT=%TEMP%"
-if not defined TMP_ROOT set "TMP_ROOT=%TMP%"
+rem Run from an absolute temp copy outside TARGET so cmd.exe never re-reads a deleted batch file.
+set "TMP_ROOT="
+set "CAND_TMP=%TEMP%"
+if defined CAND_TMP call :check_temp_candidate
+if defined TMP_ROOT goto have_temp
+set "CAND_TMP=%TMP%"
+if defined CAND_TMP call :check_temp_candidate
 if not defined TMP_ROOT goto relocate_failed
-if "%TMP_ROOT:~-1%"=="\" set "TMP_ROOT=%TMP_ROOT:~0,-1%"
+
+:have_temp
 :pick_temp
 set "COPY=%TMP_ROOT%\ol_uninstall_%RANDOM%_%RANDOM%.bat"
 if exist "%COPY%" goto pick_temp
@@ -113,7 +112,7 @@ if defined NO_PAUSE goto handoff_no_pause
 "%COPY%" --_self-temp --yes --no-pause --game-dir "%GAME_DIR%"
 
 :relocate_failed
-echo ERROR: could not stage temporary uninstaller in "%TMP_ROOT%". Run uninstall_openloader.bat from outside "%TARGET%".
+echo ERROR: could not stage temporary uninstaller outside "%TARGET%". Run uninstall_openloader.bat from outside "%TARGET%".
 if not defined NO_PAUSE pause
 exit /b 5
 
@@ -164,43 +163,115 @@ goto finish
 :finish
 if not defined SELF_TEMP exit /b %RC%
 if exist "%SystemRoot%\system32\wineboot.exe" goto finish_wine
-(goto) 2>nul & del /f /q "%~f0" >nul 2>&1 & cmd /d /c exit %RC%
+set "SELF_ESC=%~f0"
+set "SELF_ESC=%SELF_ESC:^=^^%"
+set "SELF_ESC=%SELF_ESC:!=^!%"
+(goto) 2>nul & del /f /q "%~f0" >nul 2>&1 & del /f /q "%SELF_ESC%" >nul 2>&1 & cmd /d /c exit %RC%
 
 :finish_wine
 del /f /q "%~f0" >nul 2>&1 & exit /b %RC%
 
-:scan_data
-for /r "%~1" %%I in (*) do if /i not "%%~dpI"=="%TARGET%\Data\stash\" set "PROTECTED=Data\%%~nxI"
-if defined PROTECTED exit /b 0
-call :scan_data_dirs "%~1"
+:is_inside_target
+set "IS_INSIDE="
+:is_inside_loop
+if "%CHECK_DIR:~-1%"=="\" set "CHECK_DIR=%CHECK_DIR:~0,-1%"
+if /i "%CHECK_DIR%"=="%TARGET%" set "IS_INSIDE=1"
+if defined IS_INSIDE exit /b 0
+for %%I in ("%CHECK_DIR%\..") do set "PARENT_DIR=%%~fI"
+if "%PARENT_DIR:~-1%"=="\" set "PARENT_DIR=%PARENT_DIR:~0,-1%"
+if /i "%PARENT_DIR%"=="%CHECK_DIR%" exit /b 0
+set "CHECK_DIR=%PARENT_DIR%"
+goto is_inside_loop
+
+:check_temp_candidate
+set "CAND_ABS="
+for %%I in ("%CAND_TMP%") do set "CAND_ABS=%%~fI"
+if not defined CAND_ABS exit /b 0
+if not exist "%CAND_ABS%\" exit /b 0
+set "CHECK_DIR=%CAND_ABS%"
+call :is_inside_target
+if defined IS_INSIDE exit /b 0
+if "%CAND_ABS:~-1%"=="\" set "CAND_ABS=%CAND_ABS:~0,-1%"
+set "TMP_ROOT=%CAND_ABS%"
 exit /b 0
 
-:scan_data_dirs
+:check_attr_reparse
+if not defined ATTR set "SCAN_ERROR=1"
+if defined SCAN_ERROR exit /b 0
+if /i "%ATTR:~8,1%"=="l" set "PROTECTED=reparse"
+exit /b 0
+
+:enter_scan_data
+set "ATTR="
+for %%I in ("%TARGET%\Data") do set "ATTR=%%~aI"
+call :check_attr_reparse
 if defined PROTECTED exit /b 0
-pushd "%~1" 2>nul
-if errorlevel 1 exit /b 0
-for /d %%I in (*) do call :check_data_dir "%~1\%%~nxI" "%%~nxI"
+if defined SCAN_ERROR exit /b 0
+pushd "%TARGET%\Data" 2>nul
+if errorlevel 1 (
+    set "SCAN_ERROR=1"
+    exit /b 0
+)
+call :scan_data_here
 popd
 exit /b 0
 
-:check_data_dir
+:scan_data_here
+for %%I in (*) do set "PROTECTED=Data"
 if defined PROTECTED exit /b 0
-if /i not "%~1"=="%TARGET%\Data\stash" set "PROTECTED=Data\%~2"
+for /d %%I in (*) do (
+    if /i not "%%I"=="stash" set "PROTECTED=Data"
+    set "ATTR=%%~aI"
+    call :check_attr_reparse
+)
 if defined PROTECTED exit /b 0
-call :scan_data_dirs "%~1"
+if defined SCAN_ERROR exit /b 0
+if not exist "stash\" exit /b 0
+pushd "stash" 2>nul
+if errorlevel 1 (
+    set "SCAN_ERROR=1"
+    exit /b 0
+)
+for /d %%I in (*) do set "PROTECTED=Data\stash"
+popd
 exit /b 0
 
-:scan_protected
+:enter_scan_protected
+set "ATTR="
+for %%I in ("%TARGET%") do set "ATTR=%%~aI"
+call :check_attr_reparse
 if defined PROTECTED exit /b 0
-if exist "%~1\D2R.exe" set "PROTECTED=D2R.exe"
-if exist "%~1\.build.info" set "PROTECTED=.build.info"
-if exist "%~1\D2RLoader.exe" set "PROTECTED=D2RLoader.exe"
-if exist "%~1\d2rloader\" set "PROTECTED=d2rloader"
-if defined PROTECTED exit /b 0
-pushd "%~1" 2>nul
-if errorlevel 1 exit /b 0
-for /d %%I in (*) do call :scan_protected "%~1\%%~nxI"
+if defined SCAN_ERROR exit /b 0
+pushd "%TARGET%" 2>nul
+if errorlevel 1 (
+    set "SCAN_ERROR=1"
+    exit /b 0
+)
+call :scan_protected_here
 popd
+exit /b 0
+
+:scan_protected_here
+if defined PROTECTED exit /b 0
+if defined SCAN_ERROR exit /b 0
+if exist "D2R.exe" set "PROTECTED=D2R.exe"
+if exist ".build.info" set "PROTECTED=.build.info"
+if exist "D2RLoader.exe" set "PROTECTED=D2RLoader.exe"
+if exist "d2rloader\" set "PROTECTED=d2rloader"
+if defined PROTECTED exit /b 0
+for /d %%I in (*) do (
+    set "ATTR=%%~aI"
+    call :check_attr_reparse
+    if not defined PROTECTED if not defined SCAN_ERROR (
+        pushd "%%I" 2>nul
+        if errorlevel 1 (
+            set "SCAN_ERROR=1"
+        ) else (
+            call :scan_protected_here
+            popd
+        )
+    )
+)
 exit /b 0
 
 :usage
@@ -217,6 +288,12 @@ goto usage
 
 :not_install
 echo ERROR: "%TARGET%" is not an OpenLoader install folder. Nothing was deleted.
+if not defined NO_PAUSE pause
+set "RC=3"
+goto finish
+
+:scan_failed
+echo ERROR: could not inspect all folders inside "%TARGET%". Nothing was deleted.
 if not defined NO_PAUSE pause
 set "RC=3"
 goto finish
