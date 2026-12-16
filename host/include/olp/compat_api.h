@@ -91,6 +91,7 @@ typedef uint32_t (*olp_compat_abi_version_fn)(void);
 typedef uint32_t (*olp_compat_bindings_state_fn)(void);
 /* Name of the index-th stand-in olp_set_bindings bound, or NULL past the last (none without the stand-in flag). */
 typedef const char* (*olp_compat_stand_in_name_fn)(uint32_t index);
+typedef int32_t (*olp_handle_debug_mode_command_fn)(const char* args, char* outMessage, size_t outSize);
 
 #ifdef __cplusplus
 }

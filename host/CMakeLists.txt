@@ -358,6 +358,20 @@ target_compile_options(olp_clean91923_patches_test PRIVATE ${OLP_CXX_FLAGS})
 target_compile_definitions(olp_clean91923_patches_test PRIVATE ${OLP_DEFS})
 target_link_options(olp_clean91923_patches_test PRIVATE /WX /DYNAMICBASE /HIGHENTROPYVA /INCREMENTAL:NO)
 
+add_executable(olp_console_debug_mode_test tests/console_debug_mode_test.cpp hostdll/console_debug_mode.cpp)
+target_include_directories(olp_console_debug_mode_test PRIVATE include hostdll "${OLP_SDK_INCLUDE}"
+  "${OL_PUBLIC_SOURCE}/core/patching/include" "${OL_PUBLIC_SOURCE}/third_party/d2rl_pluginsdk/include")
+target_link_libraries(olp_console_debug_mode_test PRIVATE olp_pvbind olp_pub_patching)
+target_compile_options(olp_console_debug_mode_test PRIVATE ${OLP_CXX_FLAGS})
+target_compile_definitions(olp_console_debug_mode_test PRIVATE ${OLP_DEFS})
+target_link_options(olp_console_debug_mode_test PRIVATE /WX /DYNAMICBASE /HIGHENTROPYVA /INCREMENTAL:NO)
+
+add_executable(olp_cheats_setitems_guard_test tests/cheats_setitems_guard_test.cpp hostdll/cheats_setitems_guard.cpp)
+target_include_directories(olp_cheats_setitems_guard_test PRIVATE hostdll)
+target_compile_options(olp_cheats_setitems_guard_test PRIVATE ${OLP_CXX_FLAGS})
+target_compile_definitions(olp_cheats_setitems_guard_test PRIVATE ${OLP_DEFS})
+target_link_options(olp_cheats_setitems_guard_test PRIVATE /WX /DYNAMICBASE /HIGHENTROPYVA /INCREMENTAL:NO)
+
 # ---- ol_private_host.dll -----------------------------------------------------------
 
 add_library(olp_private_host_objects OBJECT
@@ -374,6 +388,8 @@ add_library(olp_private_host_objects OBJECT
   hostdll/manifest_bindings.cpp
   hostdll/drivers.cpp
   hostdll/render_audio_aspect.cpp
+  hostdll/console_debug_mode.cpp
+  hostdll/cheats_setitems_guard.cpp
   hostdll/ui_ext_backend.cpp
   hostdll/image_guard.cpp
   hostdll/loader_config.cpp

@@ -284,6 +284,8 @@ class PackageTests(ReleaseFixture):
             "docs/user/evidence/notes.md",
             "samples/oracle/trace.txt",
             "samples/Gen_Clean91923_Patches.py",
+            "docs/user/clean91923.olpatch",
+            "samples/Custom.OLPATCH",
         ):
             with self.subTest(rel=rel):
                 self.write_repo({rel: "x\n"})
@@ -297,6 +299,23 @@ class PackageTests(ReleaseFixture):
         git(self.repo, "add", "-A")
         git(self.repo, "commit", "-q", "-m", "image")
         with self.assertRaisesRegex(pr.ReleaseError, "docs/user/image.md: BIN-EXECUTABLE"):
+            self.package()
+
+    def test_olpatch_files_refused_from_package_and_verify(self) -> None:
+        self.assertEqual(pr.denylist_problem("clean91923.olpatch"), "denied name '*.olpatch'")
+        self.assertEqual(pr.denylist_problem("docs/user/CUSTOM.OLPATCH"), "denied name '*.olpatch'")
+        self.package()
+        original = self.members(pr.RUNTIME_ZIP)
+        for name in ("clean91923.olpatch", "docs/user/CUSTOM.OLPATCH"):
+            with self.subTest(verify_member=name):
+                self.rewrite(pr.RUNTIME_ZIP, {**original, name: b"OLPT" + bytes(116)})
+                problems = pr.verify(self.out)
+                self.assertTrue(any(name in p and "denied name '*.olpatch'" in p for p in problems), problems)
+        self.rewrite(pr.RUNTIME_ZIP, original)
+        self.assertEqual(pr.verify(self.out), [])
+
+        self.write_repo({"docs/user/clean91923.olpatch": "OLPT\n"})
+        with self.assertRaisesRegex(pr.ReleaseError, r"denied name '\*\.olpatch'"):
             self.package()
 
 
@@ -367,6 +386,8 @@ class VerifyTests(ReleaseFixture):
             ("OLP_PARITY_DRIVER.DLL", fake_pe("driver"), "denied name '*parity_driver*'"),
             ("gen_clean91923_patches.py", b"print(1)\n", "denied name 'gen_clean91923_patches.py'"),
             ("Gen_Clean91923_Patches.py", b"print(1)\n", "denied name 'gen_clean91923_patches.py'"),
+            ("clean91923.olpatch", b"OLPT" + bytes(116), "denied name '*.olpatch'"),
+            ("docs/user/CLEAN91923.OLPATCH", b"OLPT" + bytes(116), "denied name '*.olpatch'"),
             ("bindings/evidence/notes.txt", b"x\n", "denied path segment 'evidence'"),
             ("EVIDENCE/notes.txt", b"x\n", "denied path segment 'evidence'"),
             ("tools/oracle/trace.txt", b"x\n", "denied path segment 'oracle'"),

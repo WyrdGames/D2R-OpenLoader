@@ -7,11 +7,13 @@ anchors one binding, a PV-BIND (olp-bindings/1) table for it, the fakegame OpenL
   1. full smoke (profile fakegame-smoke): attach, OL-READY, frames, queue, handoff, detach, restored;
   2. dry run: image guard + manifest + table checks only;
   3. refusal: the smoke profile refuses an image without the fakegame marker;
-  4. corrupt/missing .olpatch refusal: profile d2r-91923-clean refuses a corrupt or nonexistent --patch-table
-     (exit 41), and in unpinned builds refuses auto-discovery when clean91923.olpatch is missing (exit 41);
+  4. corrupt/missing/rogue .olpatch refusal: profile d2r-91923-clean refuses a corrupt, nonexistent, or
+     SHA-256-mismatched --patch-table (exit 41), and in unpinned builds refuses auto-discovery when
+     clean91923.olpatch is missing (exit 41);
   5. pinned integrity: profile d2r-91923-clean with copies of the owner manifests and binding table refuses
-     any tampered, extra or missing file (exit 51/52, on stderr and in --log) before reading the image, and the untouched set
-     reaches the image SHA-256 check, which refuses the fakegame (exit 10).
+     any tampered, extra, missing, or olpatch_sha256-stripped file (exit 51/52, on stderr and in --log)
+     before reading the image, and the untouched set reaches the image SHA-256 check, which refuses the
+     fakegame (exit 10).
 Prints one PASS/FAIL line per case; exit 0 only when every case passes.
 """
 from __future__ import annotations
@@ -127,6 +129,17 @@ def run(env, bin_dir: Path, argv: list[str]) -> subprocess.CompletedProcess:
 
 def kv(line: str) -> dict:
     return dict(m.groups() for m in re.finditer(r"(\w+)=(\S+)", line))
+
+
+def build_minimal_olpatch() -> bytes:
+    prefix = struct.pack(
+        "<4s21I",
+        b"OLPT", 1, 0, 120,
+        0x69A774A9, 0x03E27000, 0x03E2F000,
+        0x03E27000, 0x00008000, 0x03E29000, 0x03E2C000, 0x03E2D000,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    )
+    return prefix + hashlib.sha256(prefix).digest()
 
 
 def main() -> int:
@@ -304,6 +317,31 @@ def main() -> int:
                    and "not found" in missing_out and "clean91923.olpatch" in missing_out,
                    f"rc={missing_res.returncode}")
 
+    # 4d. refusal of a syntactically valid .olpatch whose SHA-256 mismatches [image].olpatch_sha256 (unpinned and pinned)
+    rogue_dir = out / "rogue-olpatch-sha256"
+    rogue_dir.mkdir(parents=True, exist_ok=True)
+    rogue_patch = rogue_dir / "rogue.olpatch"
+    rogue_patch.write_bytes(build_minimal_olpatch())
+    if not pinned_bindings.is_file():
+        report("refuse-rogue-olpatch-sha256", False, f"missing {pinned_bindings}")
+    else:
+        rogue_argv = [
+            "--image", w(ctx["image"]),
+            "--manifest", w(corrupt_manifest),
+            "--bindings", w(pinned_bindings),
+            "--profile", "d2r-91923-clean",
+            "--dry-run",
+            "--no-dialogs",
+            "--patch-table", w(rogue_patch),
+            "--log", w(rogue_dir / "ol-launch.log"),
+        ]
+        rogue_res = run(env, bin_dir, rogue_argv)
+        rogue_out = rogue_res.stderr + "\n" + rogue_res.stdout
+        report("refuse-rogue-olpatch-sha256",
+               rogue_res.returncode == 41 and "patch table: olpatch: file SHA-256 mismatch" in rogue_out
+               and "invalid magic" not in rogue_out,
+               f"rc={rogue_res.returncode}")
+
     # 5. pinned integrity of the d2r-91923-clean inputs, checked before the image is read (optional when unpinned)
     if not args.owner_manifests:
         print("SKIP integrity: --owner-manifests not set (unpinned build)")
@@ -325,12 +363,20 @@ def main() -> int:
         data[data.index(needle) + offset] ^= 0x01
         path.write_bytes(bytes(data))
 
+    def strip_olpatch_sha256(path: Path) -> None:
+        data = path.read_bytes()
+        updated, count = re.subn(rb'(?m)^olpatch_sha256\s*=[^\r\n]*\r?\n?', b"", data)
+        if count != 1:
+            raise RuntimeError(f"expected one olpatch_sha256 line in {path}, found {count}")
+        path.write_bytes(updated)
+
     ok = pinned_case("untouched")
     report("integrity-untouched", ok.returncode == 10 and "[OL-INTEGRITY] pinned d2r-91923-clean" in ok.stderr
            and "image hash mismatch" in ok.stderr, f"rc={ok.returncode}")
     refusals = [
         ("integrity-bindings-flip", 52, lambda c: flip(c / "bindings.toml", b"value = 0x", 10), True),
         ("integrity-bindings-comment", 52, lambda c: flip(c / "bindings.toml", b"# ", 3), True),
+        ("integrity-bindings-strip-olpatch-sha256", 52, lambda c: strip_olpatch_sha256(c / "bindings.toml"), True),
         ("integrity-no-bindings", 52, None, False),
         ("integrity-manifest-comment", 51, lambda c: flip(c / "manifest/boot.toml", b"# ", 3), True),
         ("integrity-manifest-key", 51, lambda c: flip(c / "manifest/automap.toml", b'key = "d2r-91923-clean"', 15), True),

@@ -69,6 +69,12 @@ inline bool asciiIEquals(std::string_view a, std::string_view b) {
     return true;
 }
 
+inline const char* normalizedDebugModeFlag(std::string_view a) noexcept {
+    if (asciiIEquals(a, "-no_debug_mode") || asciiIEquals(a, "--no-debug-mode")) return "-no_debug_mode";
+    if (asciiIEquals(a, "-debug_mode") || asciiIEquals(a, "--debug-mode")) return "-debug_mode";
+    return nullptr;
+}
+
 // An actionable fatal message: what failed, the exact path involved (if any), and how to fix it.
 inline std::string actionable(std::string_view problem, std::string_view path, std::string_view remedy) {
     std::string out(problem);
@@ -236,6 +242,7 @@ inline bool splitArgs(const std::vector<std::string>& argv, PrivateArgs& p, std:
         p.gameArgs += (p.gameArgs.empty() ? "" : " ") + raw;
         p.gameTokens.insert(p.gameTokens.end(), tokens.begin(), tokens.end());
     };
+    bool afterMod = false;
     for (size_t i = 1; i < argc; ++i) {
         const std::string& a = argv[i];
         auto value = [&](std::string& dst) {
@@ -247,8 +254,21 @@ inline bool splitArgs(const std::vector<std::string>& argv, PrivateArgs& p, std:
             return true;
         };
         if (a == "--") {
-            for (++i; i < argc; ++i) addGameArgs({argv[i]}, quoteArg(argv[i]));
+            bool afterGameMod = false;
+            for (++i; i < argc; ++i) {
+                if (const char* flag = afterGameMod ? nullptr : normalizedDebugModeFlag(argv[i])) {
+                    addGameArgs({flag}, flag);
+                } else {
+                    addGameArgs({argv[i]}, quoteArg(argv[i]));
+                }
+                afterGameMod = !afterGameMod && (asciiIEquals(argv[i], "-mod") || asciiIEquals(argv[i], "--mod"));
+            }
             break;
+        }
+        if (afterMod) {
+            p.rest.push_back(argv[i].c_str());
+            afterMod = false;
+            continue;
         }
         if (a == "--host") { if (!value(p.hostDll)) return false; }
         else if (a == "--bindings") { if (!value(p.bindings)) return false; }
@@ -281,7 +301,11 @@ inline bool splitArgs(const std::vector<std::string>& argv, PrivateArgs& p, std:
             }
         }
         else if (a == "--stop-before-entry") p.stopBeforeEntry = true;
-        else p.rest.push_back(argv[i].c_str());
+        else if (const char* flag = normalizedDebugModeFlag(a)) addGameArgs({flag}, flag);
+        else {
+            p.rest.push_back(argv[i].c_str());
+            afterMod = asciiIEquals(a, "-mod") || asciiIEquals(a, "--mod");
+        }
     }
     return true;
 }

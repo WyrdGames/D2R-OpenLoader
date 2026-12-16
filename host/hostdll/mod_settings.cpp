@@ -80,8 +80,17 @@ std::unique_ptr<SettingsHost>& settingsHost() {
 }
 
 std::atomic<SyncDisplayItemLevelsFn> g_syncDisplayItemLevels{nullptr};
+std::atomic<bool> g_debugModeConfig{true};
 
 }  // namespace
+
+void setCoreDebugModeConfig(bool enabled) noexcept {
+    g_debugModeConfig.store(enabled, std::memory_order_release);
+}
+
+bool coreDebugModeConfig() noexcept {
+    return g_debugModeConfig.load(std::memory_order_acquire);
+}
 
 openloader::compat::ModSettingsSource* modSettingsSource() { return &activeMod().source; }
 
@@ -93,7 +102,8 @@ const olp_binding* settingsBindings(size_t* count) {
         std::error_code ec;
         const std::filesystem::path data = m.dir.empty() ? m.dir : m.dir / (m.dir.filename().native() + L".mpq");
         if (!data.empty() && std::filesystem::is_directory(data, ec)) dataDir = utf8(data);
-        host = std::make_unique<SettingsHost>(SettingsHostSources{&m.source, &m.log, utf8(m.file), dataDir, m.name});
+        host = std::make_unique<SettingsHost>(
+            SettingsHostSources{&m.source, &m.log, utf8(m.file), dataDir, m.name, coreDebugModeConfig()});
         host->Refresh();  // before compat registration: the first read fixes the save format
         if (!host->Install()) logf(OL_LOG_ERROR, "OLP-MOD-SETTINGS another settings host is installed");
         const auto now = host->Current();

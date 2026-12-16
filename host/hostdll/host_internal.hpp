@@ -155,6 +155,9 @@ bool installExitProcessHook(olp_exit_teardown_fn callback, void* context, std::s
 void removeExitProcessHook() noexcept;
 void verifyExitProcessSite(uint32_t& checked, uint32_t& restored) noexcept;
 void setShutdownStageCallback(olp_stage_shutdown_fn callback, void* context) noexcept;
+void setCoreDebugModeConfig(bool enabled) noexcept;
+bool coreDebugModeConfig() noexcept;
+void setCoreDebugModePolicyDisabled(bool disabled) noexcept;
 
 // ---- core.* host interfaces ----------------------------------------------
 

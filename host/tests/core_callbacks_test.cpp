@@ -911,6 +911,25 @@ evidence = "test"
         DeleteCriticalSection(&cs);
     }
 
+    check(findBinding("core.settings.debug_mode") == nullptr,
+          "core.settings.debug_mode is owned by SettingsHost::Table(), not duplicated in coreCallbacks");
+
+    const olp_binding* policyDisabledDebugEntry = findBinding("core.debug.policy_disabled_debug");
+    check(policyDisabledDebugEntry && policyDisabledDebugEntry->kind == OLP_BIND_FN &&
+              policyDisabledDebugEntry->value != 0,
+          "core.debug.policy_disabled_debug is registered");
+    if (policyDisabledDebugEntry && policyDisabledDebugEntry->value != 0) {
+        using PolicyDisabledDebugFn = bool (*)();
+        auto policyDisabledDebugFn = reinterpret_cast<PolicyDisabledDebugFn>(policyDisabledDebugEntry->value);
+        check(!policyDisabledDebugFn(), "core.debug.policy_disabled_debug defaults to false");
+        olp::host::setCoreDebugModePolicyDisabled(true);
+        check(policyDisabledDebugFn(),
+              "core.debug.policy_disabled_debug returns true after setCoreDebugModePolicyDisabled(true)");
+        olp::host::setCoreDebugModePolicyDisabled(false);
+        check(!policyDisabledDebugFn(),
+              "core.debug.policy_disabled_debug returns false after setCoreDebugModePolicyDisabled(false)");
+    }
+
     std::printf("%s core_callbacks_test (%d failures)\n", g_failures ? "FAIL" : "PASS", g_failures);
     return g_failures ? 1 : 0;
 }

@@ -81,6 +81,7 @@ LoaderConfig parseLoaderConfig(std::string_view text) noexcept {
         const toml::table doc = toml::parse(text);
         readBool(doc, "multiplayer", "allow_lan", config.allowLan, config.warnings);
         readBool(doc, "core", "crash_dumps", config.crashDumps, config.warnings);
+        readBool(doc, "core", "debug_mode", config.debugMode, config.warnings);
         if (const auto mb = readEntityPoolMb(doc["core"]["entity_pool_mb"].node(), "[core] entity_pool_mb",
                                              config.warnings)) {
             config.entityPoolMb = *mb;

@@ -125,6 +125,10 @@ extern "C" const char* olp_compat_stand_in_name(uint32_t index) {
     return index < g_standIns.size() ? g_standIns[index].c_str() : nullptr;
 }
 
+extern "C" int32_t olp_handle_debug_mode_command(const char* args, char* outMessage, size_t outSize) {
+    return ol_cr_session_handle_debug_mode_command(args, outMessage, outSize);
+}
+
 extern "C" uint32_t olp_compat_bindings_state(void) {
     return static_cast<uint32_t>(olp_bindings_state());
 }

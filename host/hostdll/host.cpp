@@ -1,6 +1,8 @@
 // PRIVATE. ol_private_host.dll: profiles, host services, log sink, game-thread queue, session control.
 // Nothing runs in DllMain; every step is driven from the launcher's control thread.
 
+#include "cheats_setitems_guard.hpp"
+#include "console_debug_mode.hpp"
 #include "game_symbols.hpp"
 #include "host_internal.hpp"
 #include "loader_config.hpp"
@@ -222,6 +224,8 @@ int32_t apiOpen(const olp_host_open_args* a, char* err, size_t cap) {
             if (!explicitPolicy && g_loaderConfig.allowLan) s.netPolicy = OLP_NET_LAN;
         }
     }
+    setCoreDebugModeConfig(g_loaderConfig.debugMode);
+    setCoreDebugModePolicyDisabled(false);
     olp::guard::setNetPolicy(s.netPolicy);
 
     // A pinned image key parses only bytes whose SHA-256 matched the build-time pin, read once.
@@ -335,6 +339,8 @@ int32_t apiOpen(const olp_host_open_args* a, char* err, size_t cap) {
     if (a->gameArgs && *a->gameArgs) g_cmdLineW += L" " + widen(a->gameArgs);
     g_cmdLineA = toAnsi(g_cmdLineW);
 
+    logf(OL_LOG_INFO, "OLP-DEBUG-MODE config=%d", g_loaderConfig.debugMode ? 1 : 0);
+
     logf(OL_LOG_INFO, "OLP-OPEN profile=%s image=%s manifest_entries=%zu table_entries=%zu stubs=%u game_args=\"%s\"",
          s.profile->name, s.profile->imageKey, s.manifest.entries.size(), s.table ? olp_bindings_count(s.table) : 0,
          s.bindingsStubbed,
@@ -418,6 +424,12 @@ int32_t apiBindImage(void* basePtr, size_t size, void* compatModule, char* err, 
         bindGameSymbols(s.table, reinterpret_cast<uintptr_t>(s.base));
         if (const char* missing = bindVfs())
             logf(OL_LOG_WARN, "OLP-VFS %s is not in the binding table; vfsRead is off", missing);
+    }
+    if (s.profile && s.profile->imageKey && std::strcmp(s.profile->imageKey, "d2r-91923-clean") == 0) {
+        std::string guardDiag;
+        const bool ok = installCheatsSetItemsGuard(s.base, s.size, nullptr, guardDiag);
+        logf(ok ? OL_LOG_INFO : OL_LOG_WARN, "OLP-GUARD cheats_setitems_guard installed=%d %s", ok ? 1 : 0,
+             guardDiag.c_str());
     }
     std::vector<olp_binding> extras = {
         {kCmdLineW, OLP_BIND_VAR, 0, reinterpret_cast<intptr_t>(g_cmdLineW.c_str())},
@@ -626,6 +638,11 @@ int32_t apiOnAttached(const ol_core_callbacks* cb, char* err, size_t cap) {
     installTownLevelHook();
     if (renderAudioAspectBackend() && !installAspectHooks())
         logf(OL_LOG_ERROR, "OLP-ASPECT hook installation failed; setAspect refused");
+    const std::string imageKey = (s.profile && s.profile->imageKey) ? s.profile->imageKey : "";
+    const bool consoleDebugModeOk =
+        installConsoleDebugModeHook(s.base, s.size, static_cast<HMODULE>(s.compatModule), imageKey);
+    logf((!consoleDebugModeOk && isSupportedConsoleDebugModeImage(imageKey)) ? OL_LOG_WARN : OL_LOG_INFO,
+         "OLP-CONSOLE debug_mode hook installed=%d image=%s", consoleDebugModeOk ? 1 : 0, imageKey.c_str());
     for (const DriverSite& d : s.sites) s.driversInstalled += d.installed ? 1u : 0u;
     setDriversActive(true);
     logf(OL_LOG_INFO, "OLP-ATTACHED drivers=%u", s.driversInstalled);
@@ -634,11 +651,13 @@ int32_t apiOnAttached(const ol_core_callbacks* cb, char* err, size_t cap) {
 
 void apiBeginShutdown() {
     Session& s = session();
+    const bool exitTeardown = s.inExitProcessTeardown.load(std::memory_order_acquire);
     removeDrivers(s.sites);
     removeUiMessagePostHook();
     setCustomTownLevelCallback(nullptr);
     removeTownLevelHook();
     removeAspectHooks();
+    removeConsoleDebugModeHook(exitTeardown);
     if (s.callbacks.onShutdown) s.callbacks.onShutdown();
     s.callbacks = {};
     s.queue.closeAndDiscard();
@@ -655,6 +674,9 @@ int32_t apiClose(char* err, size_t cap) {
     g_exitUserCallback.store(nullptr, std::memory_order_release);
     g_exitUserContext.store(nullptr, std::memory_order_release);
     removeExitProcessHook();
+    const bool exitTeardown = s.inExitProcessTeardown.load(std::memory_order_acquire);
+    removeConsoleDebugModeHook(exitTeardown);
+    uninstallCheatsSetItemsGuard(exitTeardown);
     for (const DriverSite& d : s.sites) {
         if (!d.target) continue;
         ++s.sitesChecked;
@@ -670,7 +692,7 @@ int32_t apiClose(char* err, size_t cap) {
     bool clean91923RestoreFailed = false;
     std::string clean91923Err;
     // Skip restore during ExitProcess while dying game threads may still execute in the image.
-    if (s.clean91923.applied && !s.inExitProcessTeardown.load(std::memory_order_acquire)) {
+    if (s.clean91923.applied && !exitTeardown) {
         if (s.clean91923Table.loaded()) {
             const auto table = s.clean91923Table.view();
             if (olp::clean91923::unapplyPatches(table, s.clean91923, clean91923Err)) {

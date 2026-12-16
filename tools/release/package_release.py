@@ -103,7 +103,7 @@ LAYOUTS = {
 }
 
 DENY_SEGMENTS = ("manifests", "private", "evidence", "oracle", "parity", "anchors", "scan-runs", "owner-manifests")
-DENY_NAMES = ("fakegame*", "d2r.exe", "d2r-*.exe", "*parity_driver*", "gen_clean91923_patches.py")
+DENY_NAMES = ("fakegame*", "d2r.exe", "d2r-*.exe", "*parity_driver*", "gen_clean91923_patches.py", "*.olpatch")
 DENY_SUFFIXES = (".pdb", ".exp", ".lib", ".ilk", ".obj", ".idb", ".i64", ".dmp", ".map", ".pyc")
 PACKER_SECTION_RULES = tuple(r for r in scrub.PUBLIC_RULES if r.id == "PACKER-SECTION")
 SUMS_LINE = re.compile(r"([0-9a-f]{64})  (\S+)")
