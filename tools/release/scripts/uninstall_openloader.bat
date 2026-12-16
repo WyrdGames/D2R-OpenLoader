@@ -90,20 +90,15 @@ if not defined IS_INSIDE goto do_remove
 
 :relocate
 rem Run from an absolute temp copy outside TARGET so cmd.exe never re-reads a deleted batch file.
-set "TMP_ROOT="
+set "COPY="
 set "CAND_TMP=%TEMP%"
-if defined CAND_TMP call :check_temp_candidate
-if defined TMP_ROOT goto have_temp
+if defined CAND_TMP call :try_stage_temp
+if defined COPY goto have_copy
 set "CAND_TMP=%TMP%"
-if defined CAND_TMP call :check_temp_candidate
-if not defined TMP_ROOT goto relocate_failed
+if defined CAND_TMP call :try_stage_temp
+if not defined COPY goto relocate_failed
 
-:have_temp
-:pick_temp
-set "COPY=%TMP_ROOT%\ol_uninstall_%RANDOM%_%RANDOM%.bat"
-if exist "%COPY%" goto pick_temp
-copy /y /b "%SELF_FILE%" "%COPY%" >nul
-if errorlevel 1 goto relocate_failed
+:have_copy
 cd /d "%GAME_DIR%\"
 if defined NO_PAUSE goto handoff_no_pause
 "%COPY%" --_self-temp --yes --game-dir "%GAME_DIR%"
@@ -183,7 +178,7 @@ if /i "%PARENT_DIR%"=="%CHECK_DIR%" exit /b 0
 set "CHECK_DIR=%PARENT_DIR%"
 goto is_inside_loop
 
-:check_temp_candidate
+:try_stage_temp
 set "CAND_ABS="
 for %%I in ("%CAND_TMP%") do set "CAND_ABS=%%~fI"
 if not defined CAND_ABS exit /b 0
@@ -192,7 +187,13 @@ set "CHECK_DIR=%CAND_ABS%"
 call :is_inside_target
 if defined IS_INSIDE exit /b 0
 if "%CAND_ABS:~-1%"=="\" set "CAND_ABS=%CAND_ABS:~0,-1%"
-set "TMP_ROOT=%CAND_ABS%"
+:pick_temp_cand
+set "CAND_COPY=%CAND_ABS%\ol_uninstall_%RANDOM%_%RANDOM%.bat"
+if exist "%CAND_COPY%" goto pick_temp_cand
+copy /y /b "%SELF_FILE%" "%CAND_COPY%" >nul 2>&1
+if errorlevel 1 exit /b 0
+if not exist "%CAND_COPY%" exit /b 0
+set "COPY=%CAND_COPY%"
 exit /b 0
 
 :check_attr_reparse
@@ -217,9 +218,9 @@ popd
 exit /b 0
 
 :scan_data_here
-for %%I in (*) do set "PROTECTED=Data"
+for /f "eol=/ delims=" %%I in ('dir /b /a-d 2^>nul') do set "PROTECTED=Data"
 if defined PROTECTED exit /b 0
-for /d %%I in (*) do (
+for /f "eol=/ delims=" %%I in ('dir /b /ad 2^>nul') do (
     if /i not "%%I"=="stash" set "PROTECTED=Data"
     set "ATTR=%%~aI"
     call :check_attr_reparse
@@ -232,7 +233,7 @@ if errorlevel 1 (
     set "SCAN_ERROR=1"
     exit /b 0
 )
-for /d %%I in (*) do set "PROTECTED=Data\stash"
+for /f "eol=/ delims=" %%I in ('dir /b /ad 2^>nul') do set "PROTECTED=Data\stash"
 popd
 exit /b 0
 
@@ -259,7 +260,7 @@ if exist ".build.info" set "PROTECTED=.build.info"
 if exist "D2RLoader.exe" set "PROTECTED=D2RLoader.exe"
 if exist "d2rloader\" set "PROTECTED=d2rloader"
 if defined PROTECTED exit /b 0
-for /d %%I in (*) do (
+for /f "eol=/ delims=" %%I in ('dir /b /ad 2^>nul') do (
     set "ATTR=%%~aI"
     call :check_attr_reparse
     if not defined PROTECTED if not defined SCAN_ERROR (
