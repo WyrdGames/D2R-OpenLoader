@@ -126,6 +126,15 @@ cmake --preset msvc-wine && cmake --build --preset msvc-wine
 
 ---
 
+## Contributing
+
+Pull requests target `main` directly on GitHub (`staging` is retired). CI runs one pass per PR
+revision against `main` with no duplicate post-merge run, and approved PRs merge straight into
+`main`. See [CONTRIBUTING.md](CONTRIBUTING.md) for the full workflow, local pre-push gates, and
+public vs. local-only boundary.
+
+---
+
 ## Legal
 
 - You need your own legitimate copy of Diablo II: Resurrected.
