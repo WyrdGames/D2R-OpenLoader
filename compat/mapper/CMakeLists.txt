@@ -28,6 +28,7 @@ add_library(ol_mapper_core STATIC
   src/tls.cpp
   src/imports.cpp
   src/exit_hook.cpp
+  src/cmdline_hook.cpp
   src/image_guard.cpp
   src/sha256.cpp
   src/cli.cpp
@@ -134,6 +135,7 @@ if(OPENLOADER_BUILD_TESTS)
     tests/test_mapping.cpp
     tests/test_image_view.cpp
     tests/test_identity.cpp
+    tests/test_cmdline_hook.cpp
     tests/test_exceptions.cpp
     tests/test_tls.cpp
     tests/test_integration.cpp
@@ -142,7 +144,7 @@ if(OPENLOADER_BUILD_TESTS)
   target_link_libraries(ol_mapper_tests PRIVATE ol_mapper_core)
   if(WIN32)
     add_dependencies(ol_mapper_tests ol_tls_host)
-    target_link_libraries(ol_mapper_tests PRIVATE dbghelp)
+    target_link_libraries(ol_mapper_tests PRIVATE dbghelp shell32)
   endif()
 
   target_include_directories(ol_mapper_tests PRIVATE

@@ -1,13 +1,15 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include "ol_mapper/cli.h"
-#include <cstring>
+
+#include <cstddef>
+#include <string_view>
 
 namespace ol::mapper {
 
 namespace {
 
 struct ValueFlag {
-    const char*  name;
+    std::string_view name;
     std::string CliArgs::*field;
 };
 
@@ -25,7 +27,7 @@ constexpr ValueFlag kValueFlags[] = {
 };
 
 struct SwitchFlag {
-    const char* name;
+    std::string_view name;
     bool CliArgs::*field;
 };
 
@@ -35,18 +37,32 @@ constexpr SwitchFlag kSwitchFlags[] = {
     {"--dry-run", &CliArgs::dryRun},
 };
 
+bool reconcileModName(std::string& current, std::string_view incoming, std::string& errorMsg) {
+    if (current.empty()) {
+        current.assign(incoming);
+        return true;
+    }
+    if (current != incoming) {
+        errorMsg = "conflicting mod names: '" + current + "' and '" + std::string(incoming) + "'";
+        return false;
+    }
+    return true;
+}
+
 } // namespace
 
 const char* cliUsage() {
-    return "Usage: ol_mapper_launch --image <D2R.exe> [options]\n"
+    return "Usage: ol_mapper_launch --image <D2R.exe> [options] [-- <game args...>]\n"
            "\n"
            "  --image <path>          the retail game executable (D2R.exe) to run under OpenLoader (required)\n"
            "  --game-dir <dir>        the game install folder holding .build.info and Data/; checked before launch\n"
            "  --mod <name>, -mod <name>\n"
            "                          run the mod in <game-dir>/mods/<name>\n"
+           "  -txt                    forward -txt to the game (also accepted after --)\n"
            "  --config <file>         OpenLoader.toml to use (default: OpenLoader.toml next to the launcher,\n"
            "                          then in --game-dir, else built-in defaults)\n"
-           "  --manifest <path>       manifest file or directory (default: <image folder>/manifest)\n"
+           "  --manifest <path>       optional manifest file or directory (when omitted, checks <image folder>/manifest\n"
+           "                          or auto-generates a local identity manifest)\n"
            "  --plugin-dir <dir>      plugin directory\n"
            "  --log <file>            also write the launcher and core log to this file\n"
            "  --profile <name>        handoff profile to use when several are built in\n"
@@ -55,43 +71,105 @@ const char* cliUsage() {
            "  --no-dialogs            never show a dialog; errors go to stderr and --log only\n"
            "                          (OPENLOADER_NO_DIALOGS=1 does the same)\n"
            "  --dry-run               validate everything, then exit without starting the game\n"
+           "  -- <game args...>       forward all remaining arguments verbatim to the game\n"
            "  --help, -h              show this help\n";
+}
+
+CliLogPreScan preScanCliLogging(int argc, const char* const* argv) {
+    CliLogPreScan out;
+    if (argv == nullptr) return out;
+
+    for (int i = 1; i < argc; ++i) {
+        if (argv[i] == nullptr) continue;
+        const std::string_view arg(argv[i]);
+        if (arg == "--") break;
+        if (arg == "--no-dialogs") {
+            out.noDialogs = true;
+            continue;
+        }
+        if (arg == "--log") {
+            if (i + 1 < argc && argv[i + 1] != nullptr && argv[i + 1][0] != '\0' &&
+                std::string_view(argv[i + 1]) != "--") {
+                out.logPath = argv[++i];
+            }
+        }
+    }
+
+    return out;
 }
 
 CliArgs parseCli(int argc, const char* const* argv) {
     CliArgs args;
+    bool hasDirectTxt = false;
 
-    for (int i = 1; i < argc; ++i) {
-        const char* a = argv[i];
+    if (argv != nullptr) {
+        for (int i = 1; i < argc; ++i) {
+            const std::string_view arg = argv[i] != nullptr ? std::string_view(argv[i]) : std::string_view{};
 
-        if (std::strcmp(a, "--help") == 0 || std::strcmp(a, "-h") == 0) {
-            CliArgs help;
-            help.helpRequested = true;
-            help.valid = true;
-            return help;
-        }
+            if (arg == "--") {
+                for (int j = i + 1; j < argc; ++j) {
+                    args.gameArgs.emplace_back(argv[j] != nullptr ? argv[j] : "");
+                }
+                break;
+            }
 
-        bool matched = false;
-        for (const auto& f : kValueFlags) {
-            if (std::strcmp(a, f.name) != 0) continue;
-            if (i + 1 >= argc) {
-                args.errorMsg = std::string("missing value for ") + f.name;
+            if (arg == "--help" || arg == "-h") {
+                CliArgs help;
+                help.helpRequested = true;
+                help.valid = true;
+                return help;
+            }
+
+            if (arg == "-txt") {
+                hasDirectTxt = true;
+                continue;
+            }
+
+            bool matched = false;
+            for (const auto& f : kValueFlags) {
+                if (arg != f.name) continue;
+                if (i + 1 >= argc || argv[i + 1] == nullptr || std::string_view(argv[i + 1]) == "--") {
+                    args.errorMsg = "missing value for " + std::string(f.name);
+                    return args;
+                }
+                const std::string_view val(argv[++i]);
+                if (f.field == &CliArgs::modName) {
+                    if (!reconcileModName(args.modName, val, args.errorMsg)) return args;
+                } else {
+                    args.*f.field = std::string(val);
+                }
+                matched = true;
+                break;
+            }
+            for (const auto& f : kSwitchFlags) {
+                if (matched) break;
+                if (arg != f.name) continue;
+                args.*f.field = true;
+                matched = true;
+            }
+            if (!matched) {
+                args.errorMsg = "unrecognised argument: " + std::string(arg);
                 return args;
             }
-            args.*f.field = argv[++i];
-            matched = true;
-            break;
         }
-        for (const auto& f : kSwitchFlags) {
-            if (matched) break;
-            if (std::strcmp(a, f.name) != 0) continue;
-            args.*f.field = true;
-            matched = true;
+    }
+
+    bool hasTxtInGameArgs = false;
+    for (std::size_t j = 0; j < args.gameArgs.size(); ++j) {
+        if (args.gameArgs[j] == "-mod") {
+            if (j + 1 >= args.gameArgs.size() || args.gameArgs[j + 1].empty()) {
+                args.errorMsg = "missing value for -mod after --";
+                return args;
+            }
+            const std::string& modVal = args.gameArgs[++j];
+            if (!reconcileModName(args.modName, modVal, args.errorMsg)) return args;
+        } else if (args.gameArgs[j] == "-txt") {
+            hasTxtInGameArgs = true;
         }
-        if (!matched) {
-            args.errorMsg = std::string("unrecognised argument: ") + a;
-            return args;
-        }
+    }
+
+    if (hasDirectTxt && !hasTxtInGameArgs) {
+        args.gameArgs.emplace_back("-txt");
     }
 
     if (args.imagePath.empty()) {

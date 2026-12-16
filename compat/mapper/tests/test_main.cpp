@@ -14,6 +14,7 @@ extern void run_import_tests();
 extern void run_mapping_tests();
 extern void runImageViewTests();
 extern void runIdentityTests();
+extern void runCmdlineHookTests();
 extern void run_exception_tests();
 extern void run_tls_tests();
 extern void run_integration_tests();
@@ -50,6 +51,7 @@ int main(int argc, char* argv[]) {
     if (want("mapping"))     run_mapping_tests();
     if (want("image_view"))  runImageViewTests();
     if (want("identity"))    runIdentityTests();
+    if (want("cmdline_hook")) runCmdlineHookTests();
     if (want("exceptions"))  run_exception_tests();
     if (want("tls"))         run_tls_tests();
     if (want("integration")) run_integration_tests();
