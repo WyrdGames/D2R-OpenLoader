@@ -6,13 +6,13 @@
 
 #include "session.h"
 
+#include "../common/debug_mode_ctl.hpp"
 #include "kernel32.h"
 #include "network.hpp"
 #include "openloader/compat/d2rcore_record.h"
 #include "stash_state.hpp"
 
 #include <atomic>
-#include <cctype>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -46,6 +46,8 @@ struct SessionBindings {
     int32_t (*local_player_index)(void);
     void* (*player_by_index)(int32_t);
     bool (*mod_disabled_debug)(void);
+    bool (*policy_disabled_debug)(void) = nullptr;
+    bool (*config_debug_mode)(void) = nullptr;
     uint32_t (*materials_limit)(void);
     void (*log)(const char*, const char*);
 
@@ -92,11 +94,24 @@ void per_game_reset() {
     if (g_stash_tab_reset) g_stash_tab_reset();
 }
 
+ol::cr::debug_mode::Bindings make_debug_mode_bindings() {
+    ol::cr::debug_mode::Bindings b;
+    b.debug_disabled = g_sb.debug_disabled;
+    b.debug_toggles = g_sb.debug_toggles;
+    b.debug_toggle_count = kDebugToggleCount;
+    b.set_cheats_enabled = g_sb.set_cheats_enabled;
+    b.mod_disabled = ol_cr_debug_mode_is_mod_disabled() || (g_sb.mod_disabled_debug && g_sb.mod_disabled_debug());
+    b.policy_disabled =
+        !ol_cr_debug_mode_is_feature_allowed() || (g_sb.policy_disabled_debug && g_sb.policy_disabled_debug());
+    b.log = &log_line;
+    return b;
+}
+
 void apply_debug_policy() {
     if (!g_sb.debug_disabled) log_unbound("CreateNativeGameTask", "game.var.debug_disabled");
-    const bool off = !g_sb.debug_disabled || *g_sb.debug_disabled == 1 ||
-                     (g_sb.mod_disabled_debug && g_sb.mod_disabled_debug());
+    const bool off = !ol::cr::debug_mode::is_enabled(make_debug_mode_bindings());
     if (off) {
+        if (g_sb.debug_disabled) *g_sb.debug_disabled = 1;
         for (uint8_t* byte : g_sb.debug_toggles)
             if (byte) *byte = 0;
     }
@@ -107,20 +122,84 @@ void apply_debug_policy() {
     g_sb.set_cheats_enabled(off ? 0 : 1);
 }
 
-bool launch_requests_debug_mode() {
-    constexpr char kFlag[] = "-debug_mode";
-    const char* p = ol_cr_k32_GetCommandLineA();
-    while (p && *p) {
-        while (*p == ' ' || *p == '\t' || *p == '"') ++p;
-        const char* start = p;
-        while (*p && *p != ' ' && *p != '\t' && *p != '"') ++p;
-        const size_t n = static_cast<size_t>(p - start);
-        if (n != sizeof(kFlag) - 1) continue;
-        size_t i = 0;
-        while (i < n && std::tolower(static_cast<unsigned char>(start[i])) == kFlag[i]) ++i;
-        if (i == n) return true;
+enum class LaunchDebugFlag {
+    None,
+    Enable,
+    Disable,
+};
+
+bool next_cli_token(const char*& p, const char*& out_start, size_t& out_len) {
+    while (p && (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n')) ++p;
+    if (!p || !*p) return false;
+    const char* start = p;
+    bool in_quotes = false;
+    while (*p) {
+        if (*p == '"') {
+            in_quotes = !in_quotes;
+            ++p;
+            continue;
+        }
+        if (!in_quotes && (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n')) break;
+        ++p;
+    }
+    const char* end = p;
+    if (end - start >= 2 && start[0] == '"' && *(end - 1) == '"') {
+        ++start;
+        --end;
+    }
+    out_start = start;
+    out_len = static_cast<size_t>(end - start);
+    return true;
+}
+
+bool is_launcher_value_flag(const char* token, size_t n) {
+    static constexpr const char* kFlags[] = {
+        "--image", "--manifest", "--config", "--plugin-dir", "--mod",
+        "-mod",    "--log",      "--profile", "--game-dir",  "--data-policy",
+    };
+    for (const char* flag : kFlags) {
+        if (ol::cr::debug_mode::iequals_token(token, n, flag)) return true;
     }
     return false;
+}
+
+LaunchDebugFlag parse_launch_debug_flag() {
+    LaunchDebugFlag result = LaunchDebugFlag::None;
+    const char* p = ol_cr_k32_GetCommandLineA();
+    bool after_double_dash = false;
+    bool skip_next = false;
+    const char* start = nullptr;
+    size_t n = 0;
+    while (next_cli_token(p, start, n)) {
+        if (skip_next) {
+            skip_next = false;
+            if (!after_double_dash && n == 2 && start[0] == '-' && start[1] == '-') {
+                after_double_dash = true;
+            }
+            continue;
+        }
+        if (n == 0) continue;
+        if (!after_double_dash && n == 2 && start[0] == '-' && start[1] == '-') {
+            after_double_dash = true;
+            continue;
+        }
+        if (!after_double_dash && is_launcher_value_flag(start, n)) {
+            skip_next = true;
+            continue;
+        }
+        if (after_double_dash && ol::cr::debug_mode::iequals_token(start, n, "-mod")) {
+            skip_next = true;
+            continue;
+        }
+        if (ol::cr::debug_mode::iequals_token(start, n, "-debug_mode") ||
+            ol::cr::debug_mode::iequals_token(start, n, "--debug-mode")) {
+            result = LaunchDebugFlag::Enable;
+        } else if (ol::cr::debug_mode::iequals_token(start, n, "-no_debug_mode") ||
+                   ol::cr::debug_mode::iequals_token(start, n, "--no-debug-mode")) {
+            result = LaunchDebugFlag::Disable;
+        }
+    }
+    return result;
 }
 
 bool client_session_exists() {
@@ -269,18 +348,73 @@ extern "C" void ol_cr_session_ui_frame_restore(void) {
 }
 
 extern "C" void ol_cr_session_boot_debug_policy(void) {
-    const bool mod_off = g_sb.mod_disabled_debug && g_sb.mod_disabled_debug();
-    if (launch_requests_debug_mode() && !mod_off) {
-        log_line("INFO", "Debug mode requested at launch.");
-        return;
-    }
     if (!g_sb.debug_disabled) {
         log_unbound("MainInit", "game.var.debug_disabled");
+        return;
+    }
+    bool feature_allowed = true;
+    bool active_at_boot = false;
+    const char* disabled_reason = nullptr;
+
+    const bool mod_off =
+        ol_cr_debug_mode_is_mod_disabled() || (g_sb.mod_disabled_debug && g_sb.mod_disabled_debug());
+    const bool policy_off = g_sb.policy_disabled_debug && g_sb.policy_disabled_debug();
+    if (mod_off) {
+        feature_allowed = false;
+        disabled_reason = "mod";
+    } else if (policy_off) {
+        feature_allowed = false;
+        disabled_reason = "policy";
+    } else {
+        const LaunchDebugFlag cli = parse_launch_debug_flag();
+        if (cli == LaunchDebugFlag::Disable) {
+            feature_allowed = false;
+            disabled_reason = "cli";
+        } else if (cli == LaunchDebugFlag::Enable) {
+            feature_allowed = true;
+            active_at_boot = true;
+        } else if (g_sb.config_debug_mode && !g_sb.config_debug_mode()) {
+            feature_allowed = false;
+            disabled_reason = "config";
+        }
+    }
+
+    ol_cr_debug_mode_set_feature_allowed(feature_allowed);
+    if (active_at_boot) {
+        *g_sb.debug_disabled = 0;
+        log_line("INFO", "Debug mode active at boot (cli).");
         return;
     }
     *g_sb.debug_disabled = 1;
     for (uint8_t* byte : g_sb.debug_toggles)
         if (byte) *byte = 0;
+    if (feature_allowed) {
+        log_line("INFO", "Debug mode starts off (feature enabled; toggle in-game with debug_mode).");
+        return;
+    }
+    char line[96];
+    std::snprintf(line, sizeof(line), "Debug mode disabled at boot (%s).", disabled_reason);
+    log_line("INFO", line);
+}
+
+extern "C" bool ol_cr_session_is_debug_mode_allowed(void) {
+    return ol::cr::debug_mode::is_allowed(make_debug_mode_bindings());
+}
+
+extern "C" bool ol_cr_session_is_debug_mode_enabled(void) {
+    return ol::cr::debug_mode::is_enabled(make_debug_mode_bindings());
+}
+
+extern "C" int32_t ol_cr_session_set_debug_mode(bool enabled, char* out_message, size_t out_size) {
+    return ol::cr::debug_mode::set_enabled(make_debug_mode_bindings(), enabled, out_message, out_size);
+}
+
+extern "C" int32_t ol_cr_session_toggle_debug_mode(char* out_message, size_t out_size) {
+    return ol::cr::debug_mode::toggle(make_debug_mode_bindings(), out_message, out_size);
+}
+
+extern "C" int32_t ol_cr_session_handle_debug_mode_command(const char* args, char* out_message, size_t out_size) {
+    return ol::cr::debug_mode::handle_command(make_debug_mode_bindings(), args, out_message, out_size);
 }
 
 extern "C" void ol_cr_session_set_stash_tab_reset(void (*reset)(void)) { g_stash_tab_reset = reset; }
@@ -294,6 +428,7 @@ extern "C" void ol_cr_session_reset_state(void) {
     g_automap_stored = false;
     g_names_armed = false;
     g_names_remembered = false;
+    ol_cr_debug_mode_set_feature_allowed(true);
 }
 
 extern "C" void ol_cr_session_register(ol_cr_export_table_t* exports, const ol_cr_bindings_t* b) {
@@ -316,6 +451,8 @@ extern "C" void ol_cr_session_register(ol_cr_export_table_t* exports, const ol_c
     g_sb.local_player_index = get_fn<decltype(g_sb.local_player_index)>(b, "game.fn.client_local_player_index");
     g_sb.player_by_index = get_fn<decltype(g_sb.player_by_index)>(b, "game.fn.client_player_by_index");
     g_sb.mod_disabled_debug = get_fn<decltype(g_sb.mod_disabled_debug)>(b, "core.debug.mod_disabled_debug");
+    g_sb.policy_disabled_debug = get_fn<decltype(g_sb.policy_disabled_debug)>(b, "core.debug.policy_disabled_debug");
+    g_sb.config_debug_mode = get_fn<decltype(g_sb.config_debug_mode)>(b, "core.settings.debug_mode");
     g_sb.log = get_fn<decltype(g_sb.log)>(b, "core.fn.log");
 
     g_sb.debug_disabled = static_cast<uint8_t*>(ol_cr_bindings_get_var(b, "game.var.debug_disabled"));

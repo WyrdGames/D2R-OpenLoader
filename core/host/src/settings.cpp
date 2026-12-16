@@ -112,6 +112,11 @@ HostSettings ParseHostSettings(const ConfigDocument& document, const std::filesy
 	} else {
 		note("core.crash_dumps", crashDumps.status);
 	}
+	if (const auto debugMode = document.GetBool("core.debug_mode"); debugMode.ok()) {
+		settings.debugMode = debugMode.value;
+	} else {
+		note("core.debug_mode", debugMode.status);
+	}
 
 	if (const auto pool = document.GetInt("core.entity_pool_mb"); pool.ok()) {
 		settings.entityPoolMb         = ClampEntityPoolMb("core.entity_pool_mb", pool.value, settings.warnings);

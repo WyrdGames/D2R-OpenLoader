@@ -11,11 +11,17 @@
 #include "cr_harness.hpp"
 #include "kernel32.h"
 #include "openloader/compat/d2rcore_compose.h"
+#include "openloader/compat/settings_host.hpp"
+#include "pluginsdk.hpp"
+#include "session.h"
 
 #include <cstdint>
+#include <cstdio>
+#include <cstring>
 #include <map>
 #include <set>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -638,6 +644,176 @@ void test_originals_required() {
     }
 }
 
+int32_t g_e2e_cheats = 0;
+
+int32_t e2e_get_cheats() { return g_e2e_cheats; }
+void e2e_set_cheats(int32_t v) { g_e2e_cheats = v; }
+void *e2e_native_game_task(void *task, void *) { return task; }
+
+struct DebugModeE2E {
+    ol::cr::Bindings b;
+    ol::cr::ExportTable t;
+    uint8_t debug_disabled = 0;
+    uint8_t toggles[20]{};
+    char cmdline[256]{};
+    D2RL::CoreExports::IsDebugModeEnabledFn is_debug = nullptr;
+    D2RL::CoreExports::ExecuteConsoleCommandFn exec_cmd = nullptr;
+    void *(*noname_108)(void *, void *) = nullptr;
+
+    void setup(const char *cli) {
+        g_e2e_cheats = 0;
+        debug_disabled = 0;
+        std::memset(toggles, 1, sizeof(toggles));
+        std::snprintf(cmdline, sizeof(cmdline), "%s", cli);
+
+        CR_CHECK(openloader::compat::SettingsHost::Bind(b.get()));
+        b.set_var("game.var.debug_disabled", &debug_disabled);
+        for (int i = 0; i < 20; ++i) {
+            char name[48];
+            std::snprintf(name, sizeof(name), "game.var.debug_toggle.%d", i);
+            b.set_var(name, &toggles[i]);
+        }
+        b.set_var("game.var.launch_command_line_a", cmdline);
+        b.set_fn("game.fn.get_cheats_enabled", reinterpret_cast<void (*)(void)>(&e2e_get_cheats));
+        b.set_fn("game.fn.set_cheats_enabled", reinterpret_cast<void (*)(void)>(&e2e_set_cheats));
+        b.set_fn("game.fn.native_game_task", reinterpret_cast<void (*)(void)>(&e2e_native_game_task));
+
+        CR_CHECK_EQ(ol_cr_register_all(t.get(), b.get()), static_cast<size_t>(OL_CR_EXPORT_TOTAL));
+
+        auto &ps = ol::cr::pluginsdk::get_state();
+        ps.ui_thread = std::this_thread::get_id();
+        ps.ui_thread_set = true;
+
+        is_debug = reinterpret_cast<D2RL::CoreExports::IsDebugModeEnabledFn>(
+            ol_cr_export_table_find_by_ordinal(t.get(), 3));
+        exec_cmd = reinterpret_cast<D2RL::CoreExports::ExecuteConsoleCommandFn>(
+            ol_cr_export_table_find_by_ordinal(t.get(), 14));
+        noname_108 = reinterpret_cast<void *(*)(void *, void *)>(
+            ol_cr_export_table_find_by_ordinal(t.get(), 108));
+        CR_CHECK(is_debug != nullptr);
+        CR_CHECK(exec_cmd != nullptr);
+        CR_CHECK(noname_108 != nullptr);
+    }
+};
+
+void test_debug_mode_e2e_integration() {
+    using openloader::compat::SettingsHost;
+    using openloader::compat::SettingsHostSources;
+
+    // a) SettingsHost debugMode = false refuses runtime debug_mode on across session + pluginsdk.
+    {
+        SettingsHostSources sources{};
+        sources.debugMode = false;
+        SettingsHost host(sources);
+        CR_CHECK(host.Install());
+
+        DebugModeE2E env;
+        env.setup("D2R.exe");
+        ol_cr_session_boot_debug_policy();
+
+        CR_CHECK_EQ(env.debug_disabled, static_cast<uint8_t>(1));
+        CR_CHECK(!ol_cr_session_is_debug_mode_allowed());
+        CR_CHECK(!env.is_debug());
+
+        auto &ps = ol::cr::pluginsdk::get_state();
+        ps.entries.clear();
+        CR_CHECK(env.exec_cmd("debug_mode on"));
+        CR_CHECK_EQ(env.debug_disabled, static_cast<uint8_t>(1));
+        CR_CHECK_EQ(g_e2e_cheats, 0);
+        CR_CHECK(!env.is_debug());
+        CR_CHECK(!ps.entries.empty());
+        if (!ps.entries.empty()) {
+            CR_CHECK_EQ(ps.entries.back().kind, static_cast<int32_t>(D2RL::CoreExports::MessageKind::Error));
+            CR_CHECK(ps.entries.back().text.find("launch configuration or policy") != std::string::npos);
+        }
+    }
+
+    // b) Default SettingsHost (debugMode = true) + CLI -no_debug_mode refuses runtime debug_mode on.
+    {
+        SettingsHost host(SettingsHostSources{});
+        CR_CHECK(host.Install());
+
+        DebugModeE2E env;
+        env.setup("D2R.exe -no_debug_mode");
+        ol_cr_session_boot_debug_policy();
+
+        CR_CHECK_EQ(env.debug_disabled, static_cast<uint8_t>(1));
+        CR_CHECK(!ol_cr_session_is_debug_mode_allowed());
+        CR_CHECK(!env.is_debug());
+
+        auto &ps = ol::cr::pluginsdk::get_state();
+        ps.entries.clear();
+        CR_CHECK(env.exec_cmd("debug_mode on"));
+        CR_CHECK_EQ(env.debug_disabled, static_cast<uint8_t>(1));
+        CR_CHECK_EQ(g_e2e_cheats, 0);
+        CR_CHECK(!env.is_debug());
+        CR_CHECK(!ps.entries.empty());
+        if (!ps.entries.empty()) {
+            CR_CHECK_EQ(ps.entries.back().kind, static_cast<int32_t>(D2RL::CoreExports::MessageKind::Error));
+        }
+    }
+
+    // c) Default SettingsHost (debugMode = true) + no flags starts OFF and allows on/off toggling.
+    {
+        SettingsHost host(SettingsHostSources{});
+        CR_CHECK(host.Install());
+
+        DebugModeE2E env;
+        env.setup("D2R.exe");
+        ol_cr_session_boot_debug_policy();
+
+        CR_CHECK_EQ(env.debug_disabled, static_cast<uint8_t>(1));
+        CR_CHECK(ol_cr_session_is_debug_mode_allowed());
+        CR_CHECK(!env.is_debug());
+
+        CR_CHECK(env.exec_cmd("debug_mode on"));
+        CR_CHECK_EQ(env.debug_disabled, static_cast<uint8_t>(0));
+        CR_CHECK_EQ(g_e2e_cheats, 1);
+        CR_CHECK(env.is_debug());
+
+        std::memset(env.toggles, 3, sizeof(env.toggles));
+        CR_CHECK(env.exec_cmd("debug_mode off"));
+        CR_CHECK_EQ(env.debug_disabled, static_cast<uint8_t>(1));
+        CR_CHECK_EQ(g_e2e_cheats, 0);
+        CR_CHECK(!env.is_debug());
+        for (uint8_t byte : env.toggles) CR_CHECK_EQ(byte, static_cast<uint8_t>(0));
+    }
+
+    // d) Mod marker debug_marker_present = true beats CLI -debug_mode at boot and in NONAME_108.
+    {
+        SettingsHost host(SettingsHostSources{});
+        CR_CHECK(host.Install());
+
+        DebugModeE2E env;
+        env.setup("D2R.exe -debug_mode");
+        auto &ps = ol::cr::pluginsdk::get_state();
+        ps.config.debug_marker_present = true;
+
+        ol_cr_session_boot_debug_policy();
+        CR_CHECK_EQ(env.debug_disabled, static_cast<uint8_t>(1));
+        CR_CHECK(!ol_cr_session_is_debug_mode_allowed());
+        CR_CHECK(!env.is_debug());
+
+        int task = 0;
+        g_e2e_cheats = 1;
+        env.debug_disabled = 0;
+        env.noname_108(&task, nullptr);
+        CR_CHECK_EQ(env.debug_disabled, static_cast<uint8_t>(1));
+        CR_CHECK_EQ(g_e2e_cheats, 0);
+
+        ps.entries.clear();
+        CR_CHECK(env.exec_cmd("debug_mode on"));
+        CR_CHECK_EQ(env.debug_disabled, static_cast<uint8_t>(1));
+        CR_CHECK_EQ(g_e2e_cheats, 0);
+        CR_CHECK(!ps.entries.empty());
+        if (!ps.entries.empty()) {
+            CR_CHECK_EQ(ps.entries.back().kind, static_cast<int32_t>(D2RL::CoreExports::MessageKind::Error));
+            CR_CHECK(ps.entries.back().text.find("disabled by the active mod") != std::string::npos);
+        }
+        ps.config.debug_marker_present = false;
+    }
+}
+
 } // namespace
 
 int main() {
@@ -653,6 +829,7 @@ int main() {
     test_game_contract_required();
     test_fault_bindings_required();
     test_originals_required();
+    test_debug_mode_e2e_integration();
 
     std::printf("test_compose: %d checks, %d failed\n", cr_test::g_tests_run,
                 cr_test::g_tests_failed);

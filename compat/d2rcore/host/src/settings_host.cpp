@@ -179,6 +179,10 @@ struct SettingsHost::Entries {
 		const SettingsHost* host = g_active.load(std::memory_order_acquire);
 		return host ? host->sources_.modName.c_str() : "";
 	}
+	static bool DebugMode() {
+		const SettingsHost* host = g_active.load(std::memory_order_acquire);
+		return host ? host->sources_.debugMode : true;
+	}
 	static ol::cr::noname::LocaleCode TextLocale() { return ToLocaleCode(Now().textLocale); }
 	static ol::cr::noname::LocaleCode AudioLocale() { return ToLocaleCode(Now().audioLocale); }
 };
@@ -216,6 +220,7 @@ std::span<const HostBinding> SettingsHost::Table() noexcept {
 		Function("core.settings.automap", &Entries::Automap),
 		Function("core.settings.text_locale", &Entries::TextLocale),
 		Function("core.settings.audio_locale", &Entries::AudioLocale),
+		Function("core.settings.debug_mode", &Entries::DebugMode),
 		Variable("core.config.text_locale", g_textLocale),
 		Variable("core.config.audio_locale", g_audioLocale),
 	};

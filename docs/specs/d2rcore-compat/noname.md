@@ -290,14 +290,37 @@ register half is garbage. Arguments 2 and 3 are full 64-bit pointers.
 The core logs the `MainInit` stage, applies the boot debug policy below, then forwards all three arguments
 unchanged to `game.fn.client_main_loop` and returns its int32 result unchanged.
 
-Boot debug policy. The game's own default for `game.var.debug_disabled` is 0 (debug on), so the core turns debug off
-at boot: unless the process command line holds the token `-debug_mode` (any case, a whole token) and
-`core.debug.mod_disabled_debug()` is false, it writes 1 to `game.var.debug_disabled` and 0 to the 20 bytes
-`game.var.debug_toggle.0` to `.19`. With the flag, it logs INFO `Debug mode requested at launch.` and writes nothing.
-The command line is the one GetCommandLineA (ordinal 2073) returns. When `game.var.debug_disabled` is unbound, it logs
-`MainInit: game.var.debug_disabled is unbound` at ERROR and writes nothing. While debug is on, the game draws its
-debug menu bar. The main loop runs until the game exits; its result is the game's exit status,
-which the game stores, runs its own shutdown calls and then returns from its own start-up routine.
+Boot debug policy. At `MainInit`, the core resolves two related states — whether the debug-mode **feature is allowed**
+(`ol_cr_session_is_debug_mode_allowed()` and the shared `ol_cr_seam` flag `ol_cr_debug_mode_is_feature_allowed()`) and
+whether debug mode **starts active at boot** (`game.var.debug_disabled = 0`) — in strict precedence order (highest to
+lowest):
+
+1. **Mod opt-out and host policy:** if `core.debug.mod_disabled_debug` (optional `bool (*)(void)`, true when the active
+   mod ships `data/global/.DISABLE_DEBUG`) or `core.debug.policy_disabled_debug` (optional host-provided policy callback
+   `bool (*)(void)`) is bound and returns true, the feature is **disabled**, debug mode starts **OFF** at boot, and
+   runtime enabling is refused.
+2. **CLI launch flags:** scanning the command line returned by `GetCommandLineA` (ordinal 2073) for ASCII
+   case-insensitive whole tokens `-no_debug_mode` / `--no-debug-mode` and `-debug_mode` / `--debug-mode`, the **last
+   matching token wins**. Matching `compat/mapper` CLI parsing, the scanner skips value tokens of known value-taking
+   launcher options (`-mod`, `--mod`, `--image`, `--manifest`, `--config`, `--plugin-dir`, `--log`, `--profile`,
+   `--game-dir`, `--data-policy`) before `--` and `-mod` after `--`:
+   - `-debug_mode` / `--debug-mode`: **feature allowed**, starts **ON (active immediately)** at boot (overriding
+     `[core] debug_mode = false`).
+   - `-no_debug_mode` / `--no-debug-mode`: **feature disabled**, starts **OFF** at boot, and runtime enabling is refused.
+3. **Config setting (`[core] debug_mode`):** if `core.settings.debug_mode` (optional `bool (*)(void)`, backed by
+   `[core] debug_mode` in `OpenLoader.toml`, default `true`) is bound (or defaulted to `true` when unbound):
+   - `true` (default): **feature allowed**, starts **OFF** at boot (normal clean screen, cheats off, debug toggles
+     zeroed). `compat/d2rcore` provides `ol_cr_session_handle_debug_mode_command()` and the built-in `pluginsdk`
+     `debug_mode` command (`ExecuteConsoleCommand`), which an embedding host may wire to the in-game console to turn
+     debug mode ON or back OFF while in-game.
+   - `false`: **feature disabled**, starts **OFF** at boot, and runtime enabling is refused.
+
+When `game.var.debug_disabled` is unbound, `MainInit` logs `MainInit: game.var.debug_disabled is unbound` at ERROR and
+writes nothing. Otherwise: when resolved OFF at boot, it writes `1` to `game.var.debug_disabled` and `0` to the 20 bytes
+`game.var.debug_toggle.0` to `.19`; when resolved ON at boot (explicit `-debug_mode` / `--debug-mode` not overridden by
+mod opt-out or host policy), it writes `0` to `game.var.debug_disabled` and logs INFO. While debug mode is active,
+the game draws its debug menu bar. The main loop runs until the game exits; its result is the game's exit status, which
+the game stores, runs its own shutdown calls and then returns from its own start-up routine.
 
 `game.fn.client_main_loop`, `int32_t (int32_t, void*, void*)`, is a **required binding** (§16.1). If it is unbound
 anyway, 100 logs `MainInit: game.fn.client_main_loop is unbound` at ERROR and returns `0`.
@@ -1089,11 +1112,43 @@ void* create_native_game_task(void* a1, void* launch_params)
 2. Log INFO `Preparing the native game-creation task.`
 3. Return `game.fn.native_game_task(a1, launch_params)` unchanged. It is null, with an ERROR, when unbound.
 4. Debug/cheat policy. Debug is off when `core.debug.mod_disabled_debug()` is true (the active mod ships
-   `data/global/.DISABLE_DEBUG`) or the game byte `game.var.debug_disabled` is 1. MainInit (§2.3) writes 1 at boot
-   unless the game was launched with `-debug_mode`; D2RLoader's `debug_mode` console command toggles it, and
-   OpenLoader does not have that command yet. There is no TOML key. When debug is off, the 20 game bytes
-   `game.var.debug_toggle.0` to `.19` are set to 0 and `game.fn.set_cheats_enabled(0)` is called. Otherwise
-   `set_cheats_enabled(1)` is called and the bytes are left alone. This step never writes `game.var.debug_disabled`. When it is unbound, debug is off and an ERROR is logged.
+   `data/global/.DISABLE_DEBUG`), `core.debug.policy_disabled_debug()` is true (optional host-provided policy callback),
+   `!ol_cr_session_is_debug_mode_allowed()`, or the game byte `game.var.debug_disabled` is 1.
+   `MainInit` (§2.3) resolves the boot policy (precedence: mod `.DISABLE_DEBUG` and host policy > CLI
+   `-no_debug_mode`/`--no-debug-mode` vs `-debug_mode`/`--debug-mode` last-wins > `core.settings.debug_mode` default
+   `true`): by default the feature is allowed but starts OFF at boot; explicit `-debug_mode`/`--debug-mode` boots active
+   immediately; `-no_debug_mode`/`--no-debug-mode` or `[core] debug_mode = false` disables the feature completely. When
+   the feature is allowed, the runtime `debug_mode` control APIs below allow toggling it while running. When debug is
+   forced off, `NONAME_108` (`apply_debug_policy`) also writes `*game.var.debug_disabled = 1` (when bound, keeping UI
+   state consistent with cheats off), zeroes the 20 game bytes `game.var.debug_toggle.0` to `.19`, and calls
+   `game.fn.set_cheats_enabled(0)`. Otherwise `set_cheats_enabled(1)` is called and the bytes are left alone. When
+   `game.var.debug_disabled` is unbound, debug is off and an ERROR is logged.
+
+**Runtime `debug_mode` control APIs (`session.h` / `session.cpp`).** In addition to boot policy, `compat/d2rcore`
+provides the C entry points below (including `ol_cr_session_handle_debug_mode_command()`) alongside the built-in
+`pluginsdk` `debug_mode` command (`ExecuteConsoleCommand`, `pluginsdk.md` §2.13), which an embedding host may wire to
+the in-game console:
+
+- `ol_cr_session_is_debug_mode_allowed`: returns true only when the debug-mode feature is enabled by the resolved
+  policy — neither `core.debug.mod_disabled_debug()` nor `core.debug.policy_disabled_debug()` is true, and the feature
+  was not disabled by `-no_debug_mode` / `--no-debug-mode` or `[core] debug_mode = false` (without a later
+  `-debug_mode` / `--debug-mode` CLI override).
+- `ol_cr_session_set_debug_mode`: enables or disables runtime debug mode. Returns `OL_CR_DEBUG_MODE_UNBOUND` when
+  `game.var.debug_disabled` is unbound. When enabling (`enabled == true`), refuses with
+  `OL_CR_DEBUG_MODE_REFUSED_BY_MOD` if `core.debug.mod_disabled_debug()` is true, or with
+  `OL_CR_DEBUG_MODE_REFUSED_BY_POLICY` if `core.debug.policy_disabled_debug()` is true or
+  `!ol_cr_session_is_debug_mode_allowed()` (keeping `game.var.debug_disabled = 1`, zeroing `game.var.debug_toggle.0` to
+  `.19`, and calling `game.fn.set_cheats_enabled(0)` when bound). Otherwise writes `0` (active: reveals debug UI and
+  enables cheats) or `1` (inactive: hides debug UI, clears `game.var.debug_toggle.0` to `.19`, and disables cheats) to
+  `game.var.debug_disabled`, updates `game.fn.set_cheats_enabled` when bound, and returns `OL_CR_DEBUG_MODE_OK`.
+- `ol_cr_session_toggle_debug_mode`: flips the current runtime debug state through `ol_cr_session_set_debug_mode`,
+  subject to the same mod-marker, policy/feature-allowed, and binding guards.
+- `ol_cr_session_handle_debug_mode_command`: parses and executes the `debug_mode [on|off|true|false|1|0|status]`
+  command (no argument toggles; `on`/`true`/`1` enables; `off`/`false`/`0` disables; `status` queries current state;
+  unrecognised arguments return `OL_CR_DEBUG_MODE_INVALID_ARGS`; enabling is refused with
+  `OL_CR_DEBUG_MODE_REFUSED_BY_MOD` when the active mod ships `.DISABLE_DEBUG` or with
+  `OL_CR_DEBUG_MODE_REFUSED_BY_POLICY` when the optional host-provided policy callback,
+  `-no_debug_mode`/`--no-debug-mode`, or `[core] debug_mode = false` disables the feature).
 
 A null `launch_params` still gets every step. OpenLoader writes no TCP/IP port, and applies no host or join values.
 
@@ -1714,7 +1769,8 @@ most 15 entries.
 | `core.mutex` | `hosting` |
 | `core.flag` | `startup_suppress`, `cheatsettings_dirty`, `host_override_active`, `extended_limits`, `reload_restart_active` |
 | `core.config` | `max_level`, `game_port`, `automatic_port_mapping`, `text_locale`, `audio_locale`, `floor_item_display_limit` |
-| `core.settings` | `stash_set_materials_limit`, `player_enable_respec`, `player_always_enable_rotw_legacy_graphics_keybind`, `always_generate_new_maps`, `automap`, `text_locale`, `audio_locale` |
+| `core.settings` | `stash_set_materials_limit`, `player_enable_respec`, `player_always_enable_rotw_legacy_graphics_keybind`, `always_generate_new_maps`, `automap`, `text_locale`, `audio_locale`, `debug_mode` (optional `bool (*)(void)`) |
+| `core.debug` | `mod_disabled_debug` (optional `bool (*)(void)`), `policy_disabled_debug` (optional host-provided policy callback `bool (*)(void)`) |
 | `core.tls` | `capture_mode`, `capture_handle`, `capture_buffer`, `capture_limit`, `capture_offset`, `capture_ok` |
 
 ### 16.1 Required bindings
@@ -1774,11 +1830,19 @@ is false on return.
 
 #### V15-03: Session ordinals registered
 
-109 and 110 are registered. The behaviour vectors S1–S20 are in `tests/noname/test_session.cpp`: they cover the 108
-reset (end-game state, both re-applies, the stash-tab reset), the log, the cheat policy with all 20 bytes for both
-the game byte, the mod marker and an unbound game byte, the 209 press and what it remembers, the 210 forward, the 109/110 table, 216, the automap re-apply (including a blocked
-toggle and the closed default), the item-names re-apply in toggle mode, hold mode and when already matching, and
-the unbound paths.
+109 and 110 are registered. The behaviour vectors in `tests/noname/test_session.cpp` cover the 108 reset (end-game
+state, both re-applies, the stash-tab reset), the log, the cheat policy with all 20 bytes and `*game.var.debug_disabled
+= 1` when forced off, the mod marker, the optional host-provided policy callback (`core.debug.policy_disabled_debug`),
+and an unbound game byte, the `MainInit` boot debug policy (default: feature allowed with boot state OFF; explicit
+`-debug_mode`/`--debug-mode` boots active immediately and overrides `core.settings.debug_mode = false`;
+`-no_debug_mode`/`--no-debug-mode` or `core.settings.debug_mode = false` disables the feature and refuses runtime
+enabling; case-insensitive whole-token CLI last-flag-wins precedence over config while skipping value tokens of known
+value-taking launcher options before `--` and `-mod` after `--`; mod `.DISABLE_DEBUG` and
+`core.debug.policy_disabled_debug` always win), runtime `debug_mode` control (`ol_cr_session_is_debug_mode_allowed`,
+`ol_cr_session_set_debug_mode`, `ol_cr_session_toggle_debug_mode`, `ol_cr_session_handle_debug_mode_command`, including
+`OL_CR_DEBUG_MODE_REFUSED_BY_MOD` and `OL_CR_DEBUG_MODE_REFUSED_BY_POLICY`), the 209 press and what it remembers, the
+210 forward, the 109/110 table, 216, the automap re-apply (including a blocked toggle and the closed default), the
+item-names re-apply in toggle mode, hold mode and when already matching, and the unbound paths.
 
 #### V15-04: Protocol byte
 

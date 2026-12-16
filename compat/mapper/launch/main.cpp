@@ -290,6 +290,8 @@ int runLauncher(const std::vector<std::string>& argvUtf8) {
         if (auto f = validateModDirectory(installDir, args.modName)) return fatalPreflight(*f);
         log.log(LogLevel::Info, "mod: %s", args.modName.c_str());
     }
+    if (args.debugMode.has_value())
+        log.log(LogLevel::Info, "debug mode: %s (CLI)", *args.debugMode ? "enabled" : "disabled");
     if (auto d2rl = detectD2RLoaderConfig(installDir))
         log.log(LogLevel::Info, "D2RLoader configuration found at %s; OpenLoader reads its settings and never "
                                 "modifies D2RLoader files", d2rl->c_str());

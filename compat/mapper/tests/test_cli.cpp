@@ -74,9 +74,11 @@ static void test_help() {
     MT_CHECK(!parseCli(3, normal).helpRequested);
 
     const std::string usage = cliUsage();
-    for (const char* flag : {"--image", "--game-dir", "-mod <name>", "-txt", "--config", "--manifest",
-                             "identity manifest", "--log", "--no-dialogs", "OPENLOADER_NO_DIALOGS",
-                             "--dry-run", "-- <game args...>", "--help, -h"})
+    for (const char* flag : {"--image", "--game-dir", "-mod <name>", "-txt",
+                             "-no_debug_mode", "--no-debug-mode", "-debug_mode", "--debug-mode",
+                             "--config", "--manifest", "identity manifest", "--log",
+                             "--no-dialogs", "OPENLOADER_NO_DIALOGS", "--dry-run",
+                             "-- <game args...>", "--help, -h"})
         MT_CHECK_STR_CONTAINS(usage, flag);
 }
 
@@ -286,6 +288,85 @@ static void test_prescan_cli_logging() {
     MT_CHECK(h.noDialogs);
 }
 
+static void test_debug_mode_flags() {
+    const char* unset[] = {"launch", "--image", "game.exe"};
+    auto a = parseCli(static_cast<int>(std::size(unset)), unset);
+    MT_CHECK(a.valid);
+    MT_CHECK(!a.debugMode.has_value());
+    MT_CHECK(a.gameArgs.empty());
+
+    for (const char* flag : {"-no_debug_mode", "--no-debug-mode", "-NO_DEBUG_MODE", "--No-Debug-Mode"}) {
+        const char* argv[] = {"launch", "--image", "game.exe", flag};
+        auto args = parseCli(static_cast<int>(std::size(argv)), argv);
+        MT_CHECK(args.valid);
+        MT_CHECK(args.debugMode.has_value());
+        MT_CHECK(!*args.debugMode);
+        MT_CHECK_EQ(args.gameArgs, (std::vector<std::string>{"-no_debug_mode"}));
+    }
+
+    for (const char* flag : {"-debug_mode", "--debug-mode", "-DEBUG_MODE", "--Debug-Mode"}) {
+        const char* argv[] = {"launch", "--image", "game.exe", flag};
+        auto args = parseCli(static_cast<int>(std::size(argv)), argv);
+        MT_CHECK(args.valid);
+        MT_CHECK(args.debugMode.has_value());
+        MT_CHECK(*args.debugMode);
+        MT_CHECK_EQ(args.gameArgs, (std::vector<std::string>{"-debug_mode"}));
+    }
+
+    const char* offThenOn[] = {"launch", "--image", "game.exe", "-no_debug_mode", "-debug_mode"};
+    auto b = parseCli(static_cast<int>(std::size(offThenOn)), offThenOn);
+    MT_CHECK(b.valid);
+    MT_CHECK(b.debugMode.has_value());
+    MT_CHECK(*b.debugMode);
+    MT_CHECK_EQ(b.gameArgs, (std::vector<std::string>{"-debug_mode"}));
+
+    const char* onThenOff[] = {"launch", "--image", "game.exe", "-debug_mode", "-no_debug_mode"};
+    auto c = parseCli(static_cast<int>(std::size(onThenOff)), onThenOff);
+    MT_CHECK(c.valid);
+    MT_CHECK(c.debugMode.has_value());
+    MT_CHECK(!*c.debugMode);
+    MT_CHECK_EQ(c.gameArgs, (std::vector<std::string>{"-no_debug_mode"}));
+
+    const char* mixed[] = {"launch", "--no-debug-mode", "--image", "game.exe", "-DEBUG_MODE", "--no-debug-mode"};
+    auto d = parseCli(static_cast<int>(std::size(mixed)), mixed);
+    MT_CHECK(d.valid);
+    MT_CHECK(d.debugMode.has_value());
+    MT_CHECK(!*d.debugMode);
+    MT_CHECK_EQ(d.gameArgs, (std::vector<std::string>{"-no_debug_mode"}));
+
+    const char* beforeAndAfter[] = {"launch", "--image", "game.exe", "-no_debug_mode", "--", "-debug_mode"};
+    auto f = parseCli(static_cast<int>(std::size(beforeAndAfter)), beforeAndAfter);
+    MT_CHECK(f.valid);
+    MT_CHECK(f.debugMode.has_value());
+    MT_CHECK(*f.debugMode);
+    MT_CHECK_EQ(f.gameArgs, (std::vector<std::string>{"-debug_mode"}));
+
+    const char* afterOnly[] = {"launch", "--image", "game.exe", "--", "-no_debug_mode"};
+    auto g = parseCli(static_cast<int>(std::size(afterOnly)), afterOnly);
+    MT_CHECK(g.valid);
+    MT_CHECK(g.debugMode.has_value());
+    MT_CHECK(!*g.debugMode);
+    MT_CHECK_EQ(g.gameArgs, (std::vector<std::string>{"-no_debug_mode"}));
+
+    const char* afterLastWins[] = {"launch", "--image", "game.exe", "--", "-debug_mode", "-NO_DEBUG_MODE"};
+    auto h = parseCli(static_cast<int>(std::size(afterLastWins)), afterLastWins);
+    MT_CHECK(h.valid);
+    MT_CHECK(h.debugMode.has_value());
+    MT_CHECK(!*h.debugMode);
+    MT_CHECK_EQ(h.gameArgs, (std::vector<std::string>{"-debug_mode", "-NO_DEBUG_MODE"}));
+
+    const char* modValueSkipped[] = {"launch", "--image", "game.exe", "--", "-mod", "-no_debug_mode"};
+    auto k = parseCli(static_cast<int>(std::size(modValueSkipped)), modValueSkipped);
+    MT_CHECK(k.valid);
+    MT_CHECK(!k.debugMode.has_value());
+    MT_CHECK_EQ(k.modName, std::string("-no_debug_mode"));
+    MT_CHECK_EQ(k.gameArgs, (std::vector<std::string>{"-mod", "-no_debug_mode"}));
+
+    const char* suffix[] = {"launch", "--image", "game.exe", "-debug_modes"};
+    auto e = parseCli(static_cast<int>(std::size(suffix)), suffix);
+    MT_CHECK(!e.valid);
+}
+
 void run_cli_tests() {
     std::printf("CLI Tests:\n");
     MT_RUN(tv24_dry_run_valid);
@@ -300,4 +381,5 @@ void run_cli_tests() {
     MT_RUN(test_direct_txt_and_dedup);
     MT_RUN(test_mod_reconciliation);
     MT_RUN(test_prescan_cli_logging);
+    MT_RUN(test_debug_mode_flags);
 }

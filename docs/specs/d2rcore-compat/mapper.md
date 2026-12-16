@@ -49,7 +49,9 @@ openloader_launch.exe --image <path> [options]
 | `--manifest <path>` | No | Path to a schema-v2 manifest file or directory. Default: `manifest/` relative to the image directory. |
 | `--config <path>` | No | Path to `OpenLoader.toml`. Default: `OpenLoader.toml` in the working directory. A missing file is not an error. |
 | `--plugin-dir <path>` | No | Plugin directory. Default: `plugins/` relative to the working directory. |
-| `--mod <name>` | No | Mod name string, passed through to the core. |
+| `--mod <name>`, `-mod <name>` | No | Mod name string, passed through to the core. |
+| `-no_debug_mode`, `--no-debug-mode` | No | Boot with debug mode off and disable the debug-mode feature completely so the runtime `debug_mode` command is refused (case-insensitive whole token on ASCII letters; overrides `[core] debug_mode`; last flag wins when combined with `-debug_mode`/`--debug-mode`; mod `.DISABLE_DEBUG` and host/server policy always win). |
+| `-debug_mode`, `--debug-mode` | No | Enable the debug-mode feature (overriding `[core] debug_mode = false`) and start debug mode active immediately at boot (default without CLI flags allows the feature but starts OFF at boot; case-insensitive whole token on ASCII letters; last flag wins when combined with `-no_debug_mode`/`--no-debug-mode`; mod `.DISABLE_DEBUG` and host/server policy always win). |
 | `--log <path>` | No | Log file path. Default: stderr. |
 | `--profile <name>` | No | Handoff profile name. Default: the only registered profile, or error if more than one is registered and none is named. |
 | `--no-dialogs` | No | Sets `OPENLOADER_NO_DIALOGS=1` before the image runs. |

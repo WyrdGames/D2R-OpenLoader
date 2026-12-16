@@ -147,6 +147,12 @@ bool ol_cr_export_table_entry_at(const ol_cr_export_table_t *t, size_t idx,
                                  uint32_t *out_ordinal,
                                  const char **out_name);
 
+void ol_cr_debug_mode_set_feature_allowed(bool allowed);
+bool ol_cr_debug_mode_is_feature_allowed(void);
+void ol_cr_debug_mode_set_mod_disabled(bool disabled);
+bool ol_cr_debug_mode_is_mod_disabled(void);
+void ol_cr_debug_mode_set_mod_disabled_probe(bool (*probe)(void));
+
 #ifdef __cplusplus
 }
 #endif

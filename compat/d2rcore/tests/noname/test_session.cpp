@@ -7,6 +7,7 @@
 #include "cr_harness.hpp"
 #include "kernel32.h"
 #include "network.hpp"
+#include "openloader/compat/d2rcore_compose.h"
 #include "session.h"
 #include "ui_exports.h"
 
@@ -38,6 +39,8 @@ int g_cheats_calls = 0;
 int32_t g_cheats_value = -1;
 uint8_t g_debug_disabled[2] = {0, 0x77};
 bool g_mod_disabled = false;
+bool g_policy_disabled = false;
+bool g_config_debug_mode = true;
 uint8_t g_toggles[20];
 uint32_t g_materials_limit = 99;
 uint32_t fake_materials_limit() { return g_materials_limit; }
@@ -99,6 +102,8 @@ void* fake_widget_owner_player(void*) {
 }
 
 bool fake_mod_disabled() { return g_mod_disabled; }
+bool fake_policy_disabled() { return g_policy_disabled; }
+bool fake_config_debug_mode() { return g_config_debug_mode; }
 
 void fake_stash_reset() { ++g_stash_resets; }
 
@@ -144,6 +149,8 @@ struct Fixture {
         g_cheats_value = -1;
         g_debug_disabled[0] = 0;
         g_mod_disabled = false;
+        g_policy_disabled = false;
+        g_config_debug_mode = true;
         std::memset(g_toggles, 1, sizeof(g_toggles));
         g_materials_limit = 99;
         g_item_data = {};
@@ -285,44 +292,357 @@ void test_S4b_108_unbound_debug_flag_is_off() {
 }
 
 void boot_with_command_line(Fixture& f, const char* line) {
-    static char buf[128];
+    static char buf[256];
     std::snprintf(buf, sizeof(buf), "%s", line);
     f.b.set_var("game.var.launch_command_line_a", buf);
     ol_cr_register_kernel32(f.t.get(), f.b.get());
     ol_cr_session_boot_debug_policy();
 }
 
-void test_S4c_boot_turns_debug_off() {
+void bind_config_debug_mode(Fixture& f, bool value) {
+    g_config_debug_mode = value;
+    f.b.set_fn("core.settings.debug_mode", reinterpret_cast<V>(fake_config_debug_mode));
+    ol_cr_session_register(f.t.get(), f.b.get());
+}
+
+void bind_policy_disabled_debug(Fixture& f, bool value) {
+    g_policy_disabled = value;
+    f.b.set_fn("core.debug.policy_disabled_debug", reinterpret_cast<V>(fake_policy_disabled));
+    ol_cr_session_register(f.t.get(), f.b.get());
+}
+
+void test_S4c_boot_defaults_allowed_but_off() {
     Fixture f;
+    char msg[128] = {};
+    g_debug_disabled[0] = 0;
+    std::memset(g_toggles, 1, sizeof(g_toggles));
     boot_with_command_line(f, "\"D2R.exe\" -mod x -txt");
     CR_CHECK_EQ(g_debug_disabled[0], 1);
     CR_CHECK_EQ(g_debug_disabled[1], 0x77);
     CR_CHECK_EQ(zeroed_toggles(), 20);
+    CR_CHECK(ol_cr_session_is_debug_mode_allowed());
+    CR_CHECK(!ol_cr_session_is_debug_mode_enabled());
+    CR_CHECK(logged("INFO Debug mode starts off (feature enabled; toggle in-game with debug_mode)."));
+
     int task = 0;
     f.f108(&task, &task);
     CR_CHECK_EQ(g_cheats_value, 0);
-}
+    CR_CHECK_EQ(zeroed_toggles(), 20);
 
-void test_S4d_boot_keeps_debug_on_with_flag() {
-    Fixture f;
-    boot_with_command_line(f, "\"D2R.exe\" -Debug_Mode -txt");
+    CR_CHECK_EQ(ol_cr_session_handle_debug_mode_command("status", msg, sizeof(msg)), OL_CR_DEBUG_MODE_OK);
+    CR_CHECK_EQ(std::string(msg), std::string("Debug mode is disabled (run 'debug_mode on' to enable)."));
+
+    CR_CHECK_EQ(ol_cr_session_handle_debug_mode_command("", msg, sizeof(msg)), OL_CR_DEBUG_MODE_OK);
+    CR_CHECK_EQ(std::string(msg), std::string("Debug mode enabled."));
     CR_CHECK_EQ(g_debug_disabled[0], 0);
-    CR_CHECK_EQ(zeroed_toggles(), 0);
-    CR_CHECK(logged("INFO Debug mode requested at launch."));
-    boot_with_command_line(f, "\"D2R.exe\" -debug_modes");
+    CR_CHECK_EQ(g_cheats_value, 1);
+    CR_CHECK(ol_cr_session_is_debug_mode_enabled());
+    CR_CHECK(ol_cr_session_is_debug_mode_allowed());
+
+    std::memset(g_toggles, 3, sizeof(g_toggles));
+    CR_CHECK_EQ(ol_cr_session_handle_debug_mode_command("off", msg, sizeof(msg)), OL_CR_DEBUG_MODE_OK);
+    CR_CHECK_EQ(std::string(msg), std::string("Debug mode disabled."));
     CR_CHECK_EQ(g_debug_disabled[0], 1);
+    CR_CHECK_EQ(zeroed_toggles(), 20);
+    CR_CHECK_EQ(g_cheats_value, 0);
+    CR_CHECK(!ol_cr_session_is_debug_mode_enabled());
+    CR_CHECK(ol_cr_session_is_debug_mode_allowed());
+
+    CR_CHECK_EQ(ol_cr_session_handle_debug_mode_command("on", msg, sizeof(msg)), OL_CR_DEBUG_MODE_OK);
+    CR_CHECK_EQ(g_debug_disabled[0], 0);
+    CR_CHECK_EQ(g_cheats_value, 1);
+
+    std::memset(g_toggles, 4, sizeof(g_toggles));
+    CR_CHECK_EQ(ol_cr_session_handle_debug_mode_command("", msg, sizeof(msg)), OL_CR_DEBUG_MODE_OK);
+    CR_CHECK_EQ(g_debug_disabled[0], 1);
+    CR_CHECK_EQ(zeroed_toggles(), 20);
+    CR_CHECK_EQ(g_cheats_value, 0);
 }
 
-void test_S4e_boot_mod_marker_wins_over_flag() {
-    Fixture f;
-    g_mod_disabled = true;
-    boot_with_command_line(f, "D2R.exe -debug_mode");
-    CR_CHECK_EQ(g_debug_disabled[0], 1);
+void test_S4d_boot_config_and_cli_overrides() {
+    char msg[128] = {};
+    {
+        Fixture f;
+        bind_config_debug_mode(f, false);
+        boot_with_command_line(f, "\"D2R.exe\" -mod x -txt");
+        CR_CHECK_EQ(g_debug_disabled[0], 1);
+        CR_CHECK_EQ(g_debug_disabled[1], 0x77);
+        CR_CHECK_EQ(zeroed_toggles(), 20);
+        CR_CHECK(!ol_cr_session_is_debug_mode_allowed());
+        CR_CHECK(!ol_cr_session_is_debug_mode_enabled());
+        CR_CHECK(logged("INFO Debug mode disabled at boot (config)."));
+        int task = 0;
+        f.f108(&task, &task);
+        CR_CHECK_EQ(g_cheats_value, 0);
+
+        CR_CHECK_EQ(ol_cr_session_handle_debug_mode_command("status", msg, sizeof(msg)), OL_CR_DEBUG_MODE_OK);
+        CR_CHECK_EQ(std::string(msg),
+                    std::string("Debug mode is disabled (feature disabled by launch configuration or policy)."));
+        CR_CHECK_EQ(ol_cr_session_handle_debug_mode_command("", msg, sizeof(msg)),
+                    OL_CR_DEBUG_MODE_REFUSED_BY_POLICY);
+        CR_CHECK_EQ(std::string(msg),
+                    std::string("Debug mode cannot be enabled: disabled by launch configuration or policy."));
+        CR_CHECK_EQ(g_debug_disabled[0], 1);
+        CR_CHECK_EQ(ol_cr_session_handle_debug_mode_command("on", msg, sizeof(msg)),
+                    OL_CR_DEBUG_MODE_REFUSED_BY_POLICY);
+        CR_CHECK_EQ(g_debug_disabled[0], 1);
+    }
+    {
+        Fixture f;
+        bind_config_debug_mode(f, true);
+        g_debug_disabled[0] = 0;
+        boot_with_command_line(f, "\"D2R.exe\" -txt");
+        CR_CHECK_EQ(g_debug_disabled[0], 1);
+        CR_CHECK_EQ(zeroed_toggles(), 20);
+        CR_CHECK(ol_cr_session_is_debug_mode_allowed());
+        CR_CHECK(!ol_cr_session_is_debug_mode_enabled());
+        CR_CHECK(logged("INFO Debug mode starts off (feature enabled; toggle in-game with debug_mode)."));
+        CR_CHECK_EQ(ol_cr_session_handle_debug_mode_command("on", msg, sizeof(msg)), OL_CR_DEBUG_MODE_OK);
+        CR_CHECK_EQ(g_debug_disabled[0], 0);
+        CR_CHECK_EQ(g_cheats_value, 1);
+    }
+    {
+        Fixture f;
+        g_debug_disabled[0] = 1;
+        boot_with_command_line(f, "\"D2R.exe\" -debug_mode -txt");
+        CR_CHECK_EQ(g_debug_disabled[0], 0);
+        CR_CHECK_EQ(zeroed_toggles(), 0);
+        CR_CHECK(ol_cr_session_is_debug_mode_allowed());
+        CR_CHECK(ol_cr_session_is_debug_mode_enabled());
+        CR_CHECK(logged("INFO Debug mode active at boot (cli)."));
+    }
+    {
+        Fixture f;
+        bind_config_debug_mode(f, false);
+        g_debug_disabled[0] = 1;
+        boot_with_command_line(f, "\"D2R.exe\" -debug_mode -txt");
+        CR_CHECK_EQ(g_debug_disabled[0], 0);
+        CR_CHECK_EQ(zeroed_toggles(), 0);
+        CR_CHECK(ol_cr_session_is_debug_mode_allowed());
+        CR_CHECK(ol_cr_session_is_debug_mode_enabled());
+        CR_CHECK(logged("INFO Debug mode active at boot (cli)."));
+    }
+    {
+        Fixture f;
+        bind_config_debug_mode(f, false);
+        g_debug_disabled[0] = 1;
+        boot_with_command_line(f, "\"D2R.exe\" --debug-mode");
+        CR_CHECK_EQ(g_debug_disabled[0], 0);
+        CR_CHECK_EQ(zeroed_toggles(), 0);
+        CR_CHECK(ol_cr_session_is_debug_mode_allowed());
+        CR_CHECK(ol_cr_session_is_debug_mode_enabled());
+        CR_CHECK(logged("INFO Debug mode active at boot (cli)."));
+    }
+    {
+        Fixture f;
+        bind_config_debug_mode(f, true);
+        boot_with_command_line(f, "\"D2R.exe\" -no_debug_mode -txt");
+        CR_CHECK_EQ(g_debug_disabled[0], 1);
+        CR_CHECK_EQ(zeroed_toggles(), 20);
+        CR_CHECK(!ol_cr_session_is_debug_mode_allowed());
+        CR_CHECK(logged("INFO Debug mode disabled at boot (cli)."));
+        CR_CHECK_EQ(ol_cr_session_handle_debug_mode_command("on", msg, sizeof(msg)),
+                    OL_CR_DEBUG_MODE_REFUSED_BY_POLICY);
+        CR_CHECK_EQ(ol_cr_session_handle_debug_mode_command("", msg, sizeof(msg)),
+                    OL_CR_DEBUG_MODE_REFUSED_BY_POLICY);
+        CR_CHECK_EQ(g_debug_disabled[0], 1);
+    }
+    {
+        Fixture f;
+        bind_config_debug_mode(f, true);
+        boot_with_command_line(f, "\"D2R.exe\" --no-debug-mode");
+        CR_CHECK_EQ(g_debug_disabled[0], 1);
+        CR_CHECK_EQ(zeroed_toggles(), 20);
+        CR_CHECK(!ol_cr_session_is_debug_mode_allowed());
+        CR_CHECK(logged("INFO Debug mode disabled at boot (cli)."));
+        CR_CHECK_EQ(ol_cr_session_set_debug_mode(true, msg, sizeof(msg)), OL_CR_DEBUG_MODE_REFUSED_BY_POLICY);
+        CR_CHECK_EQ(g_debug_disabled[0], 1);
+    }
 }
 
-void test_S4f_boot_unbound_logs() {
+void test_S4e_boot_cli_last_token_wins_and_boundaries() {
+    char msg[128] = {};
+    {
+        Fixture f;
+        g_debug_disabled[0] = 1;
+        boot_with_command_line(f, "D2R.exe -no_debug_mode -debug_mode");
+        CR_CHECK_EQ(g_debug_disabled[0], 0);
+        CR_CHECK_EQ(zeroed_toggles(), 0);
+        CR_CHECK(ol_cr_session_is_debug_mode_allowed());
+        CR_CHECK(logged("INFO Debug mode active at boot (cli)."));
+    }
+    {
+        Fixture f;
+        boot_with_command_line(f, "D2R.exe -debug_mode -no_debug_mode");
+        CR_CHECK_EQ(g_debug_disabled[0], 1);
+        CR_CHECK_EQ(zeroed_toggles(), 20);
+        CR_CHECK(!ol_cr_session_is_debug_mode_allowed());
+        CR_CHECK(logged("INFO Debug mode disabled at boot (cli)."));
+        CR_CHECK_EQ(ol_cr_session_handle_debug_mode_command("on", msg, sizeof(msg)),
+                    OL_CR_DEBUG_MODE_REFUSED_BY_POLICY);
+        CR_CHECK_EQ(g_debug_disabled[0], 1);
+    }
+    {
+        Fixture f;
+        boot_with_command_line(f, "D2R.exe -NO_DEBUG_MODE");
+        CR_CHECK_EQ(g_debug_disabled[0], 1);
+        CR_CHECK_EQ(zeroed_toggles(), 20);
+        CR_CHECK(!ol_cr_session_is_debug_mode_allowed());
+    }
+    {
+        Fixture f;
+        boot_with_command_line(f, "D2R.exe --No-Debug-Mode");
+        CR_CHECK_EQ(g_debug_disabled[0], 1);
+        CR_CHECK_EQ(zeroed_toggles(), 20);
+        CR_CHECK(!ol_cr_session_is_debug_mode_allowed());
+    }
+    {
+        Fixture f;
+        boot_with_command_line(f, "\"D2R.exe\" \"-no_debug_mode\"");
+        CR_CHECK_EQ(g_debug_disabled[0], 1);
+        CR_CHECK_EQ(zeroed_toggles(), 20);
+        CR_CHECK(!ol_cr_session_is_debug_mode_allowed());
+    }
+    {
+        Fixture f;
+        g_debug_disabled[0] = 1;
+        boot_with_command_line(f, "\"D2R.exe\" \"-no_debug_mode\" \"--DEBUG-MODE\"");
+        CR_CHECK_EQ(g_debug_disabled[0], 0);
+        CR_CHECK_EQ(zeroed_toggles(), 0);
+        CR_CHECK(ol_cr_session_is_debug_mode_allowed());
+    }
+    {
+        Fixture f;
+        g_debug_disabled[0] = 0;
+        boot_with_command_line(f, "\"D2R.exe\" -no_debug_mode2");
+        CR_CHECK_EQ(g_debug_disabled[0], 1);
+        CR_CHECK_EQ(zeroed_toggles(), 20);
+        CR_CHECK(ol_cr_session_is_debug_mode_allowed());
+        CR_CHECK(logged("INFO Debug mode starts off (feature enabled; toggle in-game with debug_mode)."));
+    }
+    {
+        Fixture f;
+        bind_config_debug_mode(f, false);
+        boot_with_command_line(f, "\"D2R.exe\" -debug_modes");
+        CR_CHECK_EQ(g_debug_disabled[0], 1);
+        CR_CHECK_EQ(zeroed_toggles(), 20);
+        CR_CHECK(!ol_cr_session_is_debug_mode_allowed());
+        CR_CHECK(logged("INFO Debug mode disabled at boot (config)."));
+    }
+}
+
+void test_S4f_boot_mod_marker_beats_all() {
+    char msg[128] = {};
+    {
+        Fixture f;
+        g_mod_disabled = true;
+        boot_with_command_line(f, "D2R.exe");
+        CR_CHECK_EQ(g_debug_disabled[0], 1);
+        CR_CHECK_EQ(zeroed_toggles(), 20);
+        CR_CHECK(!ol_cr_session_is_debug_mode_allowed());
+        CR_CHECK(logged("INFO Debug mode disabled at boot (mod)."));
+        CR_CHECK_EQ(ol_cr_session_handle_debug_mode_command("on", msg, sizeof(msg)),
+                    OL_CR_DEBUG_MODE_REFUSED_BY_MOD);
+        CR_CHECK_EQ(g_debug_disabled[0], 1);
+    }
+    {
+        Fixture f;
+        bind_config_debug_mode(f, true);
+        g_mod_disabled = true;
+        boot_with_command_line(f, "D2R.exe -debug_mode");
+        CR_CHECK_EQ(g_debug_disabled[0], 1);
+        CR_CHECK_EQ(zeroed_toggles(), 20);
+        CR_CHECK(!ol_cr_session_is_debug_mode_allowed());
+        CR_CHECK(logged("INFO Debug mode disabled at boot (mod)."));
+        CR_CHECK_EQ(ol_cr_session_handle_debug_mode_command("", msg, sizeof(msg)),
+                    OL_CR_DEBUG_MODE_REFUSED_BY_MOD);
+        CR_CHECK_EQ(g_debug_disabled[0], 1);
+    }
+}
+
+void test_S4h_boot_and_runtime_policy_hook_beats_all() {
+    char msg[128] = {};
+    {
+        Fixture f;
+        bind_policy_disabled_debug(f, true);
+        boot_with_command_line(f, "D2R.exe");
+        CR_CHECK_EQ(g_debug_disabled[0], 1);
+        CR_CHECK_EQ(zeroed_toggles(), 20);
+        CR_CHECK(!ol_cr_session_is_debug_mode_allowed());
+        CR_CHECK(!ol_cr_session_is_debug_mode_enabled());
+        CR_CHECK(logged("INFO Debug mode disabled at boot (policy)."));
+    }
+    {
+        Fixture f;
+        bind_config_debug_mode(f, true);
+        bind_policy_disabled_debug(f, true);
+        boot_with_command_line(f, "D2R.exe -debug_mode");
+        CR_CHECK_EQ(g_debug_disabled[0], 1);
+        CR_CHECK_EQ(zeroed_toggles(), 20);
+        CR_CHECK(!ol_cr_session_is_debug_mode_allowed());
+        CR_CHECK(!ol_cr_session_is_debug_mode_enabled());
+        CR_CHECK(logged("INFO Debug mode disabled at boot (policy)."));
+
+        g_debug_disabled[0] = 0;
+        std::memset(g_toggles, 6, sizeof(g_toggles));
+        CR_CHECK(!ol_cr_session_is_debug_mode_enabled());
+        CR_CHECK_EQ(ol_cr_session_set_debug_mode(true, msg, sizeof(msg)), OL_CR_DEBUG_MODE_REFUSED_BY_POLICY);
+        CR_CHECK_EQ(std::string(msg),
+                    std::string("Debug mode cannot be enabled: disabled by launch configuration or policy."));
+        CR_CHECK_EQ(g_debug_disabled[0], 1);
+        CR_CHECK_EQ(zeroed_toggles(), 20);
+        CR_CHECK_EQ(g_cheats_calls, 1);
+        CR_CHECK_EQ(g_cheats_value, 0);
+        CR_CHECK(logged("WARN Debug mode cannot be enabled: disabled by launch configuration or policy."));
+
+        CR_CHECK_EQ(ol_cr_session_toggle_debug_mode(msg, sizeof(msg)), OL_CR_DEBUG_MODE_REFUSED_BY_POLICY);
+        CR_CHECK_EQ(ol_cr_session_handle_debug_mode_command("on", msg, sizeof(msg)),
+                    OL_CR_DEBUG_MODE_REFUSED_BY_POLICY);
+        CR_CHECK_EQ(ol_cr_session_handle_debug_mode_command("", msg, sizeof(msg)),
+                    OL_CR_DEBUG_MODE_REFUSED_BY_POLICY);
+        CR_CHECK_EQ(ol_cr_session_handle_debug_mode_command("status", msg, sizeof(msg)), OL_CR_DEBUG_MODE_OK);
+        CR_CHECK_EQ(std::string(msg),
+                    std::string("Debug mode is disabled (feature disabled by launch configuration or policy)."));
+        CR_CHECK_EQ(ol_cr_session_handle_debug_mode_command("off", msg, sizeof(msg)), OL_CR_DEBUG_MODE_OK);
+        CR_CHECK_EQ(std::string(msg), std::string("Debug mode disabled."));
+    }
+    {
+        Fixture f;
+        bind_policy_disabled_debug(f, true);
+        g_mod_disabled = true;
+        boot_with_command_line(f, "D2R.exe -debug_mode");
+        CR_CHECK(logged("INFO Debug mode disabled at boot (mod)."));
+        CR_CHECK_EQ(ol_cr_session_handle_debug_mode_command("on", msg, sizeof(msg)),
+                    OL_CR_DEBUG_MODE_REFUSED_BY_MOD);
+        CR_CHECK_EQ(ol_cr_session_handle_debug_mode_command("status", msg, sizeof(msg)), OL_CR_DEBUG_MODE_OK);
+        CR_CHECK_EQ(std::string(msg), std::string("Debug mode is disabled (locked off by active mod)."));
+    }
+    {
+        Fixture f;
+        bind_policy_disabled_debug(f, false);
+        boot_with_command_line(f, "D2R.exe");
+        CR_CHECK(ol_cr_session_is_debug_mode_allowed());
+        CR_CHECK_EQ(ol_cr_session_set_debug_mode(true, msg, sizeof(msg)), OL_CR_DEBUG_MODE_OK);
+        CR_CHECK(ol_cr_session_is_debug_mode_enabled());
+        g_policy_disabled = true;
+        CR_CHECK(!ol_cr_session_is_debug_mode_allowed());
+        CR_CHECK(!ol_cr_session_is_debug_mode_enabled());
+        std::memset(g_toggles, 2, sizeof(g_toggles));
+        int task = 0;
+        f.f108(&task, nullptr);
+        CR_CHECK_EQ(g_cheats_value, 0);
+        CR_CHECK_EQ(zeroed_toggles(), 20);
+        CR_CHECK_EQ(ol_cr_session_set_debug_mode(true, msg, sizeof(msg)), OL_CR_DEBUG_MODE_REFUSED_BY_POLICY);
+        CR_CHECK_EQ(g_debug_disabled[0], 1);
+    }
+}
+
+void test_S4g_boot_unbound_logs() {
     Fixture f(true, "game.var.debug_disabled");
     boot_with_command_line(f, "D2R.exe");
+    CR_CHECK(logged("ERROR MainInit: game.var.debug_disabled is unbound"));
+    g_logs.clear();
+    boot_with_command_line(f, "D2R.exe -debug_mode");
     CR_CHECK(logged("ERROR MainInit: game.var.debug_disabled is unbound"));
 }
 
@@ -561,6 +881,275 @@ void test_S21_restore_finds_the_player_by_local_index() {
     CR_CHECK_EQ(g_widget_lookup_calls, 0);
 }
 
+void test_S22_runtime_set_toggle_and_query() {
+    Fixture f;
+    char msg[128] = {};
+    CR_CHECK(ol_cr_session_is_debug_mode_enabled());
+
+    CR_CHECK_EQ(ol_cr_session_set_debug_mode(false, msg, sizeof(msg)), OL_CR_DEBUG_MODE_OK);
+    CR_CHECK_EQ(std::string(msg), std::string("Debug mode disabled."));
+    CR_CHECK_EQ(g_debug_disabled[0], 1);
+    CR_CHECK_EQ(g_debug_disabled[1], 0x77);
+    CR_CHECK_EQ(zeroed_toggles(), 20);
+    CR_CHECK_EQ(g_cheats_calls, 1);
+    CR_CHECK_EQ(g_cheats_value, 0);
+    CR_CHECK(!ol_cr_session_is_debug_mode_enabled());
+    CR_CHECK(logged("INFO Debug mode disabled."));
+
+    std::memset(g_toggles, 3, sizeof(g_toggles));
+    CR_CHECK_EQ(ol_cr_session_set_debug_mode(true, msg, sizeof(msg)), OL_CR_DEBUG_MODE_OK);
+    CR_CHECK_EQ(std::string(msg), std::string("Debug mode enabled."));
+    CR_CHECK_EQ(g_debug_disabled[0], 0);
+    CR_CHECK_EQ(zeroed_toggles(), 0);
+    CR_CHECK_EQ(g_cheats_calls, 2);
+    CR_CHECK_EQ(g_cheats_value, 1);
+    CR_CHECK(ol_cr_session_is_debug_mode_enabled());
+    CR_CHECK(logged("INFO Debug mode enabled."));
+
+    CR_CHECK_EQ(ol_cr_session_toggle_debug_mode(msg, sizeof(msg)), OL_CR_DEBUG_MODE_OK);
+    CR_CHECK_EQ(std::string(msg), std::string("Debug mode disabled."));
+    CR_CHECK_EQ(g_debug_disabled[0], 1);
+    CR_CHECK_EQ(zeroed_toggles(), 20);
+    CR_CHECK_EQ(g_cheats_value, 0);
+
+    std::memset(g_toggles, 2, sizeof(g_toggles));
+    CR_CHECK_EQ(ol_cr_session_toggle_debug_mode(msg, sizeof(msg)), OL_CR_DEBUG_MODE_OK);
+    CR_CHECK_EQ(std::string(msg), std::string("Debug mode enabled."));
+    CR_CHECK_EQ(g_debug_disabled[0], 0);
+    CR_CHECK_EQ(zeroed_toggles(), 0);
+    CR_CHECK_EQ(g_cheats_value, 1);
+
+    g_debug_disabled[0] = 2;
+    CR_CHECK(!ol_cr_session_is_debug_mode_enabled());
+    int task = 0;
+    f.f108(&task, nullptr);
+    CR_CHECK_EQ(g_cheats_value, 0);
+    CR_CHECK_EQ(zeroed_toggles(), 20);
+
+    CR_CHECK_EQ(ol_cr_session_set_debug_mode(true, nullptr, 0), OL_CR_DEBUG_MODE_OK);
+    CR_CHECK_EQ(ol_cr_session_set_debug_mode(false, msg, 0), OL_CR_DEBUG_MODE_OK);
+}
+
+void test_S23_runtime_command_handler() {
+    Fixture f;
+    char msg[128] = {};
+
+    CR_CHECK_EQ(ol_cr_session_handle_debug_mode_command("", msg, sizeof(msg)), OL_CR_DEBUG_MODE_OK);
+    CR_CHECK_EQ(std::string(msg), std::string("Debug mode disabled."));
+    CR_CHECK(!ol_cr_session_is_debug_mode_enabled());
+
+    CR_CHECK_EQ(ol_cr_session_handle_debug_mode_command(nullptr, msg, sizeof(msg)), OL_CR_DEBUG_MODE_OK);
+    CR_CHECK_EQ(std::string(msg), std::string("Debug mode enabled."));
+    CR_CHECK(ol_cr_session_is_debug_mode_enabled());
+
+    CR_CHECK_EQ(ol_cr_session_handle_debug_mode_command(" \t\r\n ", msg, sizeof(msg)), OL_CR_DEBUG_MODE_OK);
+    CR_CHECK_EQ(std::string(msg), std::string("Debug mode disabled."));
+    CR_CHECK(!ol_cr_session_is_debug_mode_enabled());
+
+    for (const char* tok : {"on", "  ON\t", "True", "\r\n1  "}) {
+        g_debug_disabled[0] = 1;
+        std::memset(g_toggles, 5, sizeof(g_toggles));
+        CR_CHECK_EQ(ol_cr_session_handle_debug_mode_command(tok, msg, sizeof(msg)), OL_CR_DEBUG_MODE_OK);
+        CR_CHECK_EQ(std::string(msg), std::string("Debug mode enabled."));
+        CR_CHECK_EQ(g_debug_disabled[0], 0);
+        CR_CHECK_EQ(zeroed_toggles(), 0);
+        CR_CHECK_EQ(g_cheats_value, 1);
+    }
+
+    for (const char* tok : {"off", "\tOFF\r\n", "False", " 0 "}) {
+        g_debug_disabled[0] = 0;
+        std::memset(g_toggles, 5, sizeof(g_toggles));
+        CR_CHECK_EQ(ol_cr_session_handle_debug_mode_command(tok, msg, sizeof(msg)), OL_CR_DEBUG_MODE_OK);
+        CR_CHECK_EQ(std::string(msg), std::string("Debug mode disabled."));
+        CR_CHECK_EQ(g_debug_disabled[0], 1);
+        CR_CHECK_EQ(zeroed_toggles(), 20);
+        CR_CHECK_EQ(g_cheats_value, 0);
+    }
+
+    g_debug_disabled[0] = 0;
+    CR_CHECK_EQ(ol_cr_session_handle_debug_mode_command("  STATUS\n", msg, sizeof(msg)), OL_CR_DEBUG_MODE_OK);
+    CR_CHECK_EQ(std::string(msg), std::string("Debug mode is enabled."));
+
+    g_debug_disabled[0] = 1;
+    CR_CHECK_EQ(ol_cr_session_handle_debug_mode_command("status", msg, sizeof(msg)), OL_CR_DEBUG_MODE_OK);
+    CR_CHECK_EQ(std::string(msg), std::string("Debug mode is disabled (run 'debug_mode on' to enable)."));
+
+    g_mod_disabled = true;
+    CR_CHECK_EQ(ol_cr_session_handle_debug_mode_command("status", msg, sizeof(msg)), OL_CR_DEBUG_MODE_OK);
+    CR_CHECK_EQ(std::string(msg), std::string("Debug mode is disabled (locked off by active mod)."));
+    g_mod_disabled = false;
+
+    const int calls_before = g_cheats_calls;
+    g_debug_disabled[0] = 0;
+    for (const char* bad : {"maybe", "on off", "on 1", "status extra", "2"}) {
+        CR_CHECK_EQ(ol_cr_session_handle_debug_mode_command(bad, msg, sizeof(msg)), OL_CR_DEBUG_MODE_INVALID_ARGS);
+        CR_CHECK_EQ(std::string(msg), std::string("Usage: debug_mode [on|off|true|false|1|0|status]"));
+        CR_CHECK_EQ(g_debug_disabled[0], 0);
+        CR_CHECK_EQ(g_cheats_calls, calls_before);
+    }
+}
+
+void test_S24_runtime_mod_opt_out_refusal() {
+    Fixture f;
+    char msg[128] = {};
+    g_mod_disabled = true;
+    g_debug_disabled[0] = 0;
+    std::memset(g_toggles, 4, sizeof(g_toggles));
+    CR_CHECK(!ol_cr_session_is_debug_mode_enabled());
+
+    CR_CHECK_EQ(ol_cr_session_set_debug_mode(true, msg, sizeof(msg)), OL_CR_DEBUG_MODE_REFUSED_BY_MOD);
+    CR_CHECK_EQ(std::string(msg), std::string("Debug mode cannot be enabled: disabled by the active mod."));
+    CR_CHECK_EQ(g_debug_disabled[0], 1);
+    CR_CHECK_EQ(zeroed_toggles(), 20);
+    CR_CHECK_EQ(g_cheats_calls, 1);
+    CR_CHECK_EQ(g_cheats_value, 0);
+    CR_CHECK(logged("WARN Debug mode cannot be enabled: disabled by the active mod."));
+
+    CR_CHECK_EQ(ol_cr_session_toggle_debug_mode(msg, sizeof(msg)), OL_CR_DEBUG_MODE_REFUSED_BY_MOD);
+    CR_CHECK_EQ(std::string(msg), std::string("Debug mode cannot be enabled: disabled by the active mod."));
+
+    CR_CHECK_EQ(ol_cr_session_handle_debug_mode_command("on", msg, sizeof(msg)), OL_CR_DEBUG_MODE_REFUSED_BY_MOD);
+    CR_CHECK_EQ(ol_cr_session_handle_debug_mode_command("", msg, sizeof(msg)), OL_CR_DEBUG_MODE_REFUSED_BY_MOD);
+
+    CR_CHECK_EQ(ol_cr_session_handle_debug_mode_command("off", msg, sizeof(msg)), OL_CR_DEBUG_MODE_OK);
+    CR_CHECK_EQ(std::string(msg), std::string("Debug mode disabled."));
+}
+
+void test_S25_runtime_unbound_debug_disabled() {
+    Fixture f(true, "game.var.debug_disabled");
+    char msg[128] = {};
+    CR_CHECK(!ol_cr_session_is_debug_mode_enabled());
+
+    CR_CHECK_EQ(ol_cr_session_set_debug_mode(true, msg, sizeof(msg)), OL_CR_DEBUG_MODE_UNBOUND);
+    CR_CHECK_EQ(std::string(msg), std::string("Debug mode unavailable: game debug state is unbound."));
+    CR_CHECK_EQ(g_cheats_calls, 0);
+
+    CR_CHECK_EQ(ol_cr_session_toggle_debug_mode(msg, sizeof(msg)), OL_CR_DEBUG_MODE_UNBOUND);
+    CR_CHECK_EQ(std::string(msg), std::string("Debug mode unavailable: game debug state is unbound."));
+
+    CR_CHECK_EQ(ol_cr_session_handle_debug_mode_command("status", msg, sizeof(msg)), OL_CR_DEBUG_MODE_UNBOUND);
+    CR_CHECK_EQ(std::string(msg), std::string("Debug mode unavailable: game debug state is unbound."));
+
+    CR_CHECK_EQ(ol_cr_session_handle_debug_mode_command("bad", msg, sizeof(msg)), OL_CR_DEBUG_MODE_INVALID_ARGS);
+    CR_CHECK_EQ(std::string(msg), std::string("Usage: debug_mode [on|off|true|false|1|0|status]"));
+}
+
+void test_S26_108_respects_runtime_toggle() {
+    Fixture f;
+    char msg[128] = {};
+    int task = 0;
+
+    boot_with_command_line(f, "D2R.exe");
+    f.f108(&task, nullptr);
+    CR_CHECK_EQ(g_cheats_value, 0);
+    CR_CHECK_EQ(zeroed_toggles(), 20);
+
+    std::memset(g_toggles, 1, sizeof(g_toggles));
+    CR_CHECK_EQ(ol_cr_session_toggle_debug_mode(msg, sizeof(msg)), OL_CR_DEBUG_MODE_OK);
+    f.f108(&task, nullptr);
+    CR_CHECK_EQ(g_cheats_value, 1);
+    CR_CHECK_EQ(zeroed_toggles(), 0);
+
+    CR_CHECK_EQ(ol_cr_session_toggle_debug_mode(msg, sizeof(msg)), OL_CR_DEBUG_MODE_OK);
+    std::memset(g_toggles, 1, sizeof(g_toggles));
+    f.f108(&task, nullptr);
+    CR_CHECK_EQ(g_cheats_value, 0);
+    CR_CHECK_EQ(zeroed_toggles(), 20);
+}
+
+void test_S27_boot_cli_skips_value_flag_operands() {
+    {
+        Fixture f;
+        g_debug_disabled[0] = 0;
+        boot_with_command_line(f, "ol_mapper_launch.exe --mod -no_debug_mode");
+        CR_CHECK_EQ(g_debug_disabled[0], 1);
+        CR_CHECK_EQ(zeroed_toggles(), 20);
+        CR_CHECK(ol_cr_session_is_debug_mode_allowed());
+        CR_CHECK(logged("INFO Debug mode starts off (feature enabled; toggle in-game with debug_mode)."));
+    }
+    {
+        Fixture f;
+        g_debug_disabled[0] = 1;
+        boot_with_command_line(f, "ol_mapper_launch.exe --log -debug_mode");
+        CR_CHECK_EQ(g_debug_disabled[0], 1);
+        CR_CHECK_EQ(zeroed_toggles(), 20);
+        CR_CHECK(ol_cr_session_is_debug_mode_allowed());
+        CR_CHECK(!ol_cr_session_is_debug_mode_enabled());
+        CR_CHECK(logged("INFO Debug mode starts off (feature enabled; toggle in-game with debug_mode)."));
+    }
+    {
+        Fixture f;
+        g_debug_disabled[0] = 0;
+        boot_with_command_line(f, "ol_mapper_launch.exe -- -mod -no_debug_mode");
+        CR_CHECK_EQ(g_debug_disabled[0], 1);
+        CR_CHECK_EQ(zeroed_toggles(), 20);
+        CR_CHECK(ol_cr_session_is_debug_mode_allowed());
+        CR_CHECK(logged("INFO Debug mode starts off (feature enabled; toggle in-game with debug_mode)."));
+    }
+    {
+        Fixture f;
+        g_debug_disabled[0] = 0;
+        boot_with_command_line(f, "ol_mapper_launch.exe --image game.exe -- -no_debug_mode");
+        CR_CHECK_EQ(g_debug_disabled[0], 1);
+        CR_CHECK_EQ(zeroed_toggles(), 20);
+        CR_CHECK(!ol_cr_session_is_debug_mode_allowed());
+        CR_CHECK(logged("INFO Debug mode disabled at boot (cli)."));
+    }
+    {
+        Fixture f;
+        g_debug_disabled[0] = 0;
+        boot_with_command_line(f, "ol_mapper_launch.exe --image \"C:\\Program Files\\D2R.exe\" -- -no_debug_mode");
+        CR_CHECK_EQ(g_debug_disabled[0], 1);
+        CR_CHECK(!ol_cr_session_is_debug_mode_allowed());
+        CR_CHECK(logged("INFO Debug mode disabled at boot (cli)."));
+    }
+}
+
+void test_S28_108_resets_debug_disabled_when_policy_or_mod_turns_off() {
+    int task = 0;
+    {
+        Fixture f;
+        bind_policy_disabled_debug(f, false);
+        g_debug_disabled[0] = 0;
+        g_debug_disabled[1] = 0x77;
+        std::memset(g_toggles, 5, sizeof(g_toggles));
+        g_policy_disabled = true;
+        f.f108(&task, nullptr);
+        CR_CHECK_EQ(g_debug_disabled[0], 1);
+        CR_CHECK_EQ(g_debug_disabled[1], 0x77);
+        CR_CHECK_EQ(zeroed_toggles(), 20);
+        CR_CHECK_EQ(g_cheats_calls, 1);
+        CR_CHECK_EQ(g_cheats_value, 0);
+    }
+    {
+        Fixture f;
+        g_debug_disabled[0] = 0;
+        g_debug_disabled[1] = 0x77;
+        std::memset(g_toggles, 6, sizeof(g_toggles));
+        g_mod_disabled = true;
+        f.f108(&task, nullptr);
+        CR_CHECK_EQ(g_debug_disabled[0], 1);
+        CR_CHECK_EQ(g_debug_disabled[1], 0x77);
+        CR_CHECK_EQ(zeroed_toggles(), 20);
+        CR_CHECK_EQ(g_cheats_calls, 1);
+        CR_CHECK_EQ(g_cheats_value, 0);
+    }
+    {
+        Fixture f;
+        g_debug_disabled[0] = 0;
+        g_debug_disabled[1] = 0x77;
+        std::memset(g_toggles, 7, sizeof(g_toggles));
+        ol_cr_debug_mode_set_mod_disabled(true);
+        f.f108(&task, nullptr);
+        CR_CHECK_EQ(g_debug_disabled[0], 1);
+        CR_CHECK_EQ(g_debug_disabled[1], 0x77);
+        CR_CHECK_EQ(zeroed_toggles(), 20);
+        CR_CHECK_EQ(g_cheats_calls, 1);
+        CR_CHECK_EQ(g_cheats_value, 0);
+        ol_cr_debug_mode_set_mod_disabled(false);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -569,10 +1158,12 @@ int main() {
     test_S3_108_debug_disabled_by_mod_marker();
     test_S4_108_unbound();
     test_S4b_108_unbound_debug_flag_is_off();
-    test_S4c_boot_turns_debug_off();
-    test_S4d_boot_keeps_debug_on_with_flag();
-    test_S4e_boot_mod_marker_wins_over_flag();
-    test_S4f_boot_unbound_logs();
+    test_S4c_boot_defaults_allowed_but_off();
+    test_S4d_boot_config_and_cli_overrides();
+    test_S4e_boot_cli_last_token_wins_and_boundaries();
+    test_S4f_boot_mod_marker_beats_all();
+    test_S4g_boot_unbound_logs();
+    test_S4h_boot_and_runtime_policy_hook_beats_all();
     test_S5_210_forwards_all_14();
     test_S6_109_110_table();
     test_S7_109_default_limit_when_unbound();
@@ -590,6 +1181,13 @@ int main() {
     test_S19_209_remembers_nothing_in_hold_mode();
     test_S20_209_unbound();
     test_S21_restore_finds_the_player_by_local_index();
+    test_S22_runtime_set_toggle_and_query();
+    test_S23_runtime_command_handler();
+    test_S24_runtime_mod_opt_out_refusal();
+    test_S25_runtime_unbound_debug_disabled();
+    test_S26_108_respects_runtime_toggle();
+    test_S27_boot_cli_skips_value_flag_operands();
+    test_S28_108_resets_debug_disabled_when_policy_or_mod_turns_off();
     std::printf("session: %d checks, %d failed\n", cr_test::g_tests_run, cr_test::g_tests_failed);
     return cr_test::g_tests_failed == 0 ? 0 : 1;
 }

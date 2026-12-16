@@ -7,6 +7,7 @@
 #include "openloader/compat/d2rcore_seam.h"
 #include "openloader/compat/d2rcore_record.h"
 
+#include <atomic>
 #include <cstring>
 #include <string>
 #include <unordered_map>
@@ -188,4 +189,34 @@ bool ol_cr_export_table_entry_at(const ol_cr_export_table_t *t, size_t idx,
     if (out_ordinal) *out_ordinal = e.ordinal;
     if (out_name) *out_name = e.name.c_str();
     return true;
+}
+
+namespace {
+
+std::atomic<bool> g_debug_mode_feature_allowed{true};
+std::atomic<bool> g_debug_mode_mod_disabled{false};
+std::atomic<bool (*)(void)> g_debug_mode_mod_disabled_probe{nullptr};
+
+} // namespace
+
+void ol_cr_debug_mode_set_feature_allowed(bool allowed) {
+    g_debug_mode_feature_allowed.store(allowed, std::memory_order_release);
+}
+
+bool ol_cr_debug_mode_is_feature_allowed(void) {
+    return g_debug_mode_feature_allowed.load(std::memory_order_acquire);
+}
+
+void ol_cr_debug_mode_set_mod_disabled(bool disabled) {
+    g_debug_mode_mod_disabled.store(disabled, std::memory_order_release);
+}
+
+bool ol_cr_debug_mode_is_mod_disabled(void) {
+    if (g_debug_mode_mod_disabled.load(std::memory_order_acquire)) return true;
+    auto probe = g_debug_mode_mod_disabled_probe.load(std::memory_order_acquire);
+    return probe != nullptr && probe();
+}
+
+void ol_cr_debug_mode_set_mod_disabled_probe(bool (*probe)(void)) {
+    g_debug_mode_mod_disabled_probe.store(probe, std::memory_order_release);
 }

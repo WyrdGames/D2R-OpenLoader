@@ -2,6 +2,7 @@
 #include "ol_mapper/cli.h"
 
 #include <cstddef>
+#include <optional>
 #include <string_view>
 
 namespace ol::mapper {
@@ -49,6 +50,36 @@ bool reconcileModName(std::string& current, std::string_view incoming, std::stri
     return true;
 }
 
+struct DebugModeFlag {
+    std::string_view name;
+    bool value;
+};
+
+constexpr DebugModeFlag kDebugModeFlags[] = {
+    {"-debug_mode", true},
+    {"--debug-mode", true},
+    {"-no_debug_mode", false},
+    {"--no-debug-mode", false},
+};
+
+bool asciiEqualsIgnoreCase(std::string_view a, std::string_view b) {
+    if (a.size() != b.size()) return false;
+    auto fold = [](char c) {
+        return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
+    };
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        if (fold(a[i]) != fold(b[i])) return false;
+    }
+    return true;
+}
+
+std::optional<bool> matchDebugModeFlag(std::string_view arg) {
+    for (const auto& f : kDebugModeFlags) {
+        if (asciiEqualsIgnoreCase(arg, f.name)) return f.value;
+    }
+    return std::nullopt;
+}
+
 } // namespace
 
 const char* cliUsage() {
@@ -59,6 +90,11 @@ const char* cliUsage() {
            "  --mod <name>, -mod <name>\n"
            "                          run the mod in <game-dir>/mods/<name>\n"
            "  -txt                    forward -txt to the game (also accepted after --)\n"
+           "  -no_debug_mode, --no-debug-mode\n"
+           "                          disable debug mode and refuse runtime toggling (overrides config; last flag wins)\n"
+           "  -debug_mode, --debug-mode\n"
+           "                          enable debug mode and start active at boot (overrides config; last flag wins;\n"
+           "                          default allows runtime debug_mode toggle while starting off at boot)\n"
            "  --config <file>         OpenLoader.toml to use (default: OpenLoader.toml next to the launcher,\n"
            "                          then in --game-dir, else built-in defaults)\n"
            "  --manifest <path>       optional manifest file or directory (when omitted, checks <image folder>/manifest\n"
@@ -101,6 +137,7 @@ CliLogPreScan preScanCliLogging(int argc, const char* const* argv) {
 CliArgs parseCli(int argc, const char* const* argv) {
     CliArgs args;
     bool hasDirectTxt = false;
+    std::optional<bool> directDebugMode;
 
     if (argv != nullptr) {
         for (int i = 1; i < argc; ++i) {
@@ -148,6 +185,12 @@ CliArgs parseCli(int argc, const char* const* argv) {
                 matched = true;
             }
             if (!matched) {
+                if (const auto dm = matchDebugModeFlag(arg)) {
+                    directDebugMode = *dm;
+                    matched = true;
+                }
+            }
+            if (!matched) {
                 args.errorMsg = "unrecognised argument: " + std::string(arg);
                 return args;
             }
@@ -155,6 +198,7 @@ CliArgs parseCli(int argc, const char* const* argv) {
     }
 
     bool hasTxtInGameArgs = false;
+    std::optional<bool> passthroughDebugMode;
     for (std::size_t j = 0; j < args.gameArgs.size(); ++j) {
         if (args.gameArgs[j] == "-mod") {
             if (j + 1 >= args.gameArgs.size() || args.gameArgs[j + 1].empty()) {
@@ -165,11 +209,18 @@ CliArgs parseCli(int argc, const char* const* argv) {
             if (!reconcileModName(args.modName, modVal, args.errorMsg)) return args;
         } else if (args.gameArgs[j] == "-txt") {
             hasTxtInGameArgs = true;
+        } else if (const auto dm = matchDebugModeFlag(args.gameArgs[j])) {
+            passthroughDebugMode = *dm;
         }
     }
 
     if (hasDirectTxt && !hasTxtInGameArgs) {
         args.gameArgs.emplace_back("-txt");
+    }
+
+    args.debugMode = passthroughDebugMode.has_value() ? passthroughDebugMode : directDebugMode;
+    if (directDebugMode.has_value() && !passthroughDebugMode.has_value()) {
+        args.gameArgs.emplace_back(*directDebugMode ? "-debug_mode" : "-no_debug_mode");
     }
 
     if (args.imagePath.empty()) {
